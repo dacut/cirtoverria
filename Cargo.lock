@@ -3,5 +3,23 @@
 version = 4
 
 [[package]]
+name = "cva-kicad-common"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-sexpr",
+]
+
+[[package]]
+name = "cva-kicad-json"
+version = "0.1.0"
+
+[[package]]
+name = "cva-kicad-lib-table"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-sexpr",
+]
+
+[[package]]
 name = "cva-kicad-sexpr"
 version = "0.1.0"

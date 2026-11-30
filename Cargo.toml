@@ -10,3 +10,6 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/dacut/cirtoverria.git"
 rust-version = "1.100"
 version = "0.1.0"
+
+[workspace.dependencies]
+cva-kicad-sexpr = { path = "crates/cva-kicad-sexpr", version = "0.1.0" }

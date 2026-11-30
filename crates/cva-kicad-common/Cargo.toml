@@ -1,0 +1,15 @@
+[package]
+name = "cva-kicad-common"
+description = "Building blocks shared by KiCad file formats: coordinates, strokes, fills, text effects, properties"
+keywords = ["kicad", "eda"]
+categories = ["parser-implementations"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-sexpr.workspace = true
