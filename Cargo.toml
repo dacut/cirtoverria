@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+authors = ["David Cuthbert <dacut@kanga.org>"]
+edition = "2024"
+homepage = "https://github.com/dacut/cirtoverria"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/dacut/cirtoverria.git"
+rust-version = "1.100"
+version = "0.1.0"
