@@ -17,3 +17,15 @@ cva-kicad-common = { path = "crates/cva-kicad-common", version = "0.1.0" }
 cva-kicad-symbol = { path = "crates/cva-kicad-symbol", version = "0.1.0" }
 cva-kicad-json = { path = "crates/cva-kicad-json", version = "0.1.0" }
 cva-kicad-schematic = { path = "crates/cva-kicad-schematic", version = "0.1.0" }
+cva-kicad-project = { path = "crates/cva-kicad-project", version = "0.1.0" }
+
+# Third-party crates.
+time = { version = "0.3.47", default-features = false, features = ["std"] }
+zip = { version = "9.9.0", default-features = false, features = [
+    "bzip2",
+    "deflate",
+    "deflate64",
+    "lzma",
+    "time",
+    "zstd",
+] }
