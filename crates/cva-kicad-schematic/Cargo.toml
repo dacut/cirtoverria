@@ -1,0 +1,17 @@
+[package]
+name = "cva-kicad-schematic"
+description = "Reading and writing KiCad schematics (.kicad_sch)"
+keywords = ["kicad", "eda", "schematic"]
+categories = ["parser-implementations"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-sexpr.workspace = true
+cva-kicad-symbol.workspace = true
