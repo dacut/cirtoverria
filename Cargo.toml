@@ -15,3 +15,5 @@ version = "0.1.0"
 cva-kicad-sexpr = { path = "crates/cva-kicad-sexpr", version = "0.1.0" }
 cva-kicad-common = { path = "crates/cva-kicad-common", version = "0.1.0" }
 cva-kicad-symbol = { path = "crates/cva-kicad-symbol", version = "0.1.0" }
+cva-kicad-json = { path = "crates/cva-kicad-json", version = "0.1.0" }
+cva-kicad-schematic = { path = "crates/cva-kicad-schematic", version = "0.1.0" }

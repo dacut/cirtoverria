@@ -1,0 +1,18 @@
+[package]
+name = "cva-kicad-project"
+description = "KiCad projects: the project file and the schematic sheet hierarchy"
+keywords = ["kicad", "eda", "schematic"]
+categories = ["parser-implementations"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-json.workspace = true
+cva-kicad-schematic.workspace = true
+cva-kicad-sexpr.workspace = true

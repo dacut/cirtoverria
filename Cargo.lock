@@ -21,6 +21,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-project"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-json",
+ "cva-kicad-schematic",
+ "cva-kicad-sexpr",
+]
+
+[[package]]
 name = "cva-kicad-schematic"
 version = "0.1.0"
 dependencies = [
