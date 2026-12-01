@@ -23,3 +23,11 @@ dependencies = [
 [[package]]
 name = "cva-kicad-sexpr"
 version = "0.1.0"
+
+[[package]]
+name = "cva-kicad-symbol"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-sexpr",
+]
