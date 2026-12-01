@@ -143,6 +143,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-pad"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-board-item",
+ "cva-kicad-common",
+ "cva-kicad-layer",
+ "cva-kicad-sexpr",
+]
+
+[[package]]
 name = "cva-kicad-project"
 version = "0.1.0"
 dependencies = [

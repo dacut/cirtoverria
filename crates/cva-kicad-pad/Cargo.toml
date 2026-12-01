@@ -1,0 +1,18 @@
+[package]
+name = "cva-kicad-pad"
+description = "KiCad footprint pads: shapes, drills, padstacks, and custom-shape primitives"
+keywords = ["kicad", "eda", "pcb", "footprint", "pad"]
+categories = ["parser-implementations"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-board-item.workspace = true
+cva-kicad-common.workspace = true
+cva-kicad-layer.workspace = true
+cva-kicad-sexpr.workspace = true
