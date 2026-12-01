@@ -18,6 +18,8 @@ cva-kicad-symbol = { path = "crates/cva-kicad-symbol", version = "0.1.0" }
 cva-kicad-json = { path = "crates/cva-kicad-json", version = "0.1.0" }
 cva-kicad-schematic = { path = "crates/cva-kicad-schematic", version = "0.1.0" }
 cva-kicad-project = { path = "crates/cva-kicad-project", version = "0.1.0" }
+cva-kicad-layer = { path = "crates/cva-kicad-layer", version = "0.1.0" }
+cva-kicad-board-item = { path = "crates/cva-kicad-board-item", version = "0.1.0" }
 
 # Third-party crates.
 time = { version = "0.3.47", default-features = false, features = ["std"] }
