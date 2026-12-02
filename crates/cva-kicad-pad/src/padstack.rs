@@ -3,12 +3,11 @@
 use {
     crate::{
         pad::{
-            AnchorShape, Chamfers, CustomShapeClearance, PadShape, Tenting, ZoneConnection,
-            decode_options,
+            AnchorShape, Chamfers, CustomShapeClearance, PadShape, ZoneConnection, decode_options,
         },
         primitive::PadPrimitive,
     },
-    cva_kicad_board_item::{decode_point, point_list},
+    cva_kicad_board_item::{FrontBack, decode_point, point_list},
     cva_kicad_common::{Angle, PcbCoord, PcbPoint},
     cva_kicad_layer::Layer,
     cva_kicad_sexpr::{
@@ -136,7 +135,7 @@ impl PadstackLayer {
         &mut self,
         mut d: ListDecoder<'_>,
         front: bool,
-        tenting: &mut Tenting,
+        tenting: &mut FrontBack,
         ctx: &Context,
     ) -> Result<Option<CustomShapeClearance>, DecodeError> {
         self.offset = PcbPoint::ORIGIN;
@@ -175,7 +174,7 @@ impl PadstackLayer {
                 "thermal_bridge_angle" => self.thermal_bridge_angle = Some(child.single(ctx)?),
                 "zone_connect" => self.zone_connection = Some(ZoneConnection::decode(child, ctx)?),
                 "clearance" => self.clearance = Some(child.single(ctx)?),
-                "tenting" => *tenting = Tenting::decode(child)?,
+                "tenting" => *tenting = FrontBack::decode(child, true)?,
                 "options" => {
                     let (zone_clearance, anchor) = decode_options(child, front)?;
                     clearance = zone_clearance.or(clearance);
