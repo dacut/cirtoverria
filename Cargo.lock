@@ -115,6 +115,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-footprint"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-board-item",
+ "cva-kicad-common",
+ "cva-kicad-layer",
+ "cva-kicad-pad",
+ "cva-kicad-sexpr",
+]
+
+[[package]]
 name = "cva-kicad-json"
 version = "0.1.0"
 
