@@ -1,0 +1,21 @@
+[package]
+name = "cva-kicad-design"
+description = "The resolved design of a KiCad project: every use of every symbol, with its references, unit, fields, and attributes"
+keywords = ["kicad", "eda", "schematic", "bom", "netlist"]
+categories = ["data-structures"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-project.workspace = true
+cva-kicad-schematic.workspace = true
+cva-kicad-symbol.workspace = true
+
+[dev-dependencies]
+cva-kicad-sexpr.workspace = true

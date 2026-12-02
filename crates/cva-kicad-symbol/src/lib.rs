@@ -51,6 +51,7 @@ use {
 
 pub use {
     cva_kicad_common::LineEndingStyle,
+    escape::unescape,
     item::DrawItem,
     pin::{Pin, PinAlternate, PinNumberDisplay, PinOrientation, PinShape, PinType},
     shape::{Arc, Bezier, Circle, Ellipse, Polyline, Rectangle, ShapeStyle},
