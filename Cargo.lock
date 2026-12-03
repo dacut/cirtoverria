@@ -160,6 +160,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-connectivity"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-design",
+ "cva-kicad-project",
+ "cva-kicad-schematic",
+ "cva-kicad-sexpr",
+ "cva-kicad-symbol",
+]
+
+[[package]]
 name = "cva-kicad-design"
 version = "0.1.0"
 dependencies = [

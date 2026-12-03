@@ -1,0 +1,22 @@
+[package]
+name = "cva-kicad-connectivity"
+description = "The nets and buses of a KiCad design, worked out as KiCad's schematic connectivity engine does"
+keywords = ["kicad", "eda", "schematic", "netlist", "connectivity"]
+categories = ["data-structures"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-design.workspace = true
+cva-kicad-project.workspace = true
+cva-kicad-schematic.workspace = true
+cva-kicad-symbol.workspace = true
+
+[dev-dependencies]
+cva-kicad-sexpr.workspace = true

@@ -26,6 +26,7 @@ cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }
 cva-kicad-design = { path = "crates/cva-kicad-design", version = "0.1.0" }
 cva-kicad-bom = { path = "crates/cva-kicad-bom", version = "0.1.0" }
 cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
+cva-kicad-connectivity = { path = "crates/cva-kicad-connectivity", version = "0.1.0" }
 
 # Third-party crates.
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
