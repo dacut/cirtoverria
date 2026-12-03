@@ -1,0 +1,29 @@
+[package]
+name = "cva-kicad-netlist"
+description = "Netlists of KiCad designs, written in KiCad's S-expression and XML formats and as JSON"
+keywords = ["kicad", "eda", "schematic", "netlist"]
+categories = ["data-structures", "encoding"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+default = []
+
+# Writes netlists as JSON (`Netlist::to_json`).
+json = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-connectivity.workspace = true
+cva-kicad-design.workspace = true
+cva-kicad-project.workspace = true
+cva-kicad-schematic.workspace = true
+cva-kicad-sexpr.workspace = true
+cva-kicad-symbol.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
