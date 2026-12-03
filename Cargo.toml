@@ -24,8 +24,10 @@ cva-kicad-pad = { path = "crates/cva-kicad-pad", version = "0.1.0" }
 cva-kicad-footprint = { path = "crates/cva-kicad-footprint", version = "0.1.0" }
 cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }
 cva-kicad-design = { path = "crates/cva-kicad-design", version = "0.1.0" }
+cva-kicad-bom = { path = "crates/cva-kicad-bom", version = "0.1.0" }
 
 # Third-party crates.
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
 time = { version = "0.3.47", default-features = false, features = ["std"] }
 zip = { version = "9.9.0", default-features = false, features = [
     "bzip2",
