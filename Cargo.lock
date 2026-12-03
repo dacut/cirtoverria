@@ -108,6 +108,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-annotate"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-design",
+ "cva-kicad-json",
+ "cva-kicad-project",
+ "cva-kicad-schematic",
+]
+
+[[package]]
 name = "cva-kicad-board"
 version = "0.1.0"
 dependencies = [

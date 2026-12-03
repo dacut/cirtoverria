@@ -1,0 +1,19 @@
+[package]
+name = "cva-kicad-annotate"
+description = "Annotating KiCad schematics (giving symbols their references) and checking annotation, as KiCad does"
+keywords = ["kicad", "eda", "schematic", "annotation"]
+categories = ["data-structures"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-design.workspace = true
+cva-kicad-json.workspace = true
+cva-kicad-project.workspace = true
+cva-kicad-schematic.workspace = true
