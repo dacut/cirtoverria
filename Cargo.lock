@@ -278,6 +278,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-stroke-font"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-symbol",
+]
+
+[[package]]
 name = "deflate64"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
