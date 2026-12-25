@@ -278,6 +278,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-scene"
+version = "0.1.0"
+
+[[package]]
+name = "cva-scene-svg"
+version = "0.1.0"
+dependencies = [
+ "cva-scene",
+]
+
+[[package]]
 name = "cva-stroke-font"
 version = "0.1.0"
 dependencies = [

@@ -29,6 +29,8 @@ cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
 cva-kicad-connectivity = { path = "crates/cva-kicad-connectivity", version = "0.1.0" }
 cva-kicad-netlist = { path = "crates/cva-kicad-netlist", version = "0.1.0" }
 cva-stroke-font = { path = "crates/cva-stroke-font", version = "0.1.0" }
+cva-scene = { path = "crates/cva-scene", version = "0.1.0" }
+cva-scene-svg = { path = "crates/cva-scene-svg", version = "0.1.0" }
 
 # Third-party crates.
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
