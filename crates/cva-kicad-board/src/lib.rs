@@ -26,7 +26,8 @@
 //! writer (`PCB_IO_KICAD_SEXPR::format`), back to KiCad 7 ([`MIN_BOARD_VERSION`]). What is read
 //! is normalized to what KiCad writes, so that reading what is written gives the same board;
 //! [`Board`] lists how. Items are those of [`cva_kicad_board_item`], with footprints from
-//! [`cva_kicad_footprint`].
+//! [`cva_kicad_footprint`]. [`Board::parse_lenient`] keeps items it cannot read and writes them
+//! back unchanged.
 //!
 //! [`MIN_BOARD_VERSION`]: cva_kicad_common::MIN_BOARD_VERSION
 
@@ -39,7 +40,10 @@ mod stackup;
 mod util;
 
 pub use {
-    board::{Board, BoardDrawing, BoardVariant, GENERATOR, NetChain, TrackItem},
+    board::{
+        Board, BoardDrawing, BoardVariant, GENERATOR, ITEMS_UNCHANGED_SINCE, NetChain, TrackItem,
+    },
+    cva_kicad_common::InvalidItem,
     items::{DrillMap, DrillSpan, Generator, GeneratorValue, GridGeometry, GridItem, Target},
     layers::{BoardLayer, LayerType},
     plot::{DrillMarks, PlotFormat, PlotParams},
