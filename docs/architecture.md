@@ -66,6 +66,7 @@ UUIDs from their caller, so that the same input always gives the same result.
 | `cva-scene` | A drawing as shapes on layers, with the ID of the item each belongs to, and a compact, versioned transfer format |
 | `cva-stroke-font` | KiCad's text shapes and measurements |
 | `cva-kicad-scene-*` | Scenes from symbols, schematics, footprints, and boards |
+| `cva-image-header` | The size and resolution of images, without decoding them |
 | `cva-scene-svg` | SVG from scenes, for export and for tests without a browser |
 | `cva-kicad-edit` | Commands, how they apply, and undo |
 | `cva-storage` | The async storage interface, with local disk and S3 in crates of their own |
@@ -189,7 +190,7 @@ Electron can run the server as a separate process instead.
    file access by bytes, with kinds of errors and removal; lenient board reading, which keeps items
    it cannot read; and a WebAssembly build in CI.
 2. **Scenes.** The transfer format, the font, symbols, and schematics, with SVG output compared with
-   `kicad-cli`'s.
+   `kicad-cli`'s. *Done except for* net classes, which set the colors, widths, and dashes of wires.
 3. **Viewer.** A read-only server on local disk and the web viewer. The protocol has revision numbers
    and live changes from the start. Try Tauri on Linux here.
 4. **Footprints and boards** in the viewer.

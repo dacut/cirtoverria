@@ -13,6 +13,11 @@ version.workspace = true
 
 [dependencies]
 cva-kicad-common.workspace = true
+cva-kicad-scene-shape.workspace = true
 cva-kicad-symbol.workspace = true
 cva-scene.workspace = true
 cva-stroke-font.workspace = true
+
+[dev-dependencies]
+cva-kicad-cli.workspace = true
+cva-kicad-scene-compare.workspace = true

@@ -12,6 +12,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -108,6 +114,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-image-header"
+version = "0.1.0"
+
+[[package]]
 name = "cva-kicad-annotate"
 version = "0.1.0"
 dependencies = [
@@ -151,6 +161,10 @@ dependencies = [
  "cva-kicad-symbol",
  "regex",
 ]
+
+[[package]]
+name = "cva-kicad-cli"
+version = "0.1.0"
 
 [[package]]
 name = "cva-kicad-common"
@@ -257,7 +271,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "cva-kicad-scene-symbol"
+name = "cva-kicad-scene-compare"
+version = "0.1.0"
+dependencies = [
+ "cva-scene",
+]
+
+[[package]]
+name = "cva-kicad-scene-schematic"
+version = "0.1.0"
+dependencies = [
+ "cva-image-header",
+ "cva-kicad-cli",
+ "cva-kicad-common",
+ "cva-kicad-connectivity",
+ "cva-kicad-design",
+ "cva-kicad-project",
+ "cva-kicad-scene-compare",
+ "cva-kicad-scene-shape",
+ "cva-kicad-scene-symbol",
+ "cva-kicad-schematic",
+ "cva-kicad-symbol",
+ "cva-scene",
+ "cva-stroke-font",
+]
+
+[[package]]
+name = "cva-kicad-scene-shape"
 version = "0.1.0"
 dependencies = [
  "cva-kicad-common",
@@ -267,9 +307,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-scene-symbol"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-cli",
+ "cva-kicad-common",
+ "cva-kicad-scene-compare",
+ "cva-kicad-scene-shape",
+ "cva-kicad-symbol",
+ "cva-scene",
+ "cva-stroke-font",
+]
+
+[[package]]
 name = "cva-kicad-schematic"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "cva-image-header",
  "cva-kicad-common",
  "cva-kicad-sexpr",
  "cva-kicad-symbol",
@@ -295,6 +350,7 @@ version = "0.1.0"
 name = "cva-scene-svg"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "cva-scene",
 ]
 
@@ -302,6 +358,7 @@ dependencies = [
 name = "cva-stroke-font"
 version = "0.1.0"
 dependencies = [
+ "cva-kicad-cli",
  "cva-kicad-common",
  "cva-kicad-symbol",
 ]

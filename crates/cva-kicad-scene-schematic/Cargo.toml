@@ -1,0 +1,29 @@
+[package]
+name = "cva-kicad-scene-schematic"
+description = "Drawing KiCad schematics"
+keywords = ["kicad", "eda", "schematic", "drawing"]
+categories = ["graphics"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-image-header.workspace = true
+cva-kicad-common.workspace = true
+cva-kicad-connectivity.workspace = true
+cva-kicad-design.workspace = true
+cva-kicad-project.workspace = true
+cva-kicad-scene-shape.workspace = true
+cva-kicad-scene-symbol.workspace = true
+cva-kicad-schematic.workspace = true
+cva-kicad-symbol.workspace = true
+cva-scene.workspace = true
+cva-stroke-font.workspace = true
+
+[dev-dependencies]
+cva-kicad-cli.workspace = true
+cva-kicad-scene-compare.workspace = true

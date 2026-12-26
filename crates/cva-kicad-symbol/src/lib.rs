@@ -36,6 +36,7 @@
 mod escape;
 mod item;
 mod pin;
+mod placement;
 mod shape;
 mod stacked;
 mod symbol;
@@ -55,6 +56,7 @@ pub use {
     escape::unescape,
     item::DrawItem,
     pin::{Pin, PinAlternate, PinNumberDisplay, PinOrientation, PinShape, PinType},
+    placement::Placement,
     shape::{Arc, Bezier, Circle, Ellipse, Polyline, Rectangle, ShapeStyle},
     stacked::{StackedSummary, stacked_items},
     symbol::{AssociatedFootprint, BodyStyles, MANDATORY_FIELDS, PinMap, Power, Symbol, Unit},

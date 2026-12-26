@@ -17,4 +17,5 @@ version.workspace = true
 cva-kicad-common.workspace = true
 
 [dev-dependencies]
+cva-kicad-cli.workspace = true
 cva-kicad-symbol.workspace = true
