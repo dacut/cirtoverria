@@ -257,6 +257,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-scene-symbol"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-symbol",
+ "cva-scene",
+ "cva-stroke-font",
+]
+
+[[package]]
 name = "cva-kicad-schematic"
 version = "0.1.0"
 dependencies = [
