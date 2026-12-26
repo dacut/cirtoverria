@@ -2,11 +2,11 @@
 
 use {
     crate::{
-        canvas::{Canvas, point},
+        canvas::{Canvas, point, solid},
         curve::Vector,
     },
     cva_kicad_common::{
-        Angle, Budget, HorizontalAlign, Margins, SchCoord, TextEffects, VerticalAlign,
+        Angle, Budget, Coord, HorizontalAlign, Margins, SchCoord, TextEffects, VerticalAlign,
     },
     cva_scene::{Bounds, Paint},
     cva_stroke_font::{TextStyle, scratch_bytes, text_box, wrap_text},
@@ -31,26 +31,26 @@ pub fn draw_text(
     });
 
     let width = u32::try_from(style.stroke_width).unwrap_or(0);
-    canvas.lines(layer.into(), width, paint, lines);
+    canvas.lines(layer.into(), solid(width, paint), lines);
 }
 
 /// The style of text with some effects at an angle. `width` is that of the lines of text that does
 /// not give its own.
-pub fn text_style(effects: &TextEffects, angle: Angle, width: SchCoord) -> TextStyle {
+pub fn text_style<C: Coord>(effects: &TextEffects<C>, angle: Angle, width: C) -> TextStyle {
     TextStyle { angle, ..TextStyle::from_effects(effects, width) }
 }
 
 /// The room for text in a box.
 #[derive(Clone, Copy, Debug)]
-pub struct TextArea<'a> {
+pub struct TextArea<'a, C: Coord = SchCoord> {
     /// The box's top left and bottom right corners.
     pub corners: [Vector; 2],
 
     /// The space around the text.
-    pub margins: &'a Margins,
+    pub margins: &'a Margins<C>,
 }
 
-impl TextArea<'_> {
+impl<C: Coord> TextArea<'_, C> {
     fn margins(&self) -> [f64; 4] {
         let Margins { left, top, right, bottom } = *self.margins;
         [left, top, right, bottom].map(|margin| f64::from(margin.iu()))

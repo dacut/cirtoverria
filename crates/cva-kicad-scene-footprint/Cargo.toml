@@ -1,0 +1,23 @@
+[package]
+name = "cva-kicad-scene-footprint"
+description = "Drawing KiCad footprints"
+keywords = ["kicad", "eda", "footprint", "drawing"]
+categories = ["graphics"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-board-item.workspace = true
+cva-kicad-common.workspace = true
+cva-kicad-footprint.workspace = true
+cva-kicad-layer.workspace = true
+cva-kicad-pad.workspace = true
+cva-kicad-scene-shape.workspace = true
+cva-kicad-text-vars.workspace = true
+cva-scene.workspace = true
+cva-stroke-font.workspace = true

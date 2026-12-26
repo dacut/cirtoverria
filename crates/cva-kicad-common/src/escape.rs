@@ -1,7 +1,7 @@
 //! KiCad's `{token}` string escapes (`EscapeString` and `UnescapeString` in
 //! `common/string_utils.cpp`).
 
-use {cva_kicad_common::Budget, std::borrow::Cow};
+use {crate::Budget, std::borrow::Cow};
 
 /// Beyond this nesting depth, braces are kept literally rather than unescaped recursively, so
 /// hostile input cannot exhaust the stack. KiCad has no limit, but no real string comes close.
@@ -12,7 +12,7 @@ const MAX_DEPTH: usize = 32;
 /// (variable references and text markup), are kept.
 ///
 /// ```
-/// use cva_kicad_symbol::unescape;
+/// use cva_kicad_common::unescape;
 ///
 /// assert_eq!(unescape("A{slash}B{space}${X}"), "A/B ${X}");
 /// ```
@@ -73,7 +73,7 @@ fn unescape_into(out: &mut String, source: &str, depth: usize) {
 /// or `None` if there is none.
 ///
 /// ```
-/// use cva_kicad_symbol::find_unescaped_brace;
+/// use cva_kicad_common::find_unescaped_brace;
 ///
 /// assert_eq!(find_unescaped_brace("A{slash}B{C D}", "A/B"), Some(9));
 /// ```
@@ -158,49 +158,6 @@ fn escaped(token: &str) -> Option<char> {
     })
 }
 
-/// Escapes a footprint filter for the space-separated `ki_fp_filters` field, so that it reads back
-/// as the same filter: whitespace (which KiCad splits the field at) as `{space}`, `{tab}`, or
-/// `{return}`, and a `{` that would start an escape as `{brace}`. A `{` after `$`, `~`, `^`, or `_`
-/// is kept, as unescaping keeps it. A `$` directly before an escape is written as `{dollar}`, since
-/// it would otherwise stop the escape from being read. `None` if the filter cannot be written so
-/// that it reads back the same (a carriage return, which has no escape, or whitespace after `~`,
-/// `^`, or `_`).
-///
-/// KiCad's own `EscapeString(..., CTX_NO_SPACE)` escapes only spaces, so a filter with a tab or an
-/// escape-like `{...}` does not survive it; for other filters the result is the same.
-pub(crate) fn escape_filter(filter: &str) -> Option<String> {
-    let chars: Vec<char> = filter.chars().collect();
-
-    // Whether each `$` must be written as `{dollar}`: it comes before an escape, which is
-    // whitespace or another such `$`. Found from the end, so a run of dollars is handled.
-    let mut dollar_escaped = vec![false; chars.len()];
-    let mut next_is_escape = false;
-
-    for (i, &c) in chars.iter().enumerate().rev() {
-        next_is_escape = match c {
-            ' ' | '\t' | '\n' => true,
-            '$' => next_is_escape,
-            _ => false,
-        };
-        dollar_escaped[i] = c == '$' && next_is_escape;
-    }
-
-    let mut out = String::with_capacity(filter.len());
-
-    for (&c, &escape_dollar) in chars.iter().zip(&dollar_escaped) {
-        match c {
-            ' ' => out.push_str("{space}"),
-            '\t' => out.push_str("{tab}"),
-            '\n' => out.push_str("{return}"),
-            '$' if escape_dollar => out.push_str("{dollar}"),
-            '{' if !out.ends_with(['$', '~', '^', '_']) => out.push_str("{brace}"),
-            c => out.push(c),
-        }
-    }
-
-    (unescape(&out) == filter && !out.contains(['\r'])).then_some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,38 +222,5 @@ mod tests {
         assert!(!budget.is_exceeded());
         assert_eq!(unescape_within(&"{lt}".repeat(1_000), &budget), "");
         assert!(budget.is_exceeded());
-    }
-
-    #[test]
-    fn escaping() {
-        assert_eq!(escape_filter("SOIC 8*").as_deref(), Some("SOIC{space}8*"));
-        assert_eq!(escape_filter("A\tB*").as_deref(), Some("A{tab}B*"));
-        assert_eq!(escape_filter("A{slash}B*").as_deref(), Some("A{brace}slash}B*"));
-        assert_eq!(escape_filter("${VAR}_~{over}").as_deref(), Some("${VAR}_~{over}"));
-        assert_eq!(escape_filter("A$ B*").as_deref(), Some("A{dollar}{space}B*"));
-        assert_eq!(escape_filter("A$$\tB").as_deref(), Some("A{dollar}{dollar}{tab}B"));
-        assert_eq!(escape_filter("a\rb"), None);
-        assert_eq!(escape_filter("a_ b"), None);
-
-        for filter in [
-            "a b",
-            "A\tB*",
-            "A{slash}B*",
-            "x\ny",
-            "{unknown}",
-            "${VAR}",
-            "~{over}",
-            "{",
-            "a{b",
-            "A$ B*",
-            "$$ $",
-            "$",
-            "${",
-            "$ {x}",
-        ] {
-            let escaped = escape_filter(filter).unwrap();
-            assert_eq!(unescape(&escaped), filter, "{escaped}");
-            assert!(!escaped.contains([' ', '\t', '\n']), "{escaped}");
-        }
     }
 }

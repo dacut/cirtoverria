@@ -6,6 +6,7 @@ use {
         Atom, AtomKind, Context, DecodeError, EncodeError, FromSexpr, List, ListDecoder, Value,
         shorten,
     },
+    std::borrow::Cow,
 };
 
 /// What a board layer is used for (KiCad's `LAYER_T`).
@@ -95,8 +96,8 @@ impl BoardLayer {
     }
 
     /// The name shown for the layer: its user name, or its own name.
-    pub fn display_name(&self) -> String {
-        self.user_name.clone().unwrap_or_else(|| self.layer.name())
+    pub fn display_name(&self) -> Cow<'_, str> {
+        self.user_name.as_deref().map_or_else(|| self.layer.name().into(), Cow::from)
     }
 }
 

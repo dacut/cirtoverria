@@ -118,9 +118,9 @@ impl SheetOptions {
         Self {
             lines: LineOptions {
                 width: length("default_line_thickness", default.lines.width, 5.0),
-                min_width: default.lines.min_width,
                 dash_ratio: ratio("dashed_lines_dash_length_ratio", default.lines.dash_ratio),
                 gap_ratio: ratio("dashed_lines_gap_length_ratio", default.lines.gap_ratio),
+                ..default.lines
             },
             text_offset_ratio: number("text_offset_ratio", default.text_offset_ratio, 2.0),
             label_size_ratio: number("label_size_ratio", default.label_size_ratio, 2.0),

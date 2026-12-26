@@ -7,13 +7,16 @@ use {
         Attributes, Design,
         sheet::sheet_attributes,
         symbol::{field_text, symbol_attributes, unit_name, variant_lib_symbol},
-        text::{TextBudget, expand_text_vars, finalize, resolve_text_vars},
     },
     cva_kicad_common::{Budget, Loan, OverBudget, Property, TitleBlock, Uuid},
     cva_kicad_schematic::{
         PlacedPin, SHEET_FILE_FIELD, SHEET_NAME_FIELD, SHEET_REF_SUFFIX_FIELD, Variant,
     },
     cva_kicad_symbol::{Pin, Symbol, unescape_within},
+    cva_kicad_text_vars::{
+        MAX_REFERENCE_DEPTH, TextBudget, expand_text_vars, finalize, resolve_text_vars,
+        title_block_var,
+    },
     std::borrow::Cow,
 };
 
@@ -831,29 +834,14 @@ impl Design<'_> {
         title_block: &TitleBlock,
         token: &str,
     ) -> Option<Cow<'r, str>> {
-        let value = match token {
-            "ISSUE_DATE" => &title_block.date,
-            "CURRENT_DATE" => return self.current_date.as_deref().map(Cow::from),
-            "CURRENT_TIME_HH_MM_SS" => return self.current_time.as_deref().map(Cow::from),
-            "REVISION" => &title_block.revision,
-            "TITLE" => &title_block.title,
-            "COMPANY" => &title_block.company,
+        match token {
+            "CURRENT_DATE" => self.current_date.as_deref().map(Cow::from),
+            "CURRENT_TIME_HH_MM_SS" => self.current_time.as_deref().map(Cow::from),
             _ => {
-                let index = token
-                    .strip_prefix("COMMENT")
-                    .filter(|n| n.len() == 1)
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .filter(|n| (1..=9).contains(n))?;
-                title_block.comments.get(index - 1)?
+                let project_var = |token: &str| self.project_var(token);
+                title_block_var(title_block, token, &run.budget, &project_var).map(Cow::from)
             }
-        };
-        let _loan = run.budget.all().lend_for_text(value).ok()?;
-
-        let value = expand_text_vars(value, 0, &|token| {
-            self.project_var(token).and_then(|value| run.budget.charge(value))
-        });
-        let itself = value.strip_prefix("${").and_then(|rest| rest.strip_suffix('}'));
-        (itself != Some(token)).then(|| value.into())
+        }
     }
 
     /// KiCad's `PROJECT::TextVarResolver`.
@@ -906,7 +894,9 @@ impl Design<'_> {
                 });
 
             if let Some(sheet) = sheet {
-                return self.sheet_var(run, sheet, remainder, depth + 1).unwrap_or_else(|| {
+                let value = (depth < MAX_REFERENCE_DEPTH)
+                    .then(|| self.sheet_var(run, sheet, remainder, depth + 1));
+                return value.flatten().unwrap_or_else(|| {
                     let name = &self.sheets[sheet].path.name;
                     run.budget.join(["<Unresolved: ", name, ":", remainder, ">"]).into()
                 });

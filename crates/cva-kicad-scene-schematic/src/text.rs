@@ -6,6 +6,7 @@ use {
     cva_kicad_scene_shape::{
         Body, Canvas, TextArea, Vector, corners, draw_shape, draw_text, paint, polyline, text_style,
     },
+    cva_kicad_scene_symbol::look,
     cva_kicad_schematic::{Table, Text, TextBox},
     cva_kicad_symbol::ShapeStyle,
     cva_scene::{ItemId, Stroke},
@@ -41,7 +42,7 @@ impl Drawing<'_> {
         let corners = corners(corner, [corner[0] + size[0], corner[1] + size[1]]);
         let shape = ShapeStyle { stroke, fill: text_box.fill, ..ShapeStyle::default() };
         let body = Body::Rectangle { corners, radius: 0.0 };
-        draw_shape(canvas, GRAPHIC_LAYERS, &shape, body, None, &self.options.lines);
+        draw_shape(canvas, GRAPHIC_LAYERS, look(&shape), body, None, &self.options.lines);
 
         let style = self.options.text_style(&text_box.effects, text_box.angle);
         let area = TextArea { corners, margins: &text_box.margins };

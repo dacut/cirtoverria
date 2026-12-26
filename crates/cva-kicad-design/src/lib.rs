@@ -62,7 +62,6 @@
 mod component;
 mod sheet;
 mod symbol;
-mod text;
 mod units;
 mod vars;
 

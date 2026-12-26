@@ -55,25 +55,43 @@ pub fn kicad_source_dir() -> Option<PathBuf> {
 /// it opens. Gives the schematics that are the roots of projects, the largest first.
 pub fn copy_projects(from: &Path, to: &Path) -> io::Result<Vec<PathBuf>> {
     let mut copies = Vec::new();
-    copy_files(from, to, &mut copies)?;
+    copy_files(from, to, "kicad_sch", &mut copies)?;
     // The other sheets are part of the projects.
     copies.retain(|(path, _)| path.with_extension("kicad_pro").exists());
-    copies.sort_by(|(a, a_size), (b, b_size)| b_size.cmp(a_size).then_with(|| a.cmp(b)));
-    Ok(copies.into_iter().map(|(path, _)| path).collect())
+    Ok(largest_first(copies))
 }
 
-fn copy_files(from: &Path, to: &Path, schematics: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
+/// The same for the boards below a directory, which do not need to have a project.
+pub fn copy_boards(from: &Path, to: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut copies = Vec::new();
+    copy_files(from, to, "kicad_pcb", &mut copies)?;
+    Ok(largest_first(copies))
+}
+
+fn largest_first(mut copies: Vec<(PathBuf, u64)>) -> Vec<PathBuf> {
+    copies.sort_by(|(a, a_size), (b, b_size)| b_size.cmp(a_size).then_with(|| a.cmp(b)));
+    copies.into_iter().map(|(path, _)| path).collect()
+}
+
+/// Copies project files, and those with the extension `wanted`, whose paths and sizes are added to
+/// `copies`.
+fn copy_files(
+    from: &Path,
+    to: &Path,
+    wanted: &str,
+    copies: &mut Vec<(PathBuf, u64)>,
+) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let path = entry?.path();
         let copy = to.join(path.file_name().unwrap_or_default());
         let extension = path.extension().unwrap_or_default();
         if path.is_dir() {
-            copy_files(&path, &copy, schematics)?;
-        } else if extension == "kicad_sch" || extension == "kicad_pro" {
+            copy_files(&path, &copy, wanted, copies)?;
+        } else if extension == wanted || extension == "kicad_pro" {
             fs::create_dir_all(to)?;
             let size = fs::copy(&path, &copy)?;
-            if extension == "kicad_sch" {
-                schematics.push((copy, size));
+            if extension == wanted {
+                copies.push((copy, size));
             }
         }
     }

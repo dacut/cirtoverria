@@ -5,6 +5,7 @@ use {
     cva_kicad_common::{Color, LineStyle, SchCoord, Stroke as KicadStroke},
     cva_kicad_net_class::EffectiveClass,
     cva_kicad_scene_shape::{Body, Canvas, Vector, draw_shape, paint, point, polyline},
+    cva_kicad_scene_symbol::look,
     cva_kicad_schematic::{BusEntry, Junction, Line, LineKind, NoConnect},
     cva_kicad_symbol::ShapeStyle,
     cva_scene::{Geometry, Paint, Stroke},
@@ -40,7 +41,14 @@ impl Drawing<'_> {
                 let style = ShapeStyle { stroke: line.stroke, ..ShapeStyle::default() };
                 let endings = Some([&line.start_ending, &line.end_ending]);
                 let body = Body::Polyline(ends.into());
-                draw_shape(&mut canvas, GRAPHIC_LAYERS, &style, body, endings, &self.options.lines);
+                draw_shape(
+                    &mut canvas,
+                    GRAPHIC_LAYERS,
+                    look(&style),
+                    body,
+                    endings,
+                    &self.options.lines,
+                );
             }
         }
         self.push(line.uuid, canvas.shapes);

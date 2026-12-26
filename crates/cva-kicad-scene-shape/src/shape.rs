@@ -3,23 +3,18 @@
 use {
     crate::{
         LineOptions,
-        canvas::{Canvas, paint, point, polyline},
-        curve::{Bezier, Ellipse, Vector, flatten_arc, length, lerp, on_circle, subtract},
+        canvas::{Canvas, paint, point, polyline, solid},
+        curve::{
+            Bezier, Ellipse, Vector, flatten_arc, length, lerp, on_circle, subtract, tolerance,
+        },
     },
-    cva_kicad_common::{FillType, Point as KicadPoint, SchCoord},
-    cva_kicad_symbol::{
-        Arc, Bezier as KicadBezier, Circle, Ellipse as KicadEllipse, LineEnding, LineEndingStyle,
-        Polyline, Rectangle, ShapeStyle,
-    },
-    cva_scene::{ArcCircle, Geometry, Paint, Point, Stroke},
-    std::f64::consts::{FRAC_PI_2, PI, TAU},
+    cva_kicad_common::{Coord, Fill, FillType, LineEnding, LineEndingStyle, Stroke as KicadStroke},
+    cva_scene::{ArcCircle, Geometry, Paint, Stroke},
+    std::f64::consts::{FRAC_PI_2, PI},
 };
 
 /// The size of decorations that do not give their own, as a multiple of the line's width.
 const ENDING_SIZE: f64 = 5.0;
-
-/// The space between hatching lines, as a multiple of their width.
-const HATCH_SPACING: f64 = 40.0;
 
 /// The most hatching lines across the longer side of a shape.
 const MAX_HATCH_LINES: f64 = 100.0;
@@ -83,109 +78,20 @@ pub enum Body {
     },
 }
 
-/// A shape in a file.
-#[derive(Clone, Copy, Debug)]
-pub enum FileShape<'a> {
-    /// An arc.
-    Arc(&'a Arc),
-
-    /// A Bézier curve.
-    Bezier(&'a KicadBezier),
-
-    /// A circle.
-    Circle(&'a Circle),
-
-    /// An ellipse, or part of one.
-    Ellipse(&'a KicadEllipse),
-
-    /// Connected lines.
-    Polyline(&'a Polyline),
-
-    /// A rectangle.
-    Rectangle(&'a Rectangle),
-}
-
-impl FileShape<'_> {
-    /// Draws the shape. `at` turns a point in the file into one in the drawing, which may mirror
-    /// it. Shapes that are private to a library are left out.
-    pub fn draw(
-        self,
-        canvas: &mut Canvas,
-        layers: ShapeLayers,
-        at: impl Fn(KicadPoint) -> Vector,
-        options: &LineOptions,
-    ) {
-        let size = |length: SchCoord| f64::from(length.iu());
-
-        let (style, endings, body) = match self {
-            Self::Arc(arc) => {
-                // KiCad swaps the ends of an arc that turns counterclockwise from its start, but
-                // not their decorations.
-                let mut points = [at(arc.start), at(arc.mid), at(arc.end)];
-                let [[x1, y1], [x2, y2]] =
-                    [subtract(points[1], points[0]), subtract(points[2], points[1])];
-                if x1 * y2 < y1 * x2 {
-                    points.swap(0, 2);
-                }
-                (&arc.style, Some([&arc.start_ending, &arc.end_ending]), Body::Arc(points))
-            }
-            Self::Bezier(bezier) => (
-                &bezier.style,
-                Some([&bezier.start_ending, &bezier.end_ending]),
-                Body::Bezier(Bezier(bezier.points.map(at))),
-            ),
-            Self::Circle(circle) => (
-                &circle.style,
-                None,
-                Body::Circle { center: at(circle.center), radius: size(circle.radius).abs() },
-            ),
-            Self::Ellipse(ellipse) => {
-                // KiCad does not mirror the angles, though *y* points up in symbols.
-                let shape = Ellipse {
-                    center: at(ellipse.center),
-                    radii: [size(ellipse.major_radius), size(ellipse.minor_radius)],
-                    rotation: ellipse.rotation.degrees().to_radians(),
-                };
-                let body = match ellipse.arc_angles {
-                    None => Body::Ellipse(shape),
-                    Some((start, end)) => {
-                        let sweep = (end.degrees() - start.degrees()).rem_euclid(360.0);
-                        let sweep = if sweep == 0.0 { TAU } else { sweep.to_radians() };
-                        let start = start.degrees().to_radians();
-                        Body::EllipseArc { ellipse: shape, start, sweep }
-                    }
-                };
-                (&ellipse.style, None, body)
-            }
-            Self::Polyline(line) => {
-                // Until it is drawn, there are up to two copies as numbers and two as points. Other
-                // shapes have a limited number of points.
-                let bytes = 2 * (size_of::<Vector>() + size_of::<Point>());
-                if line.style.private || !canvas.has_room_for(line.points.len(), bytes) {
-                    return;
-                }
-                (
-                    &line.style,
-                    Some([&line.start_ending, &line.end_ending]),
-                    Body::Polyline(line.points.iter().copied().map(at).collect()),
-                )
-            }
-            Self::Rectangle(rectangle) => {
-                let corners = corners(at(rectangle.start), at(rectangle.end));
-                let radius = size(rectangle.corner_radius);
-                (&rectangle.style, None, Body::Rectangle { corners, radius })
-            }
-        };
-
-        if !style.private {
-            draw_shape(canvas, layers, style, body, endings, options);
-        }
-    }
-}
-
 /// The top left and bottom right corners of the rectangle between two points.
 pub fn corners([x1, y1]: Vector, [x2, y2]: Vector) -> [Vector; 2] {
     [[x1.min(x2), y1.min(y2)], [x1.max(x2), y1.max(y2)]]
+}
+
+/// The outline and fill that a file gives a shape.
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeLook<'a, C: Coord> {
+    /// The outline. A width of zero is the [usual one](LineOptions::width), and there is no outline
+    /// if it is negative.
+    pub stroke: &'a KicadStroke<C>,
+
+    /// The fill.
+    pub fill: &'a Fill,
 }
 
 /// How a shape is drawn, worked out from its body.
@@ -203,29 +109,47 @@ struct Figure {
     ends: Option<[(Vector, f64); 2]>,
 }
 
+/// Where dashes start again on some shapes.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Corners {
+    /// Nowhere.
+    None,
+
+    /// At each point of its outline.
+    Points,
+
+    /// Before and after each of the four corners of a rectangle, which may be round.
+    Rounded,
+}
+
 /// Draws a shape, with decorations at its ends if there are any.
-pub fn draw_shape(
+pub fn draw_shape<C: Coord>(
     canvas: &mut Canvas,
     layers: ShapeLayers,
-    style: &ShapeStyle,
+    look: ShapeLook<C>,
     body: Body,
-    endings: Option<[&LineEnding; 2]>,
-    options: &LineOptions,
+    endings: Option<[&LineEnding<C>; 2]>,
+    options: &LineOptions<C>,
 ) {
     // Negative widths are for shapes without an outline.
-    let width = match style.stroke.width.iu() {
+    let width = match look.stroke.width.iu() {
         0 => options.width.iu(),
         width => width,
     };
     let width = u32::try_from(width).ok().map(|width| options.pen_width(width));
     let endings = endings.map(|endings| endings.map(|ending| Ending::new(ending, width)));
-    let figure = figure(body, endings);
-    let line_paint = paint(style.stroke.color);
+    let corners = match body {
+        Body::Polyline(_) | Body::Bezier(_) => Corners::Points,
+        Body::Rectangle { .. } => Corners::Rounded,
+        _ => Corners::None,
+    };
+    let figure = figure(body, endings, tolerance::<C>());
+    let line_paint = paint(look.stroke.color);
 
     let stroke = width.map(|width| Stroke {
         width,
         paint: line_paint,
-        dashes: options.dashes(style.stroke.style, width),
+        dashes: options.dashes(look.stroke.style, width),
     });
     let fill = |canvas: &mut Canvas, layer: u32, paint: Paint| {
         if let Some(inside) = figure.inside.as_ref().or(figure.outline.as_ref()) {
@@ -236,21 +160,50 @@ pub fn draw_shape(
     // Whether the fill can share a shape with the outline.
     let mut filled = false;
 
-    match style.fill.fill_type {
+    match look.fill.fill_type {
         FillType::None => {}
         FillType::Outline if figure.inside.is_none() => filled = true,
         FillType::Outline => fill(canvas, layers.outline, line_paint),
         FillType::Background => fill(canvas, layers.fill, Paint::Layer),
-        FillType::Color => fill(canvas, layers.outline_fill, paint(style.fill.color)),
+        FillType::Color => fill(canvas, layers.outline_fill, paint(look.fill.color)),
         FillType::Hatch | FillType::ReverseHatch | FillType::CrossHatch => {
-            hatch(canvas, layers.outline_fill, style, &figure.hatched, options);
+            hatch(canvas, layers.outline_fill, look, &figure.hatched, options);
         }
     }
 
     if let Some(outline) = figure.outline
         && (stroke.is_some() || filled)
     {
-        canvas.shape(layers.outline, stroke, filled.then_some(line_paint), outline);
+        if let Some(stroke) = stroke.clone().filter(|stroke| !stroke.dashes.is_empty())
+            && options.dashed_sides
+            && corners != Corners::None
+            && let Geometry::Polyline { points, closed } = &outline
+        {
+            if filled {
+                canvas.fill(layers.outline, line_paint, outline.clone());
+            }
+            // Rounded corners have the same number of points each, and sides are between them.
+            let corner = if corners == Corners::Rounded { points.len() / 4 } else { 1 };
+            let next = points.iter().skip(corner).step_by(corner);
+            let next = next.chain(points.first().filter(|_| *closed));
+            let sides = points.iter().skip(corner - 1).step_by(corner).zip(next);
+            let sides =
+                sides.map(|(&start, &end)| [start, end]).filter(|[start, end]| start != end);
+            let mut lines = Vec::new();
+            for side in sides {
+                if !canvas.add_line(&mut lines, side.into_iter()) {
+                    return;
+                }
+            }
+            for arc in points.chunks(corner).filter(|_| corner > 1) {
+                if !canvas.add_line(&mut lines, arc.iter().copied()) {
+                    return;
+                }
+            }
+            canvas.lines(layers.outline, stroke, lines);
+        } else {
+            canvas.shape(layers.outline, stroke, filled.then_some(line_paint), outline);
+        }
     }
 
     if let (Some(endings), Some(ends)) = (endings, figure.ends) {
@@ -260,9 +213,8 @@ pub fn draw_shape(
     }
 }
 
-fn figure(body: Body, endings: Option<[Ending; 2]>) -> Figure {
+fn figure(body: Body, endings: Option<[Ending; 2]>, tolerance: f64) -> Figure {
     let depths = endings.map_or([0.0; 2], |endings| endings.map(|ending| ending.depth()));
-    let shortened = depths != [0.0; 2];
     let decorated = endings
         .is_some_and(|endings| endings.iter().any(|ending| ending.style != LineEndingStyle::None));
     let closed = |points: Vec<Vector>| Figure {
@@ -273,18 +225,29 @@ fn figure(body: Body, endings: Option<[Ending; 2]>) -> Figure {
     };
 
     match body {
-        Body::Rectangle { corners, radius } => closed(rectangle(corners, radius)),
-        Body::Ellipse(ellipse) => closed(ellipse.outline()),
+        Body::Rectangle { corners, radius } => {
+            closed(rounded_rectangle(corners, radius, tolerance))
+        }
+        Body::Ellipse(ellipse) => closed(ellipse.outline(tolerance)),
         Body::Circle { center, radius } => Figure {
             outline: Some(Geometry::Circle { center: point(center), radius: radius as u32 }),
             inside: None,
-            hatched: Ellipse::circle(center, radius).outline(),
+            hatched: Ellipse::circle(center, radius).outline(tolerance),
             ends: None,
         },
         Body::EllipseArc { ellipse, start, sweep } => {
-            let points = ellipse.flatten(start, sweep);
-            let outline = Some(polyline(&points, false));
-            Figure { outline, inside: None, hatched: points, ends: None }
+            // Away from the arc, along the ellipse.
+            let direction = |angle: f64, sign: f64| {
+                let (sin, cos) = angle.sin_cos();
+                let [x, y] = [-ellipse.radii[0] * sin * sign, ellipse.radii[1] * cos * sign];
+                y.atan2(x) + ellipse.rotation
+            };
+            let points = ellipse.flatten(start, sweep, tolerance);
+            let ends = [points[0], points[points.len() - 1]];
+            let angles =
+                [direction(start, -sweep.signum()), direction(start + sweep, sweep.signum())];
+            let ends = Some([(ends[0], angles[0]), (ends[1], angles[1])]);
+            Figure { ends, ..open_line(points, depths) }
         }
         Body::Polyline(mut points) => {
             // With decorations, even lines that end where they start have ends.
@@ -292,53 +255,65 @@ fn figure(body: Body, endings: Option<[Ending; 2]>) -> Figure {
                 points.pop();
                 return closed(points);
             }
-            let [Some(&first), Some(&last)] = [points.first(), points.last()] else {
-                return Figure { outline: None, inside: None, hatched: points, ends: None };
-            };
-
-            let count = points.len();
-            if count == 2 && shortened && length(subtract(last, first)) <= depths[0] + depths[1] {
-                let ends = Some([(first, angle(last, first)), (last, angle(first, last))]);
-                return Figure { outline: None, inside: None, hatched: points, ends };
-            }
-
-            // Where the line starts after its decoration, and the direction to there from the next
-            // corner. A decoration that covers the first corner follows the line after it.
-            let end = |from: Vector, next: Vector, after: Vector, depth: f64| {
-                let length = length(subtract(next, from));
-                if depth < length {
-                    let end = lerp(from, next, depth / length);
-                    (end, angle(next, from))
-                } else {
-                    (next, angle(after, next))
-                }
-            };
-            let corner = |index: usize| points[index.min(count - 1)];
-            let corner_back = |index: usize| points[(count - 1).saturating_sub(index)];
-            let (start, start_angle) = end(first, corner(1), corner(2), depths[0]);
-            let (stop, stop_angle) = end(last, corner_back(1), corner_back(2), depths[1]);
-            let ends = Some([(first, start_angle), (last, stop_angle)]);
-
-            let mut outline = points.clone();
-            (outline[0], outline[count - 1]) = (start, stop);
-            let inside = shortened.then(|| polyline(&points, false));
-            Figure { outline: Some(polyline(&outline, false)), inside, hatched: points, ends }
+            open_line(points, depths)
         }
         Body::Arc([start, mid, end]) => {
             let whole = Geometry::Arc { start: point(start), mid: point(mid), end: point(end) };
             match whole.arc_circle() {
-                Some(circle) => arc(whole, circle, [start, end], depths),
+                Some(circle) => arc(whole, circle, [start, end], depths, tolerance),
                 // KiCad draws a line between the ends, wherever the middle is.
-                None => figure(Body::Polyline(vec![start, end]), endings),
+                None => figure(Body::Polyline(vec![start, end]), endings, tolerance),
             }
         }
-        Body::Bezier(curve) => bezier(curve, endings, depths),
+        Body::Bezier(curve) => bezier(curve, endings, depths, tolerance),
     }
 }
 
-fn arc(whole: Geometry, arc: ArcCircle, [start, end]: [Vector; 2], depths: [f64; 2]) -> Figure {
+/// Connected lines with two ends, which decorations make shorter by these depths.
+fn open_line(points: Vec<Vector>, depths: [f64; 2]) -> Figure {
+    let shortened = depths != [0.0; 2];
+    let [Some(&first), Some(&last)] = [points.first(), points.last()] else {
+        return Figure { outline: None, inside: None, hatched: points, ends: None };
+    };
+
+    let count = points.len();
+    if count == 2 && shortened && length(subtract(last, first)) <= depths[0] + depths[1] {
+        let ends = Some([(first, angle(last, first)), (last, angle(first, last))]);
+        return Figure { outline: None, inside: None, hatched: points, ends };
+    }
+
+    // Where the line starts after its decoration, and the direction to there from the next corner.
+    // A decoration that covers the first corner follows the line after it.
+    let end = |from: Vector, next: Vector, after: Vector, depth: f64| {
+        let length = length(subtract(next, from));
+        if depth < length {
+            let end = lerp(from, next, depth / length);
+            (end, angle(next, from))
+        } else {
+            (next, angle(after, next))
+        }
+    };
+    let corner = |index: usize| points[index.min(count - 1)];
+    let corner_back = |index: usize| points[(count - 1).saturating_sub(index)];
+    let (start, start_angle) = end(first, corner(1), corner(2), depths[0]);
+    let (stop, stop_angle) = end(last, corner_back(1), corner_back(2), depths[1]);
+    let ends = Some([(first, start_angle), (last, stop_angle)]);
+
+    let mut outline = points.clone();
+    (outline[0], outline[count - 1]) = (start, stop);
+    let inside = shortened.then(|| polyline(&points, false));
+    Figure { outline: Some(polyline(&outline, false)), inside, hatched: points, ends }
+}
+
+fn arc(
+    whole: Geometry,
+    arc: ArcCircle,
+    [start, end]: [Vector; 2],
+    depths: [f64; 2],
+    tolerance: f64,
+) -> Figure {
     // Filled like a slice of a pie, rather than along the line between the ends.
-    let mut slice = flatten_arc(&arc);
+    let mut slice = flatten_arc(&arc, tolerance);
     slice.push(arc.center);
     let inside = Some(polyline(&slice, true));
 
@@ -361,8 +336,8 @@ fn arc(whole: Geometry, arc: ArcCircle, [start, end]: [Vector; 2], depths: [f64;
     Figure { outline, inside, hatched: slice, ends }
 }
 
-fn bezier(curve: Bezier, endings: Option<[Ending; 2]>, depths: [f64; 2]) -> Figure {
-    let points = curve.flatten();
+fn bezier(curve: Bezier, endings: Option<[Ending; 2]>, depths: [f64; 2], tolerance: f64) -> Figure {
+    let points = curve.flatten(tolerance);
     let [first, control1, control2, last] = curve.0;
     if first == last {
         // KiCad does not decorate these, unlike lines that end where they start.
@@ -396,14 +371,20 @@ fn bezier(curve: Bezier, endings: Option<[Ending; 2]>, depths: [f64; 2]) -> Figu
     let (outline, inside) = if depths == [0.0; 2] {
         (Some(whole), None)
     } else {
-        let part = part.map(|[start, end]| polyline(&curve.part(start, end).flatten(), false));
+        let part =
+            part.map(|[start, end]| polyline(&curve.part(start, end).flatten(tolerance), false));
         (part, Some(whole))
     };
     Figure { outline, inside, hatched: points, ends }
 }
 
-/// The corners of a rectangle, clockwise.
-fn rectangle([[left, top], [right, bottom]]: [Vector; 2], radius: f64) -> Vec<Vector> {
+/// The points around a rectangle with rounded corners, clockwise. A radius that is too large for it
+/// is made smaller.
+pub fn rounded_rectangle(
+    [[left, top], [right, bottom]]: [Vector; 2],
+    radius: f64,
+    tolerance: f64,
+) -> Vec<Vector> {
     let radius = radius.min((right - left) / 2.0).min((bottom - top) / 2.0);
     if radius <= 0.0 {
         return vec![[left, top], [right, top], [right, bottom], [left, bottom]];
@@ -413,8 +394,9 @@ fn rectangle([[left, top], [right, bottom]]: [Vector; 2], radius: f64) -> Vec<Ve
     let (top, bottom) = (top + radius, bottom - radius);
     let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
     let starts = [PI, -FRAC_PI_2, 0.0, FRAC_PI_2];
-    let corner =
-        |(center, start)| Ellipse::circle(center, radius).flatten(start, FRAC_PI_2).into_iter();
+    let corner = |(center, start)| {
+        Ellipse::circle(center, radius).flatten(start, FRAC_PI_2, tolerance).into_iter()
+    };
     corners.into_iter().zip(starts).flat_map(corner).collect()
 }
 
@@ -424,17 +406,18 @@ fn angle(from: Vector, to: Vector) -> f64 {
     y.atan2(x)
 }
 
-fn hatch(
+fn hatch<C: Coord>(
     canvas: &mut Canvas,
     layer: u32,
-    style: &ShapeStyle,
+    look: ShapeLook<C>,
     polygon: &[Vector],
-    options: &LineOptions,
+    options: &LineOptions<C>,
 ) {
-    let width = match style.stroke.width.iu() {
+    let width = match look.stroke.width.iu() {
         0 => options.width.iu(),
         width => width,
-    } / 2;
+    };
+    let width = (f64::from(width) * options.hatch_ratio) as i32;
     if width <= 0 || polygon.len() < 3 {
         return;
     }
@@ -446,13 +429,13 @@ fn hatch(
     let longer = [range(0), range(1)].map(|[min, max]| max - min).into_iter().fold(0.0, f64::max);
     // In whole units, but shapes can be too large for integers: that of an arc that is almost
     // straight reaches to the center of its circle.
-    let mut spacing = f64::from(width) * HATCH_SPACING;
+    let mut spacing = f64::from(width) * options.hatch_spacing;
     if (longer / spacing).trunc() > MAX_HATCH_LINES {
         spacing = (longer / MAX_HATCH_LINES).trunc();
     }
 
     // Down is positive, so the first of these rises to the right.
-    let slopes: &[f64] = match style.fill.fill_type {
+    let slopes: &[f64] = match look.fill.fill_type {
         FillType::ReverseHatch => &[1.0],
         FillType::CrossHatch => &[-1.0, 1.0],
         _ => &[-1.0],
@@ -467,7 +450,7 @@ fn hatch(
             break;
         }
     }
-    canvas.lines(layer, width as u32, paint(style.fill.color), drawn);
+    canvas.lines(layer, solid(width as u32, paint(look.fill.color)), drawn);
 }
 
 /// The parts inside a polygon of evenly spaced lines, which also line up between shapes.
@@ -505,13 +488,16 @@ struct Ending {
 
     /// The width of the line.
     line_width: i32,
+
+    /// How far the lines of a round one may be from the curve.
+    tolerance: f64,
 }
 
 impl Ending {
-    fn new(ending: &LineEnding, line_width: Option<u32>) -> Self {
+    fn new<C: Coord>(ending: &LineEnding<C>, line_width: Option<u32>) -> Self {
         let line_width = line_width.map_or(0, |width| width as i32);
-        let default = SchCoord((f64::from(line_width) * ENDING_SIZE).round() as i32);
-        let first = |sizes: [SchCoord; 3]| sizes.into_iter().find(|size| size.iu() > 0);
+        let default = C::from_iu((f64::from(line_width) * ENDING_SIZE).round() as i32);
+        let first = |sizes: [C; 3]| sizes.into_iter().find(|size| size.iu() > 0);
         let size = [
             first([ending.length, ending.width, default]),
             first([ending.width, ending.length, default]),
@@ -519,9 +505,10 @@ impl Ending {
 
         Self {
             style: ending.style,
-            size: size.map(|size| size.map_or(0, SchCoord::iu)),
+            size: size.map(|size| size.map_or(0, C::iu)),
             stroke_width: ending.stroke.width.iu().max(0),
             line_width,
+            tolerance: tolerance::<C>(),
         }
     }
 
@@ -572,7 +559,8 @@ impl Ending {
                 [-half_length, half_width],
             ]),
             LineEndingStyle::Circle => {
-                Ellipse { center: end, radii: [half_length, half_width], rotation: angle }.outline()
+                Ellipse { center: end, radii: [half_length, half_width], rotation: angle }
+                    .outline(self.tolerance)
             }
         };
 

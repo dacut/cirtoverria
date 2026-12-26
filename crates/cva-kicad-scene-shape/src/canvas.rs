@@ -17,6 +17,11 @@ pub fn paint(color: Option<KicadColor>) -> Paint {
     }
 }
 
+/// A pen that draws solid lines.
+pub(crate) fn solid(width: u32, paint: Paint) -> Stroke {
+    Stroke { width, paint, dashes: Vec::new() }
+}
+
 /// Rounds to a point in the scene, or the nearest one there is.
 pub fn point([x, y]: Vector) -> Point {
     Point { x: x.round() as i32, y: y.round() as i32 }
@@ -49,8 +54,7 @@ impl<'a> Canvas<'a> {
 
     /// Draws lines with a solid pen.
     pub fn stroke(&mut self, layer: impl Into<u32>, width: u32, paint: Paint, geometry: Geometry) {
-        let stroke = Stroke { width, paint, dashes: Vec::new() };
-        self.shape(layer, Some(stroke), None, geometry);
+        self.shape(layer, Some(solid(width, paint)), None, geometry);
     }
 
     /// Fills the inside of a shape.
@@ -80,7 +84,7 @@ impl<'a> Canvas<'a> {
 
     /// Makes room for a number of things that are only needed to draw a shape, and tells whether there
     /// is any.
-    pub(crate) fn has_room_for(&self, count: usize, bytes: usize) -> bool {
+    pub fn has_room_for(&self, count: usize, bytes: usize) -> bool {
         self.budget.spend_each(count, bytes).is_ok()
     }
 
@@ -96,10 +100,10 @@ impl<'a> Canvas<'a> {
     }
 
     /// Draws lines that [there was room for](Self::add_line), if there are any.
-    pub(crate) fn lines(&mut self, layer: u32, width: u32, paint: Paint, lines: Vec<Vec<Point>>) {
+    pub(crate) fn lines(&mut self, layer: u32, stroke: Stroke, lines: Vec<Vec<Point>>) {
         if !lines.is_empty() {
-            let stroke = Some(Stroke { width, paint, dashes: Vec::new() });
-            self.push(Shape { layer, stroke, fill: None, geometry: Geometry::Lines(lines) });
+            let geometry = Geometry::Lines(lines);
+            self.push(Shape { layer, stroke: Some(stroke), fill: None, geometry });
         }
     }
 

@@ -39,6 +39,7 @@
 
 mod layer;
 mod pin;
+mod shape;
 mod text;
 
 use {
@@ -48,13 +49,17 @@ use {
         text::{draw_field, draw_free_text, draw_text_box, placed_text_bounds},
     },
     cva_kicad_common::{Budget, Point as KicadPoint, Property, SchCoord},
-    cva_kicad_scene_shape::{Canvas, FileShape},
+    cva_kicad_scene_shape::Canvas,
     cva_kicad_symbol::{DrawItem, Placement, Symbol, Unit},
     cva_scene::{Bounds, Geometry, Item, ItemId, Point, Scene, Shape},
     std::borrow::Cow,
 };
 
-pub use {cva_kicad_scene_shape::LineOptions, layer::SymbolLayer};
+pub use {
+    cva_kicad_scene_shape::LineOptions,
+    layer::SymbolLayer,
+    shape::{FileShape, look},
+};
 
 /// How symbols are drawn. The lengths are settings of a schematic, with KiCad's defaults for them.
 #[derive(Clone, Copy, Debug, PartialEq)]

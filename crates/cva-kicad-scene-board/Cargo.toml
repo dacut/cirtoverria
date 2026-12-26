@@ -1,0 +1,29 @@
+[package]
+name = "cva-kicad-scene-board"
+description = "Drawing KiCad boards"
+keywords = ["kicad", "eda", "pcb", "drawing"]
+categories = ["graphics"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-board.workspace = true
+cva-kicad-board-item.workspace = true
+cva-kicad-common.workspace = true
+cva-kicad-footprint.workspace = true
+cva-kicad-layer.workspace = true
+cva-kicad-pad.workspace = true
+cva-kicad-scene-footprint.workspace = true
+cva-kicad-scene-shape.workspace = true
+cva-kicad-text-vars.workspace = true
+cva-scene.workspace = true
+
+[dev-dependencies]
+cva-kicad-cli.workspace = true
+cva-kicad-project.workspace = true
+cva-kicad-scene-compare.workspace = true

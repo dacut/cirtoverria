@@ -1,10 +1,7 @@
 //! Uses of sheets in the hierarchy.
 
 use {
-    crate::{
-        Attributes, Field,
-        text::{MAX_DEPTH, TextBudget, expand_text_vars},
-    },
+    crate::{Attributes, Field},
     cva_kicad_common::{Budget, OverBudget, Property},
     cva_kicad_project::{Project, SheetPath, strip_virtual_root},
     cva_kicad_schematic::{
@@ -12,6 +9,7 @@ use {
         SheetInstance,
     },
     cva_kicad_symbol::unescape_within,
+    cva_kicad_text_vars::{MAX_DEPTH, TextBudget, expand_text_vars},
     std::{borrow::Cow, collections::HashMap},
 };
 

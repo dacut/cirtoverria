@@ -505,7 +505,8 @@ pub struct Pad {
     /// The position, relative to the footprint.
     pub position: PcbPoint,
 
-    /// The rotation. Written in `(at x y angle)` when not zero.
+    /// The rotation on the board, which includes that of the footprint. Written in `(at x y angle)`
+    /// when not zero.
     pub orientation: Angle,
 
     /// The size: the width as `x` and the height as `y`. For a custom shape, the anchor's size.

@@ -4,6 +4,7 @@ use {
     crate::{
         DrawOptions,
         layer::{SHAPE_LAYERS, SymbolLayer},
+        shape::look,
     },
     cva_kicad_common::{Angle, Budget, HorizontalAlign, Property, SchCoord, VerticalAlign},
     cva_kicad_scene_shape::{
@@ -123,7 +124,7 @@ pub(crate) fn draw_text_box(
     let box_style =
         ShapeStyle { stroke: text_box.stroke, fill: text_box.fill, ..ShapeStyle::default() };
     let body = Body::Rectangle { corners: area.corners, radius: 0.0 };
-    draw_shape(canvas, SHAPE_LAYERS, &box_style, body, None, &options.lines);
+    draw_shape(canvas, SHAPE_LAYERS, look(&box_style), body, None, &options.lines);
     let paint = paint(text_box.effects.font.color);
     let position = area.position(&style);
     draw_text(canvas, SymbolLayer::Outline, paint, &text, position, &drawn_style(style, options));

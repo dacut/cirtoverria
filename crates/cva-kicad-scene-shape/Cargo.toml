@@ -1,7 +1,7 @@
 [package]
 name = "cva-kicad-scene-shape"
 description = "Drawing the shapes and text in KiCad files"
-keywords = ["kicad", "eda", "schematic", "drawing"]
+keywords = ["kicad", "eda", "schematic", "pcb", "drawing"]
 categories = ["graphics"]
 authors.workspace = true
 edition.workspace = true
@@ -13,6 +13,5 @@ version.workspace = true
 
 [dependencies]
 cva-kicad-common.workspace = true
-cva-kicad-symbol.workspace = true
 cva-scene.workspace = true
 cva-stroke-font.workspace = true

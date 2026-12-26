@@ -1,0 +1,15 @@
+[package]
+name = "cva-kicad-text-vars"
+description = "Expanding the variables in KiCad text"
+keywords = ["kicad", "eda", "text", "variables"]
+categories = ["text-processing"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true

@@ -104,9 +104,7 @@ pub enum FootprintTextKind {
 /// Text on a board (`gr_text`) or in a footprint (`fp_text`), or the body of a footprint field
 /// (KiCad's `PCB_TEXT` and `PCB_FIELD`).
 ///
-/// In footprints, the position and angle are relative to the footprint. (Files before version
-/// `20260616` stored the angle of footprint text on boards relative to the board instead; the
-/// footprint, which knows its orientation, converts them.)
+/// In footprints, the position is relative to the footprint, but the angle is the one on the board.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text {
     /// The text. KiCad's legacy `%R` and `%V` are read as `${REFERENCE}` and `${VALUE}`.

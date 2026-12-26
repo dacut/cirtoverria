@@ -66,5 +66,6 @@ pub use {
     },
     lib_id::LibId,
     model::{BodyLayer, BodyMaterial, ExtrudedBody, Model3D},
+    transform::Placement,
     variant::FootprintVariant,
 };

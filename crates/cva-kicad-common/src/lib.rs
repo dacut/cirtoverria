@@ -40,6 +40,7 @@ mod angle;
 mod budget;
 mod color;
 mod embedded_files;
+mod escape;
 mod fill;
 mod invalid_item;
 mod line_ending;
@@ -59,6 +60,7 @@ pub use {
     budget::{Budget, Loan, OverBudget},
     color::Color,
     embedded_files::{EmbeddedFile, EmbeddedFileType, EmbeddedFiles},
+    escape::{find_unescaped_brace, unescape, unescape_within},
     fill::{Fill, FillType},
     invalid_item::InvalidItem,
     line_ending::{LineEnding, LineEndingStyle},

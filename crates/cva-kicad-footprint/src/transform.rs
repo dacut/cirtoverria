@@ -92,17 +92,37 @@ fn round(value: f64) -> PcbCoord {
     PcbCoord(value.round() as i32)
 }
 
-/// A footprint's placement on the board: KiCad's `TRANSFORM_TRS`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Placement {
-    pub(crate) position: PcbPoint,
-    pub(crate) orientation: Angle,
-    pub(crate) scale: [f64; 2],
+/// Where a footprint is on the board, which turns positions relative to it into positions on the
+/// board and back (KiCad's `TRANSFORM_TRS`). Footprints on the back are not mirrored by this: their
+/// items are stored as seen from the front.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    /// The footprint's own origin on the board.
+    pub position: PcbPoint,
+
+    /// How far the footprint is turned, counterclockwise.
+    pub orientation: Angle,
+
+    /// The footprint's scale along its own x and y axes, which comes before the rotation.
+    pub scale: [f64; 2],
 }
 
 impl Placement {
+    /// Converts a point relative to the footprint to one on the board, as `Apply` does.
+    pub fn to_board(self, point: PcbPoint) -> PcbPoint {
+        let [x, y] = self.to_board_exactly([point.x, point.y].map(|v| f64::from(v.iu())));
+        PcbPoint::new(round(x), round(y))
+    }
+
+    /// The same without rounding, for points in board units that may be too far away for a
+    /// [`PcbPoint`], such as the centers of arcs that are almost straight.
+    pub fn to_board_exactly(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let (x, y) = rotate(x * self.scale[0], y * self.scale[1], self.orientation);
+        [x + f64::from(self.position.x.iu()), y + f64::from(self.position.y.iu())]
+    }
+
     /// Converts a point on the board to the footprint's own frame, as `InverseApply` does.
-    pub(crate) fn to_footprint(self, point: PcbPoint) -> PcbPoint {
+    pub fn to_footprint(self, point: PcbPoint) -> PcbPoint {
         let x = f64::from(point.x.iu()) - f64::from(self.position.x.iu());
         let y = f64::from(point.y.iu()) - f64::from(self.position.y.iu());
         let (x, y) = rotate(x, y, Angle(-self.orientation.0));
@@ -132,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn to_footprint() {
+    fn frames() {
         let mm = |x, y| PcbPoint::from_mm(x, y);
         let placement =
             Placement { position: mm(10.0, 20.0), orientation: Angle(90.0), scale: [1.0, 1.0] };
@@ -145,5 +165,9 @@ mod tests {
             Placement { position: mm(0.0, 0.0), orientation: Angle(45.0), scale: [2.0, 1.0] };
         let half = std::f64::consts::FRAC_1_SQRT_2;
         assert_eq!(turned.to_footprint(mm(half, -half)), mm(0.5, 0.0));
+
+        // And back.
+        assert_eq!(placement.to_board(mm(1.0, 0.0)), mm(10.0, 19.0));
+        assert_eq!(turned.to_board(mm(0.5, 0.0)), mm(half, -half));
     }
 }

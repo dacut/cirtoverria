@@ -11,7 +11,7 @@ use {
     cva_kicad_connectivity::Connectivity,
     cva_kicad_design::{Design, DesignOptions},
     cva_kicad_project::{DirectoryFiles, LoadOptions, Project},
-    cva_kicad_scene_compare::{LayerLook, scene_drawing, svg_drawing},
+    cva_kicad_scene_compare::{LayerLook, SCHEMATIC_MIN_WIDTH, scene_drawing, svg_drawing},
     cva_kicad_scene_schematic::{SchematicLayer, SheetOptions, sheet_scene},
     cva_scene::{Color, Paint, Scene},
     std::{
@@ -68,7 +68,8 @@ fn kicad_look(layer: u32) -> LayerLook {
         L::PinNumber => "#A90000",
         L::NotFitted => "#DC090D",
     };
-    LayerLook { color, is_hatching: matches!(layer, L::ShapeOutlineFill | L::SymbolOutlineFill) }
+    let is_hatching = matches!(layer, L::ShapeOutlineFill | L::SymbolOutlineFill);
+    LayerLook { color, is_hatching, min_width: SCHEMATIC_MIN_WIDTH }
 }
 
 /// Changes what KiCad's SVG files show differently from its screen, which we follow.

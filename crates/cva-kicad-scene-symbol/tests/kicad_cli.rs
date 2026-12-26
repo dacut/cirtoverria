@@ -7,7 +7,7 @@
 use {
     cva_kicad_cli::kicad_cli,
     cva_kicad_common::{Fill, FillType, SCHEMATIC_VERSION, SchCoord},
-    cva_kicad_scene_compare::{LayerLook, scene_drawing, svg_drawing},
+    cva_kicad_scene_compare::{LayerLook, SCHEMATIC_MIN_WIDTH, scene_drawing, svg_drawing},
     cva_kicad_scene_symbol::{DrawOptions, SymbolLayer, symbol_scene},
     cva_kicad_symbol::{BodyStyles, DrawItem, Symbol, SymbolLib},
     std::{
@@ -32,7 +32,8 @@ fn kicad_look(layer: u32) -> LayerLook {
         SymbolLayer::PinNumber => "#A90000",
         SymbolLayer::Field => "#840084",
     };
-    LayerLook { color, is_hatching: layer == SymbolLayer::OutlineFill }
+    let is_hatching = layer == SymbolLayer::OutlineFill;
+    LayerLook { color, is_hatching, min_width: SCHEMATIC_MIN_WIDTH }
 }
 
 /// The name of the file KiCad exports a unit to.

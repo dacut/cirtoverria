@@ -13,7 +13,7 @@ use {
     },
     cva_kicad_design::DesignText,
     cva_kicad_scene_shape::{
-        Bezier, Canvas, Vector, draw_text, is_vertical, paint, polyline, text_bounds,
+        Bezier, Canvas, Vector, draw_text, is_vertical, paint, polyline, text_bounds, tolerance,
     },
     cva_kicad_scene_symbol::{
         DrawOptions, LineOptions, SymbolBounds, SymbolItem, SymbolLayer, placed_symbol,
@@ -356,7 +356,7 @@ fn label_icon(canvas: &mut Canvas, area: Bounds, upright: bool) {
     let layer = SchematicLayer::Value;
     let width = (size / 10.0) as u32;
     for curve in curves {
-        let points = Bezier(curve.map(place)).flatten();
+        let points = Bezier(curve.map(place)).flatten(tolerance::<SchCoord>());
         canvas.stroke(layer, width, Paint::Layer, polyline(&points, false));
     }
     let center = cva_kicad_scene_shape::point(place([across / 2.0, shoulder]));

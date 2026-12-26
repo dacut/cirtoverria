@@ -202,7 +202,8 @@ pub struct Dimension {
     /// random UUID when loading it.
     pub uuid: Option<Uuid>,
 
-    /// The first measured point (a center mark's or radial dimension's center).
+    /// The first measured point (a center mark's or radial dimension's center). This and the other
+    /// positions are not relative to the footprint if the dimension is in one.
     pub start: Pt,
 
     /// The second measured point.

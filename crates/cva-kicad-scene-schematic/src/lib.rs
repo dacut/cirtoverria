@@ -62,7 +62,8 @@ use {
     cva_kicad_connectivity::{Connectivity, NetKind},
     cva_kicad_design::{Design, DesignText, Nets},
     cva_kicad_net_class::EffectiveClass,
-    cva_kicad_scene_shape::{Canvas, FileShape, Vector, point},
+    cva_kicad_scene_shape::{Canvas, Vector, point},
+    cva_kicad_scene_symbol::FileShape,
     cva_kicad_schematic::{Image, Item, RuleArea, Shape, ShapeKind},
     cva_kicad_symbol::{Polyline, ShapeStyle, unescape_within},
     cva_scene::{

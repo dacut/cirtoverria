@@ -163,7 +163,7 @@ impl ArcCircle {
     }
 
     /// Whether the arc passes through the point at an angle.
-    fn contains(&self, angle: f64) -> bool {
+    pub fn contains(&self, angle: f64) -> bool {
         if self.sweep > 0.0 {
             (angle - self.start).rem_euclid(TAU) < self.sweep
         } else {

@@ -1,18 +1,25 @@
 //! Curves that scenes have no shape for, as lines.
 
 use {
-    cva_scene::ArcCircle,
+    crate::canvas::point,
+    cva_kicad_common::Coord,
+    cva_scene::{ArcCircle, Geometry},
     std::f64::consts::{FRAC_PI_2, TAU},
 };
 
 /// A position or direction, with *y* pointing down.
 pub type Vector = [f64; 2];
 
-/// How far lines may be from the curve they stand for, in schematic units: 2.5 µm.
-const TOLERANCE: f64 = 25.0;
+/// How far lines may be from the curve they stand for, in millimeters.
+const TOLERANCE_MM: f64 = 0.0025;
 
 /// The most lines that a curve is made of, whatever its size.
 const MAX_LINES: f64 = 4096.0;
+
+/// How far lines may be from the curve they stand for, in units of `C`: 2.5 µm.
+pub fn tolerance<C: Coord>() -> f64 {
+    TOLERANCE_MM * C::IU_PER_MM
+}
 
 pub(crate) fn subtract(a: Vector, b: Vector) -> Vector {
     [a[0] - b[0], a[1] - b[1]]
@@ -52,11 +59,12 @@ impl Ellipse {
         Self { center, radii: [radius; 2], rotation: 0.0 }
     }
 
-    /// The points on part of the ellipse, both ends included.
-    pub fn flatten(&self, start: f64, sweep: f64) -> Vec<Vector> {
+    /// The points on part of the ellipse, both ends included. Lines between them are no farther than
+    /// `tolerance` from it, unless it is enormous.
+    pub fn flatten(&self, start: f64, sweep: f64, tolerance: f64) -> Vec<Vector> {
         let radius = self.radii[0].abs().max(self.radii[1].abs());
         let step =
-            if radius > TOLERANCE { 2.0 * (1.0 - TOLERANCE / radius).acos() } else { FRAC_PI_2 };
+            if radius > tolerance { 2.0 * (1.0 - tolerance / radius).acos() } else { FRAC_PI_2 };
         let count = (sweep.abs() / step.min(FRAC_PI_2)).ceil().clamp(1.0, MAX_LINES);
         let (sin, cos) = self.rotation.sin_cos();
 
@@ -70,16 +78,26 @@ impl Ellipse {
     }
 
     /// The points all around, without repeating the first.
-    pub fn outline(&self) -> Vec<Vector> {
-        let mut points = self.flatten(0.0, TAU);
+    pub fn outline(&self, tolerance: f64) -> Vec<Vector> {
+        let mut points = self.flatten(0.0, TAU, tolerance);
         points.pop();
         points
     }
 }
 
 /// The points on an arc, both ends included.
-pub(crate) fn flatten_arc(arc: &ArcCircle) -> Vec<Vector> {
-    Ellipse::circle(arc.center, arc.radius).flatten(arc.start, arc.sweep)
+pub(crate) fn flatten_arc(arc: &ArcCircle, tolerance: f64) -> Vec<Vector> {
+    Ellipse::circle(arc.center, arc.radius).flatten(arc.start, arc.sweep, tolerance)
+}
+
+/// The points on an arc from one point to another through a third, in between, both ends included.
+/// If all are on one line, only the ends are.
+pub fn arc_points(points: [Vector; 3], tolerance: f64) -> Vec<Vector> {
+    let [start, mid, end] = points.map(point);
+    match (Geometry::Arc { start, mid, end }).arc_circle() {
+        Some(arc) => flatten_arc(&arc, tolerance),
+        None => vec![points[0], points[2]],
+    }
 }
 
 /// A cubic Bézier curve: its start, two control points, and end.
@@ -117,14 +135,14 @@ impl Bezier {
     }
 
     /// The points on the curve, both ends included.
-    pub fn flatten(&self) -> Vec<Vector> {
+    pub fn flatten(&self, tolerance: f64) -> Vec<Vector> {
         // How far the curve is from a line depends on its second derivative.
         let [a, b, c, d] = self.0;
         let bend = |a: Vector, b: Vector, c: Vector| {
             length([a[0] - 2.0 * b[0] + c[0], a[1] - 2.0 * b[1] + c[1]])
         };
         let bend = 6.0 * bend(a, b, c).max(bend(b, c, d));
-        let count = (bend / (8.0 * TOLERANCE)).sqrt().ceil().clamp(1.0, MAX_LINES);
+        let count = (bend / (8.0 * tolerance)).sqrt().ceil().clamp(1.0, MAX_LINES);
         (0..=count as u32).map(|index| self.at(f64::from(index) / count)).collect()
     }
 
@@ -169,10 +187,10 @@ mod tests {
     #[test]
     fn arcs_are_close_to_their_lines() {
         for radius in [1.0, 30.0, 1000.0, 1e6] {
-            let points = Ellipse::circle([5.0, 6.0], radius).outline();
+            let points = Ellipse::circle([5.0, 6.0], radius).outline(25.0);
             for pair in points.windows(2) {
                 let middle = subtract(lerp(pair[0], pair[1], 0.5), [5.0, 6.0]);
-                assert!(radius - length(middle) <= TOLERANCE + 1e-6, "{radius}");
+                assert!(radius - length(middle) <= 25.0 + 1e-6, "{radius}");
             }
         }
     }

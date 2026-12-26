@@ -88,17 +88,9 @@ fn write_shape(
         return image.map_or(Ok(()), |image| write_image(out, image, *corners, opacity));
     }
 
-    match &shape.geometry {
-        // SVG does not draw circles without a radius, but it does draw points.
-        Geometry::Circle { center, radius: radius @ 1.. } => {
-            write!(out, r#"<circle cx="{}" cy="{}" r="{radius}""#, center.x, center.y)?;
-        }
-        geometry => {
-            out.push_str(r#"<path d=""#);
-            write_path(out, geometry)?;
-            out.push('"');
-        }
-    }
+    out.push_str(r#"<path d=""#);
+    write_path(out, &shape.geometry)?;
+    out.push('"');
 
     if let Some(fill) = shape.fill
         && !matches!(shape.geometry, Geometry::Lines(_))
@@ -188,9 +180,15 @@ fn write_path(out: &mut String, geometry: &Geometry) -> fmt::Result {
             }
             None => write_line(out, &[*start, *mid, *end]),
         },
-        // Any with a radius is drawn as an element of its own.
-        Geometry::Circle { center, .. } => write_line(out, &[*center]),
-        // As are these.
+        Geometry::Circle { center, radius: 0 } => write_line(out, &[*center]),
+        // Chromium leaves out `<circle>` elements in units as small as those of boards.
+        Geometry::Circle { center, radius } => {
+            let (right, y) = (i64::from(center.x) + i64::from(*radius), center.y);
+            let across = 2 * i64::from(*radius);
+            write!(out, "M{right} {y}a{radius} {radius} 0 0 1 -{across} 0")?;
+            write!(out, "a{radius} {radius} 0 0 1 {across} 0Z")
+        }
+        // These are elements of their own.
         Geometry::Image { .. } => Ok(()),
     }
 }
@@ -299,7 +297,7 @@ mod tests {
         let circle = Geometry::Circle { center: Point { x: 3, y: 4 }, radius: 5 };
         assert_eq!(
             draw(Some(dashed), None, circle),
-            r##"<circle cx="3" cy="4" r="5" stroke="#0102ff" stroke-width="1" stroke-dasharray="4 2"/>"##
+            r##"<path d="M8 4a5 5 0 0 1 -10 0a5 5 0 0 1 10 0Z" stroke="#0102ff" stroke-width="1" stroke-dasharray="4 2"/>"##
         );
 
         let dot = Geometry::Circle { center: Point { x: 3, y: 4 }, radius: 0 };
@@ -322,7 +320,7 @@ mod tests {
         assert_eq!(
             draw_item(true, shape),
             concat!(
-                r##"<circle cx="3" cy="4" r="5" fill="#ff7f7f" fill-opacity="0.200" "##,
+                r##"<path d="M8 4a5 5 0 0 1 -10 0a5 5 0 0 1 10 0Z" fill="#ff7f7f" fill-opacity="0.200" "##,
                 r##"stroke="#8080ff" stroke-width="1"/>"##
             )
         );

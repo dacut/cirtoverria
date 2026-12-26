@@ -2,10 +2,10 @@
 
 use {
     super::*,
-    crate::text::MAX_EXPANSION,
     cva_kicad_common::{OverBudget, Uuid},
     cva_kicad_project::{LoadOptions, MemoryFiles},
     cva_kicad_schematic::InstancePath,
+    cva_kicad_text_vars::MAX_EXPANSION,
 };
 
 /// A UUID ending in `n`.
@@ -771,7 +771,30 @@ fn runaway_text_variables() {
     let project = project(&[("demo.kicad_sch", schematic(1, &root))]);
     let design = Design::new(&project, &DesignOptions::default());
     let value = design.shown_field(0, "Value").unwrap();
-    assert!(value.len() <= 2 * text::MAX_EXPANSION, "{}", value.len());
+    assert!(value.len() <= 2 * MAX_EXPANSION, "{}", value.len());
+}
+
+/// References can go through very many others by name, without any text to run out of.
+#[test]
+fn long_chains_of_references() {
+    let value = format!("${{{}SHEETNAME}}", format!("{}:", u(0xa)).repeat(50_000));
+    let root = format!(
+        "{}{}{}",
+        symbol(
+            0x10,
+            "Device:R",
+            &[("Reference", "R1"), ("Value", &value)],
+            "",
+            &[(&format!("/{}", u(1)), "R1", 1, "")]
+        ),
+        sheet_with_fields(0xa, 10, "Amp", "", &[(&format!("/{}", u(1)), "2")]),
+        root_pages(),
+    );
+    let project =
+        project(&[("demo.kicad_sch", schematic(1, &root)), ("child.kicad_sch", schematic(2, ""))]);
+    let design = Design::new(&project, &DesignOptions::default());
+    // It stays as it is, since the message that it is not resolved is too long.
+    assert!(design.shown_field(0, "Value").unwrap() == value);
 }
 
 #[test]
@@ -793,7 +816,7 @@ fn runaway_title_block() {
     let project = project(&[("demo.kicad_pro", pro), ("demo.kicad_sch", schematic(1, &root))]);
     let design = Design::new(&project, &DesignOptions::default());
     let value = design.shown_field(0, "Value").unwrap();
-    assert!(value.len() <= 2 * text::MAX_EXPANSION, "{}", value.len());
+    assert!(value.len() <= 2 * MAX_EXPANSION, "{}", value.len());
 }
 
 /// What there is no memory for is left out, and the design says so.

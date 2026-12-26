@@ -15,6 +15,7 @@ version = "0.1.0"
 cva-kicad-sexpr = { path = "crates/cva-kicad-sexpr", version = "0.1.0" }
 cva-kicad-common = { path = "crates/cva-kicad-common", version = "0.1.0" }
 cva-kicad-symbol = { path = "crates/cva-kicad-symbol", version = "0.1.0" }
+cva-kicad-text-vars = { path = "crates/cva-kicad-text-vars", version = "0.1.0" }
 cva-kicad-json = { path = "crates/cva-kicad-json", version = "0.1.0" }
 cva-kicad-schematic = { path = "crates/cva-kicad-schematic", version = "0.1.0" }
 cva-kicad-project = { path = "crates/cva-kicad-project", version = "0.1.0" }
@@ -34,6 +35,8 @@ cva-image-header = { path = "crates/cva-image-header", version = "0.1.0" }
 cva-stroke-font = { path = "crates/cva-stroke-font", version = "0.1.0" }
 cva-scene = { path = "crates/cva-scene", version = "0.1.0" }
 cva-kicad-scene-schematic = { path = "crates/cva-kicad-scene-schematic", version = "0.1.0" }
+cva-kicad-scene-board = { path = "crates/cva-kicad-scene-board", version = "0.1.0" }
+cva-kicad-scene-footprint = { path = "crates/cva-kicad-scene-footprint", version = "0.1.0" }
 cva-kicad-scene-shape = { path = "crates/cva-kicad-scene-shape", version = "0.1.0" }
 cva-kicad-scene-symbol = { path = "crates/cva-kicad-scene-symbol", version = "0.1.0" }
 cva-live = { path = "crates/cva-live", version = "0.1.0" }

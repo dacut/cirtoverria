@@ -1,11 +1,8 @@
 //! Symbols and their units.
 
 use {
-    crate::{
-        DrawItem,
-        escape::{escape_filter, unescape},
-    },
-    cva_kicad_common::{EmbeddedFiles, FieldNames, Property, SchCoord},
+    crate::{DrawItem, filter::escape_filter},
+    cva_kicad_common::{EmbeddedFiles, FieldNames, Property, SchCoord, unescape},
     cva_kicad_sexpr::{
         Atom, AtomKind, Context, DecodeError, EncodeError, Entry, FileFormat, FromSexpr, List,
         ListDecoder, ToSexpr, Value, pair, shorten,

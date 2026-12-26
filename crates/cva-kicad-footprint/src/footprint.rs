@@ -488,8 +488,8 @@ impl Footprint {
         self.field(VALUE_FIELD).map_or("", |field| &field.text.text)
     }
 
-    /// The placement, for converting to the footprint's frame.
-    fn placement(&self) -> Placement {
+    /// Where the footprint is, for converting positions to and from its frame.
+    pub fn placement(&self) -> Placement {
         Placement { position: self.position, orientation: self.orientation, scale: self.scale }
     }
 

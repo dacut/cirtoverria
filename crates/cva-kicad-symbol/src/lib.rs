@@ -33,7 +33,7 @@
 //!   could read differently in the current format.)
 //! - Libraries stored as a directory of `.kicad_sym` files are not handled; read each file.
 
-mod escape;
+mod filter;
 mod item;
 mod pin;
 mod placement;
@@ -52,8 +52,7 @@ use {
 };
 
 pub use {
-    cva_kicad_common::LineEndingStyle,
-    escape::{find_unescaped_brace, unescape, unescape_within},
+    cva_kicad_common::{LineEndingStyle, find_unescaped_brace, unescape, unescape_within},
     item::DrawItem,
     pin::{Pin, PinAlternate, PinNumberDisplay, PinOrientation, PinShape, PinType},
     placement::Placement,

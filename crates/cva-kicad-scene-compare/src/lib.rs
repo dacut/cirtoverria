@@ -1,7 +1,10 @@
 //! Comparing drawings with KiCad's SVG files, for tests.
 //!
 //! Both become a [`Drawing`]: lines, by how they look. KiCad and this project cut lines into pieces
-//! differently and draw in a different order, neither of which counts as a difference.
+//! differently and draw in a different order, neither of which counts as a difference. What two
+//! drawings cover can also be compared, as [`Region`]s, if they make it of other shapes.
+
+mod region;
 
 use {
     cva_scene::{Geometry, Paint, Scene},
@@ -11,9 +14,12 @@ use {
     },
 };
 
+pub use region::Region;
+
 type Vector = [f64; 2];
 
-/// Schematic units in a millimeter, which is what KiCad's files are in.
+/// How many units there are in a millimeter, which is what KiCad's files are in. Schematics have
+/// the same.
 const UNITS: f64 = 10_000.0;
 
 /// How far apart two drawings may be: for straight lines, and for curves, which are compared as
@@ -23,8 +29,9 @@ const LINE_TOLERANCE: f64 = 3.0;
 const CURVE_TOLERANCE: f64 = 65.0;
 const ROUGH_TOLERANCE: f64 = 200.0;
 
-/// The width of the thinnest lines in KiCad's files.
-const MIN_WIDTH: i64 = 212;
+/// The width of the thinnest lines in KiCad's files of schematics and symbols, in units of 0.1 µm.
+/// Those of boards have none.
+pub const SCHEMATIC_MIN_WIDTH: f64 = 212.0;
 
 /// How things are drawn: with a pen of some width and dashes, or filled, and in what color.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -48,11 +55,28 @@ pub enum Look {
     },
 }
 
-/// Lines from a drawing, and how far they may be from what they stand for.
+/// Lines from a drawing.
 #[derive(Clone, Debug)]
 struct Line {
     points: Vec<Vector>,
+
+    /// How far they may be from what they stand for.
     tolerance: f64,
+
+    /// How far they may be from it only because the file has rounded numbers.
+    rounding: f64,
+}
+
+impl Line {
+    fn new(points: Vec<Vector>, tolerance: f64) -> Self {
+        Self { points, tolerance, rounding: 0.0 }
+    }
+
+    /// Repeats the first point, since what is filled always has an outline all around.
+    fn close(mut self) -> Self {
+        self.points.extend(self.points.first().copied());
+        self
+    }
 }
 
 /// A drawing as lines, by how they look.
@@ -60,8 +84,8 @@ struct Line {
 pub struct Drawing(BTreeMap<Look, Vec<Line>>);
 
 impl Drawing {
-    fn add(&mut self, look: Look, points: Vec<Vector>, tolerance: f64) {
-        self.0.entry(look).or_default().push(Line { points, tolerance });
+    fn add(&mut self, look: Look, line: Line) {
+        self.0.entry(look).or_default().push(line);
     }
 
     /// Describes something that is in one of the drawings only.
@@ -215,11 +239,15 @@ pub struct LayerLook {
 
     /// Whether lines are hatching, which KiCad makes of thin polygons.
     pub is_hatching: bool,
+
+    /// The width of the thinnest lines, in units of 0.1 µm.
+    pub min_width: f64,
 }
 
 /// Our drawing, in the colors KiCad gives each of its layers.
 pub fn scene_drawing(scene: &Scene, look: impl Fn(u32) -> LayerLook) -> Drawing {
     let mut drawing = Drawing::default();
+    let scale = UNITS / f64::from(scene.units_per_mm);
 
     let shapes = scene.items.iter().flat_map(|item| item.shapes.iter().map(|s| (s, item.faded)));
 
@@ -236,44 +264,41 @@ pub fn scene_drawing(scene: &Scene, look: impl Fn(u32) -> LayerLook) -> Drawing 
                 own_color_name([color.r, color.g, color.b], f64::from(color.a) / 255.0, faded)
             }
         };
-        let lines = scene_lines(&shape.geometry);
+        let lines = scene_lines(&shape.geometry, scale);
 
         if let Geometry::Image { opacity, .. } = shape.geometry {
             let color = color_name("image", f64::from(opacity) / 255.0);
-            for (points, tolerance) in lines {
-                drawing.add(Look::Fill { color: color.clone() }, points, tolerance);
+            for line in lines {
+                drawing.add(Look::Fill { color: color.clone() }, line);
             }
             continue;
         }
 
         if let Some(stroke) = &shape.stroke {
-            for (points, tolerance) in lines.clone() {
+            let width = f64::from(stroke.width) * scale;
+            for line in lines.clone() {
                 let (look, tolerance) = if layer.is_hatching {
-                    (Look::Fill { color: color(stroke.paint) }, f64::from(stroke.width))
+                    (Look::Fill { color: color(stroke.paint) }, width)
                 } else {
-                    let dashes = stroke.dashes.iter().map(|&dash| dash.into()).collect();
+                    let dash = |&dash: &u32| (f64::from(dash) * scale).round() as i64;
+                    let dashes = stroke.dashes.iter().map(dash).collect();
                     // The width of the pen affects the position of text.
-                    let width = i64::from(stroke.width).max(MIN_WIDTH);
-                    let tolerance = tolerance + (width - i64::from(stroke.width)) as f64;
+                    let shown = width.max(layer.min_width);
+                    let tolerance = line.tolerance + shown - width;
+                    let width = shown.round() as i64;
                     (Look::Stroke { color: color(stroke.paint), width, dashes }, tolerance)
                 };
-                drawing.add(look, points, tolerance);
+                drawing.add(look, Line { tolerance, ..line });
             }
         }
 
         if let Some(fill) = shape.fill {
-            for (points, tolerance) in lines {
-                drawing.add(Look::Fill { color: color(fill) }, close(points), tolerance);
+            for line in lines {
+                drawing.add(Look::Fill { color: color(fill) }, line.close());
             }
         }
     }
     drawing
-}
-
-/// Repeats the first point, since what is filled always has an outline all around.
-fn close(mut points: Vec<Vector>) -> Vec<Vector> {
-    points.extend(points.first().copied());
-    points
 }
 
 /// Whether a series of lines stands for a curve: many of them, with only slight bends.
@@ -286,41 +311,47 @@ fn is_curve(points: &[Vector]) -> bool {
         })
 }
 
-fn scene_lines(geometry: &Geometry) -> Vec<(Vec<Vector>, f64)> {
-    let vector = |p: &cva_scene::Point| [f64::from(p.x), f64::from(p.y)];
+fn scene_lines(geometry: &Geometry, scale: f64) -> Vec<Line> {
+    let vector = |p: &cva_scene::Point| [f64::from(p.x) * scale, f64::from(p.y) * scale];
     match geometry {
         Geometry::Polyline { points, closed } => {
             let points: Vec<Vector> = points.iter().map(vector).collect();
             let tolerance = if is_curve(&points) { CURVE_TOLERANCE } else { LINE_TOLERANCE };
-            vec![(if *closed { close(points) } else { points }, tolerance)]
+            let line = Line::new(points, tolerance);
+            vec![if *closed { line.close() } else { line }]
         }
         Geometry::Lines(lines) => {
-            lines.iter().map(|line| (line.iter().map(vector).collect(), LINE_TOLERANCE)).collect()
+            let line = |line: &Vec<_>| Line::new(line.iter().map(vector).collect(), LINE_TOLERANCE);
+            lines.iter().map(line).collect()
         }
         Geometry::Circle { center, radius } => {
-            vec![(circle(vector(center), f64::from(*radius), 0.0, TAU), CURVE_TOLERANCE)]
+            let points = circle(vector(center), f64::from(*radius) * scale, 0.0, TAU);
+            vec![Line::new(points, CURVE_TOLERANCE)]
         }
         Geometry::Arc { start, mid, end } => match geometry.arc_circle() {
             Some(arc) => {
-                vec![(circle(arc.center, arc.radius, arc.start, arc.sweep), CURVE_TOLERANCE)]
+                let center = arc.center.map(|v| v * scale);
+                let points = circle(center, arc.radius * scale, arc.start, arc.sweep);
+                vec![Line::new(points, CURVE_TOLERANCE)]
             }
-            None => vec![([start, mid, end].map(vector).into(), LINE_TOLERANCE)],
+            None => vec![Line::new([start, mid, end].map(vector).into(), LINE_TOLERANCE)],
         },
         Geometry::Image { corners: [start, across, down], .. } => {
             let [start, across, down] = [start, across, down].map(vector);
             let last = [across[0] + down[0] - start[0], across[1] + down[1] - start[1]];
-            vec![(close(vec![start, across, last, down]), LINE_TOLERANCE)]
+            vec![Line::new(vec![start, across, last, down], LINE_TOLERANCE).close()]
         }
     }
 }
 
-/// Points around part of a circle.
+/// Points around part of a circle, enough for lines between them to be close to it.
 fn circle(center: Vector, radius: f64, start: f64, sweep: f64) -> Vec<Vector> {
+    let count = (sweep.abs() * (radius / 8.0).sqrt()).ceil().clamp(16.0, 4096.0) as u32;
     let point = |index: u32| {
-        let (sin, cos) = (start + sweep * f64::from(index) / 256.0).sin_cos();
+        let (sin, cos) = (start + sweep * f64::from(index) / f64::from(count)).sin_cos();
         [center[0] + radius * cos, center[1] + radius * sin]
     };
-    (0..=256).map(point).collect()
+    (0..=count).map(point).collect()
 }
 
 /// Reads one of KiCad's files. This only knows what KiCad writes.
@@ -357,13 +388,13 @@ pub fn svg_drawing(svg: &str) -> Drawing {
             "path" => path_lines(attribute(attributes, "d").unwrap()),
             "circle" => {
                 let center = [number("cx"), number("cy")];
-                vec![(circle(center, number("r"), 0.0, TAU), CURVE_TOLERANCE)]
+                vec![Line::new(circle(center, number("r"), 0.0, TAU), CURVE_TOLERANCE)]
             }
             "rect" => {
                 let (x, y) = (number("x"), number("y"));
                 let (width, height) = (number("width"), number("height"));
                 let corners = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
-                vec![(close(corners.into()), LINE_TOLERANCE)]
+                vec![Line::new(corners.into(), LINE_TOLERANCE).close()]
             }
             "image" => {
                 let (x, y) = (number("x"), number("y"));
@@ -371,12 +402,12 @@ pub fn svg_drawing(svg: &str) -> Drawing {
                 let corners = [[x, y], [right, y], [right, bottom], [x, bottom]];
                 let opacity = attribute(attributes, "opacity").map_or(1.0, |o| o.parse().unwrap());
                 let look = Look::Fill { color: color_name("image", opacity) };
-                drawing.add(look, close(corners.into()), LINE_TOLERANCE);
+                drawing.add(look, Line::new(corners.into(), LINE_TOLERANCE).close());
                 continue;
             }
             "line" => {
                 let ends = [[number("x1"), number("y1")], [number("x2"), number("y2")]];
-                vec![(ends.into(), LINE_TOLERANCE)]
+                vec![Line::new(ends.into(), LINE_TOLERANCE)]
             }
             name if name.starts_with(['?', '!', '/']) || name == "svg" => continue,
             _ => panic!("unknown element {tag}"),
@@ -438,8 +469,8 @@ impl Style {
         }
     }
 
-    fn draw(&self, drawing: &mut Drawing, lines: Vec<(Vec<Vector>, f64)>) {
-        for (points, tolerance) in lines {
+    fn draw(&self, drawing: &mut Drawing, lines: Vec<Line>) {
+        for line in lines {
             if let Some(color) = &self.stroke
                 && self.width > if self.fill.is_some() { 1.0 } else { 0.0 }
             {
@@ -448,19 +479,19 @@ impl Style {
                     width: self.width.round() as i64,
                     dashes: self.dashes.clone(),
                 };
-                drawing.add(look, points.clone(), tolerance);
+                drawing.add(look, line.clone());
             }
             if let Some(color) = &self.fill {
                 let color = color_name(color, self.fill_opacity);
-                drawing.add(Look::Fill { color }, close(points), tolerance);
+                drawing.add(Look::Fill { color }, line.close());
             }
         }
     }
 }
 
 /// Reads the `d` attribute of a path.
-fn path_lines(path: &str) -> Vec<(Vec<Vector>, f64)> {
-    let mut lines: Vec<(Vec<Vector>, f64)> = Vec::new();
+fn path_lines(path: &str) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
     let spaced: String = path
         .chars()
         .flat_map(|c| {
@@ -482,13 +513,13 @@ fn path_lines(path: &str) -> Vec<(Vec<Vector>, f64)> {
 
         match command {
             'M' => {
-                lines.push((vec![point()], LINE_TOLERANCE));
+                lines.push(Line::new(vec![point()], LINE_TOLERANCE));
                 command = 'L';
             }
-            'L' => lines.last_mut().unwrap().0.push(point()),
+            'L' => lines.last_mut().unwrap().points.push(point()),
             'C' => {
                 let controls = [point(), point(), point()];
-                let (points, tolerance) = lines.last_mut().unwrap();
+                let Line { points, tolerance, .. } = lines.last_mut().unwrap();
                 *tolerance = CURVE_TOLERANCE;
                 let start = *points.last().unwrap();
                 points.extend((1..=256).map(|index| {
@@ -505,33 +536,33 @@ fn path_lines(path: &str) -> Vec<(Vec<Vector>, f64)> {
                 let [radius, _] = point();
                 let [_, large, clockwise] = [number(), number(), number()];
                 let end = [number() * UNITS, number() * UNITS];
-                let (points, tolerance) = lines.last_mut().unwrap();
+                let Line { points, tolerance, rounding } = lines.last_mut().unwrap();
                 let start = *points.last().unwrap();
-                *tolerance = CURVE_TOLERANCE + arc_error(start, end, radius);
+                *rounding = rounding.max(arc_error(start, end, radius));
+                *tolerance = CURVE_TOLERANCE + *rounding;
                 points.extend(arc_points(start, end, radius, large == 1.0, clockwise == 1.0));
             }
             'Z' => {
-                let (points, _) = lines.last_mut().unwrap();
+                let points = &mut lines.last_mut().unwrap().points;
                 points.push(points[0]);
             }
             _ => panic!("unknown command {command} in {path}"),
         }
     }
 
-    for (points, line_tolerance) in &mut lines {
-        if is_curve(points) {
-            *line_tolerance = line_tolerance.max(ROUGH_TOLERANCE);
-        }
+    for line in lines.iter_mut().filter(|line| is_curve(&line.points)) {
+        line.tolerance = line.tolerance.max(ROUGH_TOLERANCE);
     }
     lines
 }
 
-/// How far off an arc's center may be because its radius is rounded, which is a lot for arcs close
-/// to half a circle.
+/// How far off an arc's center may be because its radius and ends are rounded. The radius matters a
+/// lot for arcs close to half a circle, and the ends for those that are almost a whole one.
 fn arc_error(start: Vector, end: Vector, radius: f64) -> f64 {
     let half = (end[0] - start[0]).hypot(end[1] - start[1]) / 2.0;
     let height = |radius: f64| (radius * radius - half * half).max(0.0).sqrt();
-    height(radius + 1.0) - height(radius - 1.0)
+    let turned = height(radius) / (2.0 * half).max(1.0);
+    height(radius + 1.0) - height(radius - 1.0) + turned
 }
 
 /// Points along an arc as SVG describes it.
@@ -572,7 +603,7 @@ mod tests {
             let mut drawing = Drawing::default();
             for points in lines {
                 let look = Look::Fill { color: String::new() };
-                drawing.add(look, points.to_vec(), LINE_TOLERANCE);
+                drawing.add(look, Line::new(points.to_vec(), LINE_TOLERANCE));
             }
             drawing
         };
