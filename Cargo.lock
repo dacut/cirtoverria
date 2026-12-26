@@ -362,6 +362,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-live"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-cli",
+ "cva-kicad-common",
+ "cva-kicad-connectivity",
+ "cva-kicad-design",
+ "cva-kicad-project",
+ "cva-kicad-scene-schematic",
+ "cva-kicad-schematic",
+ "cva-kicad-sexpr",
+ "cva-scene",
+]
+
+[[package]]
 name = "cva-scene"
 version = "0.1.0"
 
