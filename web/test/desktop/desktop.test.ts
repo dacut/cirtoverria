@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { PAGE, RED, isNear, placeInDrawing, schematic } from "../schematic.ts";
+import { PAGE, RED, isNear, placeInDrawing, schematic } from "../kicad-files.ts";
 import { Application } from "./webdriver.ts";
 
 const web = join(import.meta.dirname, "../..");

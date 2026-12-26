@@ -10,8 +10,9 @@ import type { Color, Geometry, Paint, Points, Scene, Stroke } from "./scene.ts";
  * color, as four bytes.
  *
  * Circles and arcs can reach beyond what the coordinates in a scene can be, so those here have 36
- * bits, which is enough for all circles and for what is drawn of arcs (see `arc.ts`): first the lowest 32 bits of each, and then the other four bits of all, in a 32-bit integer
- * with those of the first coordinate lowest.
+ * bits, which is enough for all circles and for what is drawn of arcs (see `arc.ts`): first the
+ * lowest 32 bits of each, and then the other four bits of all, in a 32-bit integer with those of the
+ * first coordinate lowest.
  *
  * With one kind of primitive for everything, a whole layer is drawn at once and in order.
  */
@@ -197,7 +198,7 @@ class Builder {
   }
 
   fill(points: Points, color: Color) {
-    const triangles = earcut(points as number[]);
+    const triangles = triangulate(points);
     for (let at = 0; at < triangles.length; at += 3) {
       const corners = [0, 1, 2].flatMap((corner) => {
         const index = triangles[at + corner]! * 2;
@@ -254,6 +255,24 @@ class Builder {
     if (count > 0) this.batches.push({ type: "primitives", start: this.start, count });
     this.start = this.count;
   }
+}
+
+/**
+ * Triangles of large polygons, such as the fills of zones, by the points. They can take seconds to
+ * find, and scenes that change keep the shapes that do not.
+ */
+const triangulated = new WeakMap<Points, readonly number[]>();
+
+/** The fewest coordinates of polygons whose triangles are kept. */
+const MIN_KEPT = 1_000;
+
+/** The corners of triangles that cover a polygon, as the indices of its points. */
+function triangulate(points: Points): readonly number[] {
+  const known = triangulated.get(points);
+  if (known) return known;
+  const triangles = earcut(points as number[]);
+  if (points.length >= MIN_KEPT) triangulated.set(points, triangles);
+  return triangles;
 }
 
 /** How lines are drawn. The period is how long all dashes and gaps are together. */

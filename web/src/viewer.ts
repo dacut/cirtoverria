@@ -3,18 +3,29 @@
 import { Arc } from "./arc.ts";
 import { Camera, type Rectangle } from "./camera.ts";
 import { Renderer, type Theme } from "./renderer.ts";
-import type { Geometry, Points, Scene } from "./scene.ts";
+import type { Geometry, Points, Scene, Shape } from "./scene.ts";
 
-export interface Sheet {
+/** What a viewer shows. */
+export interface Picture {
   readonly scene: Scene;
   /** The width and height of the page in millimeters, if there is one. */
   readonly size: readonly [number, number] | null;
+  /** If there is none, it is {@link LIGHT}. */
+  readonly theme?: Theme;
 }
 
-export const DEFAULT_THEME: Theme = {
+/** For drawings on paper, such as schematics. */
+export const LIGHT: Theme = {
   background: [214, 214, 210, 255],
   page: [250, 250, 247, 255],
   pageEdge: [170, 170, 165, 255],
+};
+
+/** For boards, whose layers have colors for a dark background. */
+export const DARK: Theme = {
+  background: [18, 22, 28, 255],
+  page: [18, 22, 28, 255],
+  pageEdge: [70, 78, 88, 255],
 };
 
 /** What is shown if there is neither a page nor anything else, in millimeters. */
@@ -31,7 +42,7 @@ export class Viewer {
   private readonly renderer: Renderer;
   private readonly resizes: ResizeObserver;
   private readonly pointers = new Map<number, { x: number; y: number }>();
-  private sheet: Sheet | null = null;
+  private picture: Picture | null = null;
   private hidden: ReadonlySet<string> = new Set();
   private frame = 0;
 
@@ -39,10 +50,10 @@ export class Viewer {
   private isFitted = true;
 
   /** It fills `container`. Fails if the browser has no WebGL2. */
-  constructor(container: HTMLElement, theme: Theme = DEFAULT_THEME) {
+  constructor(container: HTMLElement) {
     const { canvas } = this;
     this.container = container;
-    this.renderer = new Renderer(canvas, theme, () => this.redraw());
+    this.renderer = new Renderer(canvas, LIGHT, () => this.redraw());
     canvas.className = "kanga-viewer";
     canvas.tabIndex = 0;
     canvas.setAttribute("role", "img");
@@ -66,19 +77,20 @@ export class Viewer {
     this.canvas.setAttribute("aria-label", label);
   }
 
-  /** Shows a sheet, or nothing. All of it is shown first. */
-  show(sheet: Sheet | null) {
-    this.update(sheet);
+  /** Shows a drawing, or nothing. All of it is shown first. */
+  show(picture: Picture | null) {
+    this.update(picture);
     this.fit();
   }
 
-  /** Shows a new revision of the same sheet, in the same place. */
-  update(sheet: Sheet | null) {
+  /** Shows a new revision of the same drawing, in the same place. */
+  update(picture: Picture | null) {
     // Preparing a large drawing takes time.
-    if (isSame(sheet, this.sheet)) return;
-    this.sheet = sheet;
-    if (sheet) this.camera.area = sheetArea(sheet);
-    this.renderer.setScene(sheet?.scene ?? null, sheet?.size ?? null);
+    if (isSame(picture, this.picture)) return;
+    this.picture = picture;
+    if (picture) this.camera.area = areaOf(picture);
+    const { scene = null, size = null, theme = LIGHT } = picture ?? {};
+    this.renderer.setScene(scene, size, theme);
     this.redraw();
   }
 
@@ -88,18 +100,18 @@ export class Viewer {
     this.redraw();
   }
 
-  /** Shows all of the sheet. */
+  /** Shows all of the drawing. */
   fit() {
-    const { camera, sheet } = this;
+    const { camera, picture } = this;
     this.isFitted = true;
-    if (sheet) camera.fit(sheet.scene.unitsPerMm);
+    if (picture) camera.fit(picture.scene.unitsPerMm);
     this.redraw();
   }
 
   zoom(factor: number, x = this.camera.width / 2, y = this.camera.height / 2) {
-    if (!this.sheet) return;
+    if (!this.picture) return;
     this.isFitted = false;
-    this.camera.zoom(factor, x, y, this.sheet.scene.unitsPerMm);
+    this.camera.zoom(factor, x, y, this.picture.scene.unitsPerMm);
     this.redraw();
   }
 
@@ -222,9 +234,14 @@ export class Viewer {
   }
 }
 
-/** Whether two sheets look the same because nothing in them was replaced. */
-export function isSame(a: Sheet | null, b: Sheet | null): boolean {
-  return a?.scene === b?.scene && a?.size?.[0] === b?.size?.[0] && a?.size?.[1] === b?.size?.[1];
+/** Whether two pictures look the same because nothing in them was replaced. */
+export function isSame(a: Picture | null, b: Picture | null): boolean {
+  return (
+    a?.scene === b?.scene &&
+    a?.size?.[0] === b?.size?.[0] &&
+    a?.size?.[1] === b?.size?.[1] &&
+    a?.theme === b?.theme
+  );
 }
 
 /** Points that reach as far as the shape does. */
@@ -244,8 +261,13 @@ function outline(geometry: Geometry & { type: "polyline" | "arc" | "image" }): P
   }
 }
 
+/** Boards can have very many, so this does not make a list of them. */
+function* shapesOf({ items }: Scene): Generator<Shape> {
+  for (const { shapes } of items) yield* shapes;
+}
+
 /** The page, or without one, all that is drawn. */
-export function sheetArea({ scene, size }: Sheet): Rectangle {
+export function areaOf({ scene, size }: Picture): Rectangle {
   if (size) {
     const [width, height] = size;
     return { left: 0, top: 0, right: width * scene.unitsPerMm, bottom: height * scene.unitsPerMm };
@@ -257,7 +279,7 @@ export function sheetArea({ scene, size }: Sheet): Rectangle {
     right = Math.max(right, x + margin);
     bottom = Math.max(bottom, y + margin);
   };
-  for (const { geometry, stroke } of scene.items.flatMap((item) => item.shapes)) {
+  for (const { geometry, stroke } of shapesOf(scene)) {
     const margin = (stroke?.width ?? 0) / 2;
     if (geometry.type === "circle") {
       add(geometry.center[0]!, geometry.center[1]!, geometry.radius + margin);

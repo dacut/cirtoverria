@@ -208,7 +208,9 @@ Electron can run the server as a separate process instead.
 3. **Viewer.** A read-only server on local disk and the web viewer. The protocol has revision numbers
    and live changes from the start. *Done:* the server, which has no sign-in yet and so only listens
    on its own computer unless told otherwise, the web viewer, and a trial of Tauri on Linux.
-4. **Footprints and boards** in the viewer.
+4. **Footprints and boards** in the viewer. *Done:* scenes of both, compared with `kicad-cli`'s
+   output, and boards in the server and the viewer, with a limit on the memory for reading them.
+   Footprints are only shown on boards until there are libraries to open.
 5. **Editing.** Commands, the log, undo, saving, and conflicts, for schematics: moving, properties,
    and wires first, then placing symbols from libraries. Tests run several simulated clients with
    interleaved commands, undo, and dropped connections, and check that all end with the same

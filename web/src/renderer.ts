@@ -120,9 +120,11 @@ const IMAGE_FRAGMENT = `#version 300 es
   }
 `;
 
+/** The colors of what is not in a drawing. */
 export interface Theme {
   /** What is around the page. */
   readonly background: Color;
+  /** What faded items are close to, even if there is no page. */
   readonly page: Color;
   readonly pageEdge: Color;
 }
@@ -143,9 +145,9 @@ interface Resources {
 
 export class Renderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly theme: Theme;
   private readonly redraw: () => void;
   private resources: Resources | null;
+  private theme: Theme;
   private scene: Scene | null = null;
   private drawing: Drawing | null = null;
 
@@ -177,8 +179,9 @@ export class Renderer {
     });
   }
 
-  setScene(scene: Scene | null, size: PageStyle["size"]) {
-    const { page: color, pageEdge: edge } = this.theme;
+  setScene(scene: Scene | null, size: PageStyle["size"], theme: Theme) {
+    const { page: color, pageEdge: edge } = theme;
+    this.theme = theme;
     this.scene = scene;
     this.drawing = scene && buildDrawing(scene, { size, color, edge });
     this.upload();

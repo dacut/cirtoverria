@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Geometry, Scene } from "../src/scene.ts";
 import { shownImages } from "../src/renderer.ts";
-import { isSame, sheetArea } from "../src/viewer.ts";
+import { DARK, areaOf, isSame } from "../src/viewer.ts";
 
 test("only what is new is drawn again", () => {
   const scene: Scene = { unitsPerMm: 10, layers: [], images: [], items: [] };
@@ -16,6 +16,7 @@ test("only what is new is drawn again", () => {
     { scene, size: null },
     { scene, size: [297, 211] as const },
     { scene, size: [296, 210] as const },
+    { ...sheet, theme: DARK },
   ]) {
     assert.ok(!isSame(sheet, other));
     assert.ok(!isSame(other, sheet));
@@ -28,7 +29,7 @@ test("without a page, the area is as large as all shapes", () => {
     const shapes = [{ layer: 0, stroke, fill: undefined, geometry }];
     const items = [{ id: "", parent: null, faded: false, shapes }];
     const scene = { unitsPerMm: 10, layers: [], images: [], items };
-    const { left, top, right, bottom } = sheetArea({ scene, size: null });
+    const { left, top, right, bottom } = areaOf({ scene, size: null });
     return [left, top, right, bottom].map((side) => Math.round(side) + 0);
   };
   const line = { type: "polyline", points: [1, 2, 30, 4], closed: false } as const;

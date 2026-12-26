@@ -11,7 +11,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { type Browser, type Page, chromium, webkit } from "playwright";
-import { BLUE, PAGE, RED, isNear, placeInDrawing, schematic } from "../schematic.ts";
+import {
+  BACK,
+  BLUE,
+  BOARD,
+  DARK,
+  FRONT,
+  PAGE,
+  RED,
+  board,
+  isNear,
+  placeInDrawing,
+  schematic,
+} from "../kicad-files.ts";
+import type { ProjectInfo } from "../../src/protocol.ts";
 
 const web = join(import.meta.dirname, "../..");
 const program = process.env["KANGA_SERVER"] ?? join(web, "../target/debug/cva-server");
@@ -39,6 +52,19 @@ function write(file: string, contents: string) {
   writeFileSync(join(directory, "demo", file), contents);
 }
 
+/** Waits until the server has these kinds of drawings, as it can have those of another test. */
+async function expectDrawings(expected: string) {
+  let kinds = "";
+  for (let tries = 0; tries < 100; tries++) {
+    const response = await fetch(`${address}/api/project?project=demo/demo.kicad_pro`);
+    const { drawings = [] } = (await response.json()) as Partial<ProjectInfo>;
+    kinds = drawings.map(({ kind }) => kind).join(" ");
+    if (kinds === expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`the server has ${kinds || "nothing"} instead of ${expected}`);
+}
+
 /** Starts the server, on the same port as before if there was one. */
 async function serve() {
   const listen = address ? new URL(address).host : "127.0.0.1:0";
@@ -64,7 +90,6 @@ async function stop() {
 
 before(async () => {
   directory = mkdtempSync(join(tmpdir(), "kanga-web-"));
-  mkdirSync(join(directory, "demo"));
   await serve();
   browser = await kind.launch();
 });
@@ -77,9 +102,12 @@ after(async () => {
 });
 
 beforeEach(async () => {
+  rmSync(join(directory, "demo"), { force: true, recursive: true });
+  mkdirSync(join(directory, "demo"));
   write("demo.kicad_pro", "{}");
   write("demo.kicad_sch", schematic(1, 50, child + IMAGE));
   write("child.kicad_sch", schematic(4, 80));
+  await expectDrawings("sheet sheet");
   page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
   errors = [];
   screenshots = 0;
@@ -113,10 +141,10 @@ function expectNoErrors() {
   );
 }
 
-/** The color of the drawing at a place in millimeters, when all of the page is shown. */
-async function colorAt(x: number, y: number): Promise<number[]> {
+/** The color of the drawing at a place in millimeters, when all of the page or board is shown. */
+async function colorAt(x: number, y: number, shown?: typeof BOARD): Promise<number[]> {
   const drawing = page.locator(".drawing");
-  const place = placeInDrawing((await drawing.boundingBox())!, x, y);
+  const place = placeInDrawing((await drawing.boundingBox())!, x, y, shown);
   screenshots++;
   const image = (await drawing.screenshot()).toString("base64");
   // The page itself is not allowed to load this.
@@ -139,10 +167,10 @@ async function colorAt(x: number, y: number): Promise<number[]> {
 }
 
 /** Waits for a color, as drawings change a little later than the page. */
-async function expectColor(x: number, y: number, expected: number[]) {
+async function expectColor(x: number, y: number, expected: number[], shown?: typeof BOARD) {
   let color: number[] = [];
   for (let tries = 0; tries < 40; tries++) {
-    color = await colorAt(x, y);
+    color = await colorAt(x, y, shown);
     if (isNear(color, expected)) return;
     await page.waitForTimeout(100);
   }
@@ -194,14 +222,141 @@ test("sheets are chosen, and layers hidden", async () => {
   expectNoErrors();
 });
 
-test("changes do not hide that a sheet does not exist", async () => {
+test("boards are drawn, and change when their files do", async () => {
+  write("demo.kicad_pcb", board(20));
+  await open();
+  // The schematic comes first.
+  await expectColor(100, 50, RED);
+  const link = page.getByRole("list", { name: "Board" }).getByRole("link", { name: "demo" });
+  await link.click();
+  await expectColor(60, 20, FRONT, BOARD);
+  await expectColor(60, 50, BACK, BOARD);
+  await expectColor(30, 50, DARK, BOARD);
+
+  // Layers have the names that the board gives them.
+  const front = page.getByRole("checkbox", { name: "Top" });
+  await front.uncheck();
+  await expectColor(60, 20, BACK, BOARD);
+  await expectColor(30, 20, DARK, BOARD);
+  await page.getByRole("button", { name: "Hide all layers" }).click();
+  await expectColor(60, 50, DARK, BOARD);
+  assert.ok(!(await page.getByRole("checkbox", { name: "B.Cu" }).isChecked()));
+
+  // What is hidden stays so, but only on the board.
+  await page.goBack();
+  await expectColor(100, 50, RED);
+  await page.goForward();
+  await expectColor(60, 50, DARK, BOARD);
+  await page.getByRole("button", { name: "Show all layers" }).click();
+  await expectColor(60, 20, FRONT, BOARD);
+  assert.ok(await front.isChecked());
+
+  await page.locator(".connection.live").waitFor();
+  write("demo.kicad_pcb", board(40));
+  await expectColor(30, 40, FRONT, BOARD);
+  await expectColor(30, 20, DARK, BOARD);
+
+  // One that cannot be read leaves what was there before.
+  write("demo.kicad_pcb", "(kicad_pcb");
+  await page.getByText("so this is from before: demo/demo.kicad_pcb").waitFor();
+  await expectColor(30, 40, FRONT, BOARD);
+  write("demo.kicad_pcb", board(20));
+  await expectColor(30, 20, FRONT, BOARD);
+
+  // Without a drawing, there are no layers to show or hide. They are back when it is.
+  await front.uncheck();
+  rmSync(join(directory, "demo", "demo.kicad_pcb"));
+  await page.getByText("This drawing is not in the project.").waitFor();
+  await page.getByRole("heading", { name: "Layers" }).waitFor({ state: "hidden" });
+  write("demo.kicad_pcb", board(20));
+  await expectColor(60, 20, BACK, BOARD);
+  assert.ok(!(await front.isChecked()));
+  expectNoErrors();
+});
+
+test("projects can have only a board", async () => {
+  await open();
+  await expectColor(100, 50, RED);
+  await page.locator(".connection.live").waitFor();
+  // What was only shown because it came first makes room for what is left.
+  write("demo.kicad_pcb", board(20));
+  rmSync(join(directory, "demo", "demo.kicad_sch"));
+  await expectColor(30, 20, FRONT, BOARD);
+  await page.reload();
+  await expectColor(30, 20, FRONT, BOARD);
+  assert.ok(await page.getByRole("heading", { name: "Schematic" }).isHidden());
+  // It does not need a schematic.
+  assert.ok(await page.getByText(/problem/).isHidden());
+  expectNoErrors();
+});
+
+test("the first drawing can be chosen", async () => {
+  write("demo.kicad_pcb", board(20));
+  await expectDrawings("sheet sheet board");
+  await open();
+  await page.locator(".connection.live").waitFor();
+  const before = await page.evaluate(() => history.length);
+  const link = page.getByRole("list", { name: "Schematic" }).getByRole("link").first();
+  await link.click();
+  await page.waitForURL(/&drawing=/);
+  // Nothing else is shown, so there is nothing to go back to.
+  assert.equal(await page.evaluate(() => history.length), before);
+
+  // Now there is no other in its place.
+  rmSync(join(directory, "demo", "demo.kicad_sch"));
+  await page.getByText("This drawing is not in the project.").waitFor();
+  expectNoErrors();
+});
+
+test("a drawing can arrive before the project lists it", async () => {
+  write("demo.kicad_pcb", board(20));
+  await open();
+  await page.getByRole("list", { name: "Board" }).getByRole("link").click();
+  await expectColor(60, 20, FRONT, BOARD);
+  await page.getByRole("checkbox", { name: "Top" }).uncheck();
+  await page.locator(".connection.live").waitFor();
+  rmSync(join(directory, "demo", "demo.kicad_pcb"));
+  await page.getByText("This drawing is not in the project.").waitFor();
+
+  // The first answer after connecting again is from before the board is back, and the next is late.
+  await stop();
+  write("demo.kicad_pcb", board(20));
+  let release = () => {};
+  const isReleased = new Promise<void>((resolve) => (release = resolve));
+  let answers = 0;
+  await page.route("**/api/project?*", async (route) => {
+    const isFirst = answers++ === 0;
+    const response = await route.fetch();
+    const info = await response.json();
+    if (isFirst) {
+      info.drawings = info.drawings.filter(({ kind }: { kind: string }) => kind !== "board");
+      info.revision--;
+    } else {
+      await isReleased;
+    }
+    await route.fulfill({ response, json: info });
+  });
+  const scene = page.waitForResponse(/\/api\/scene\?.*drawing=/);
+  await serve();
+  await (await scene).finished();
+  await page.waitForTimeout(200);
+  assert.ok(await page.getByText("This drawing is not in the project.").isVisible());
+  release();
+  await expectColor(60, 20, BACK, BOARD);
+  await expectColor(30, 50, DARK, BOARD);
+  assert.ok(await page.locator(".message").isHidden());
+  assert.ok(!(await page.getByRole("checkbox", { name: "Top" }).isChecked()));
+  expectNoErrors();
+});
+
+test("changes do not hide that a drawing does not exist", async () => {
   await open();
   await page.locator(".connection.live").waitFor();
   await page.evaluate(() => {
-    history.pushState(null, "", `${location.search}&sheet=none`);
+    history.pushState(null, "", `${location.search}&drawing=none`);
     dispatchEvent(new PopStateEvent("popstate"));
   });
-  const message = page.getByText("This sheet is not in the project.");
+  const message = page.getByText("This drawing is not in the project.");
   await message.waitFor();
 
   write("demo.kicad_sch", schematic(1, 80, child.replace("Child <b>", "Renamed")));
@@ -256,7 +411,7 @@ test("the drawing is moved and zoomed", async () => {
   await page.mouse.up();
   await expectColor(100, 80, RED);
 
-  await page.getByRole("button", { name: "Show all of the sheet" }).click();
+  await page.getByRole("button", { name: "Show all of the drawing" }).click();
   await expectColor(100, 50, RED);
 
   // The wire is 55 mm above the middle, and so 27.5 mm once it is half as large.
@@ -286,8 +441,8 @@ test("the page connects again after the server was away", async () => {
 test("problems are shown", async () => {
   await page.goto(`${address}/?project=demo/none.kicad_pro`);
   await page.getByText("Trying again.").waitFor();
-  await page.goto(`${address}/?project=demo/demo.kicad_pro&sheet=none`);
-  await page.getByText("This sheet is not in the project.").waitFor();
+  await page.goto(`${address}/?project=demo/demo.kicad_pro&drawing=none`);
+  await page.getByText("This drawing is not in the project.").waitFor();
 
   write("demo.kicad_sch", schematic(1, 50, child.replace("child.kicad_sch", "none.kicad_sch")));
   await page.getByText("1 problem").click();

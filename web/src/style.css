@@ -168,18 +168,17 @@ button:hover {
   margin: 8px 4px 4px;
 }
 
-.sheets,
-.sheets ul {
+.drawings ul {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.sheets ul {
+.drawings ul ul {
   padding-left: 14px;
 }
 
-.sheets a {
+.drawings a {
   display: flex;
   gap: 8px;
   padding: 3px 6px;
@@ -188,21 +187,21 @@ button:hover {
   text-decoration: none;
 }
 
-.sheets a:hover {
+.drawings a:hover {
   background: var(--hover);
 }
 
-.sheets a[aria-current] {
+.drawings a[aria-current] {
   background: var(--selected);
 }
 
-.sheets .page {
+.drawings .page {
   color: var(--quiet);
   min-width: 1.5em;
   text-align: right;
 }
 
-.sheets .name {
+.drawings .name {
   overflow-wrap: anywhere;
 }
 
@@ -219,6 +218,12 @@ button:hover {
 
 .layers h2 {
   display: inline;
+}
+
+.layers .all {
+  display: flex;
+  gap: 6px;
+  padding: 4px 6px;
 }
 
 .layers label {
