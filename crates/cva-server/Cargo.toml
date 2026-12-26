@@ -1,0 +1,36 @@
+[package]
+name = "cva-server"
+description = "Serves electronic designs to web viewers"
+keywords = ["eda", "kicad", "server", "viewer"]
+categories = ["web-programming::http-server"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+axum.workspace = true
+cva-kicad-common.workspace = true
+cva-kicad-design.workspace = true
+cva-kicad-project.workspace = true
+cva-live.workspace = true
+cva-protocol.workspace = true
+cva-storage.workspace = true
+cva-storage-disk.workspace = true
+getrandom.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tower-http.workspace = true
+
+[dev-dependencies]
+cva-scene.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio-tungstenite.workspace = true
+tower.workspace = true

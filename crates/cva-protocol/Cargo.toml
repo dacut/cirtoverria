@@ -1,0 +1,16 @@
+[package]
+name = "cva-protocol"
+description = "What a Cirtoverria server and its viewers send each other"
+keywords = ["eda", "cirtoverria", "protocol", "viewer"]
+categories = ["encoding"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
