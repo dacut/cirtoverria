@@ -69,7 +69,7 @@ UUIDs from their caller, so that the same input always gives the same result.
 | `cva-image-header` | The size and resolution of images, without decoding them |
 | `cva-scene-svg` | SVG from scenes, for export and for tests without a browser |
 | `cva-kicad-edit` | Commands, how they apply, and undo |
-| `cva-storage` | The async storage interface, with local disk and S3 in crates of their own |
+| `cva-storage` | The async storage interface, with local disk (`cva-storage-disk`) and S3 in crates of their own |
 | `cva-server` | HTTP and live updates, sessions, sign-in hook, and permissions |
 | `web/` | The TypeScript UI, including an embeddable viewer |
 
