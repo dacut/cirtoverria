@@ -16,6 +16,7 @@ cva-image-header.workspace = true
 cva-kicad-common.workspace = true
 cva-kicad-connectivity.workspace = true
 cva-kicad-design.workspace = true
+cva-kicad-net-class.workspace = true
 cva-kicad-project.workspace = true
 cva-kicad-scene-shape.workspace = true
 cva-kicad-scene-symbol.workspace = true

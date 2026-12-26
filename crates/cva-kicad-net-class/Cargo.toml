@@ -1,0 +1,19 @@
+[package]
+name = "cva-kicad-net-class"
+description = "The net classes of KiCad projects, and which nets are in them"
+keywords = ["kicad", "eda", "netlist"]
+categories = ["data-structures"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-json.workspace = true
+cva-kicad-net-name.workspace = true
+cva-kicad-project.workspace = true
+regex.workspace = true

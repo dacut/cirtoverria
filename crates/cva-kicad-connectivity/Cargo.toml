@@ -14,6 +14,8 @@ version.workspace = true
 [dependencies]
 cva-kicad-common.workspace = true
 cva-kicad-design.workspace = true
+cva-kicad-net-class.workspace = true
+cva-kicad-net-name.workspace = true
 cva-kicad-project.workspace = true
 cva-kicad-schematic.workspace = true
 cva-kicad-symbol.workspace = true

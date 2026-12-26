@@ -27,3 +27,6 @@ cva-kicad-sexpr.workspace = true
 cva-kicad-symbol.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+cva-kicad-cli.workspace = true

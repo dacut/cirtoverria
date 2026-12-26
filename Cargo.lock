@@ -179,6 +179,8 @@ version = "0.1.0"
 dependencies = [
  "cva-kicad-common",
  "cva-kicad-design",
+ "cva-kicad-net-class",
+ "cva-kicad-net-name",
  "cva-kicad-project",
  "cva-kicad-schematic",
  "cva-kicad-sexpr",
@@ -226,9 +228,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-net-class"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-json",
+ "cva-kicad-net-name",
+ "cva-kicad-project",
+ "regex",
+]
+
+[[package]]
+name = "cva-kicad-net-name"
+version = "0.1.0"
+
+[[package]]
 name = "cva-kicad-netlist"
 version = "0.1.0"
 dependencies = [
+ "cva-kicad-cli",
  "cva-kicad-common",
  "cva-kicad-connectivity",
  "cva-kicad-design",
@@ -286,6 +304,7 @@ dependencies = [
  "cva-kicad-common",
  "cva-kicad-connectivity",
  "cva-kicad-design",
+ "cva-kicad-net-class",
  "cva-kicad-project",
  "cva-kicad-scene-compare",
  "cva-kicad-scene-shape",
