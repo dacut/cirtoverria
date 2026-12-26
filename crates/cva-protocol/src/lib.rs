@@ -8,10 +8,10 @@
 //! | `GET /api/session` | | [`SessionInfo`] |
 //! | `GET /api/projects` | | A list of [`ProjectEntry`] |
 //! | `GET /api/project` | `project` | [`ProjectInfo`] |
-//! | `GET /api/scene` | `project`, `sheet` | A scene |
+//! | `GET /api/scene` | `project`, `drawing` | A scene |
 //! | `GET /api/live` | `project` | A WebSocket |
 //!
-//! `project` is a [`ProjectEntry::path`] and `sheet` a [`SheetInfo::id`]. The [`Position`] of a
+//! `project` is a [`ProjectEntry::path`] and `drawing` a [`DrawingInfo::id`]. The [`Position`] of a
 //! scene is in the headers [`INSTANCE_HEADER`] and [`REVISION_HEADER`]. Errors have a status other
 //! than 200 and an [`ErrorInfo`].
 //!
@@ -20,7 +20,7 @@
 //! On the WebSocket, the server first sends since when all about the
 //! [project](ServerMessage::Project) but its scenes is as it is now, and again each time that
 //! changes. If what a viewer has is older, it requests the [`ProjectInfo`] again. To follow a
-//! sheet, it:
+//! drawing, it:
 //!
 //! 1. Requests its scene.
 //! 2. Sends [`Watch`](ClientMessage::Watch) with the position it got with that.
@@ -32,7 +32,7 @@
 //! lost: with the last position it has, a viewer can skip the first.
 //!
 //! A server closes the connection if a message is not one of these, is larger than 16 KiB, or asks
-//! to follow more than 64 sheets at the same time. It also does if a viewer does not answer pings
+//! to follow more than 64 drawings at the same time. It also does if a viewer does not answer pings
 //! for about a minute; browsers answer them by themselves.
 
 use {
@@ -120,51 +120,68 @@ pub struct ProjectInfo {
     /// What went wrong while the project was loaded, for people. The rest of it did load.
     pub problems: Vec<String>,
 
-    /// The sheets, in the order of their pages.
-    pub sheets: Vec<SheetInfo>,
+    /// What there is to see: the sheets of the schematic, in the order of their pages, and then the
+    /// board, if there is one.
+    pub drawings: Vec<DrawingInfo>,
 }
 
-/// One use of a sheet in a project.
+/// Something in a project that is drawn: a sheet of its schematic, or its board.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SheetInfo {
-    /// What tells the sheet from others of the project. Viewers should not look into it.
+pub struct DrawingInfo {
+    /// What tells the drawing from others of the project. Viewers should not look into it.
     pub id: String,
 
     /// The name to show.
     pub name: String,
 
-    /// The page number, which can be any text.
-    pub page: String,
-
     /// The path of the file in the server's storage.
     pub file: String,
 
-    /// The ID of the sheet that this one is in, or `null` for a top-level sheet.
-    pub parent: Option<String>,
-
     /// The width and height of the page in millimeters, or `null` if the file could not be read.
     pub size: Option<[f64; 2]>,
+
+    /// What kind of drawing it is, and what there is to know about those of that kind.
+    #[serde(flatten)]
+    pub kind: DrawingKind,
+}
+
+/// The kind of a [drawing](DrawingInfo).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum DrawingKind {
+    /// One use of a sheet. If a design uses a file several times, each use is a sheet of its own.
+    Sheet {
+        /// The page number, which can be any text.
+        page: String,
+
+        /// The ID of the sheet that this one is in, or `null` for a top-level sheet.
+        parent: Option<String>,
+    },
+
+    /// The board.
+    Board,
 }
 
 /// What a viewer sends on the WebSocket, as text.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum ClientMessage {
-    /// Follow a sheet, whose scene the viewer has. This replaces an earlier one for the same sheet.
+    /// Follow a drawing, whose scene the viewer has. This replaces an earlier one for the same
+    /// drawing.
     Watch {
-        /// The [`SheetInfo::id`].
-        sheet: String,
+        /// The [`DrawingInfo::id`].
+        drawing: String,
 
         /// The position of the scene.
         #[serde(flatten)]
         position: Position,
     },
 
-    /// Stop following a sheet.
+    /// Stop following a drawing.
     Unwatch {
-        /// The [`SheetInfo::id`].
-        sheet: String,
+        /// The [`DrawingInfo::id`].
+        drawing: String,
     },
 }
 
@@ -177,21 +194,21 @@ pub enum ServerMessage {
     /// date.
     Project(Position),
 
-    /// The viewer has to request the scene of a sheet again. The server no longer follows it for
+    /// The viewer has to request the scene of a drawing again. The server no longer follows it for
     /// the viewer.
     Reload {
-        /// The [`SheetInfo::id`].
-        sheet: String,
+        /// The [`DrawingInfo::id`].
+        drawing: String,
     },
 
-    /// A sheet that the viewer follows is no longer in the project.
+    /// A drawing that the viewer follows is no longer in the project.
     Gone {
-        /// The [`SheetInfo::id`].
-        sheet: String,
+        /// The [`DrawingInfo::id`].
+        drawing: String,
     },
 }
 
-/// A change to the scene of a sheet, which a server sends as a binary message: the length of
+/// A change to the scene of a drawing, which a server sends as a binary message: the length of
 /// [`UpdateHeader`] as JSON, in four bytes with the lowest first, the header, and the change.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SceneUpdate<'a> {
@@ -206,8 +223,8 @@ pub struct SceneUpdate<'a> {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateHeader {
-    /// The [`SheetInfo::id`].
-    pub sheet: String,
+    /// The [`DrawingInfo::id`].
+    pub drawing: String,
 
     /// The change is for the scene as it was from this revision on, until
     /// [`revision`](Self::revision).
@@ -233,7 +250,7 @@ impl<'a> SceneUpdate<'a> {
     /// Turns the update into a message.
     pub fn encode(&self) -> Vec<u8> {
         let header = serde_json::to_vec(&self.header).expect("text and numbers are valid JSON");
-        let length = u32::try_from(header.len()).expect("IDs of sheets are less than 4 GB");
+        let length = u32::try_from(header.len()).expect("IDs of drawings are less than 4 GB");
         [&length.to_le_bytes(), header.as_slice(), self.change].concat()
     }
 

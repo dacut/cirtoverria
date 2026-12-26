@@ -1,15 +1,15 @@
 //! Designs that viewers can follow as they change.
 //!
-//! A [`View`] is what there is to see of a project: its sheets, drawn. A [`LiveProject`] is that at
-//! one revision, with what changed in the revisions before it. When the project changes, a new view
-//! gives the next revision:
+//! A [`View`] is what there is to see of a project: its sheets and its board, drawn. A
+//! [`LiveProject`] is that at one revision, with what changed in the revisions before it. When the
+//! project changes, a new view gives the next revision:
 //!
 //! ```
 //! use {
 //!     cva_kicad_common::Uuid,
 //!     cva_kicad_design::DesignOptions,
 //!     cva_kicad_project::{LoadOptions, MemoryFiles, Project},
-//!     cva_live::{LiveProject, SheetChanges, View},
+//!     cva_live::{DrawingChanges, LiveProject, View},
 //!     cva_scene::{Scene, SceneChange},
 //! };
 //!
@@ -30,22 +30,22 @@
 //! // This should be another one each time.
 //! let instance = Uuid([1; 16]);
 //! let first = LiveProject::new(instance, view(20));
-//! let sheet = &first.sheets()[0];
-//! let mut shown = Scene::decode(sheet.scene()).unwrap();
+//! let drawing = &first.drawings()[0];
+//! let mut shown = Scene::decode(drawing.scene()).unwrap();
 //!
 //! // The wire gets longer.
 //! let second = first.updated(view(30)).unwrap();
-//! match second.changes_since(&sheet.info().id, first.position()).unwrap() {
-//!     SheetChanges::None => {}
-//!     SheetChanges::Steps(steps) => {
+//! match second.changes_since(&drawing.info().id, first.position()).unwrap() {
+//!     DrawingChanges::None => {}
+//!     DrawingChanges::Steps(steps) => {
 //!         for step in steps {
 //!             SceneChange::decode(&step.change).unwrap().apply(&mut shown).unwrap();
 //!         }
 //!     }
-//!     // For a sheet as small as this one, that is less.
-//!     SheetChanges::Reload => shown = Scene::decode(second.sheets()[0].scene()).unwrap(),
+//!     // For a drawing as small as this one, that is less.
+//!     DrawingChanges::Reload => shown = Scene::decode(second.drawings()[0].scene()).unwrap(),
 //! }
-//! assert_eq!(shown.encode(), second.sheets()[0].scene()[..]);
+//! assert_eq!(shown.encode(), second.drawings()[0].scene()[..]);
 //!
 //! // Nothing is new.
 //! assert!(second.updated(view(30)).is_none());
@@ -59,6 +59,6 @@ mod live;
 mod view;
 
 pub use {
-    live::{LiveProject, LiveSheet, Position, SheetChanges, Step},
-    view::{SheetInfo, View},
+    live::{DrawingChanges, LiveDrawing, LiveProject, Position, Step},
+    view::{BoardView, DrawingInfo, DrawingKind, View},
 };

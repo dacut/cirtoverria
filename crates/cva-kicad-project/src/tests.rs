@@ -1552,3 +1552,15 @@ fn uses_of_the_same_file_count_early() {
     let project = supply(limits, &files).finish().unwrap();
     assert_eq!(project.hierarchy.len(), 2);
 }
+
+#[test]
+fn board_paths() {
+    for (project, board) in [
+        ("demo.kicad_pro", "demo.kicad_pcb"),
+        ("a/b.c.kicad_pro", "a/b.c.kicad_pcb"),
+        ("/demo.KICAD_PRO", "/demo.kicad_pcb"),
+    ] {
+        let project = Project::load(&MemoryFiles::new(), project, &LoadOptions::default()).unwrap();
+        assert_eq!(project.board_path(), board);
+    }
+}

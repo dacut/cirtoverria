@@ -1,11 +1,8 @@
 //! Tokenizing and parsing, following KiCad's `DSNLEXER` (non-Specctra mode) in
 //! `common/dsnlexer.cpp`.
 
-use {
-    crate::{
-        Atom, AtomKind, Comment, Document, Item, List, ParseError, ParseErrorKind, Span, Value,
-    },
-    std::cell::Cell,
+use crate::{
+    Atom, AtomKind, Comment, Document, Item, List, ParseError, ParseErrorKind, Span, Value,
 };
 
 /// The deepest list nesting the parser accepts.
@@ -101,125 +98,293 @@ pub fn parse_document(source: &str) -> Result<Document, ParseError> {
 
 /// Parses text containing any number of top-level S-expressions and `#` comments.
 pub fn parse_document_with(source: &str, options: &ParseOptions) -> Result<Document, ParseError> {
-    let bytes = source.as_bytes();
-    let mut pos = 0;
-
-    // A '#' is only a comment if it is the first non-blank character on its line (and library
-    // tables have no comments).
-    let mut at_line_start = true;
-    let comments = options.strings == StringSyntax::Standard;
-    let space = space_for(options.strings);
-
+    let mut parser = Parser::new(source, options);
     let mut items = Vec::new();
 
-    // Open lists: offset of the '(' and the items collected so far.
-    let mut stack: Vec<(usize, Vec<Value>)> = Vec::new();
-    let memory_left = Cell::new(options.max_memory.unwrap_or(u64::MAX));
-
-    // Uses up what something at an offset takes.
-    let count = |bytes: u64, offset| {
-        let left = memory_left.get().checked_sub(bytes);
-        memory_left
-            .set(left.ok_or_else(|| ParseError::new(ParseErrorKind::TooLarge, source, offset))?);
-        Ok(())
-    };
-
     loop {
-        while pos < bytes.len() && space(bytes[pos]) {
-            if bytes[pos] == b'\n' {
-                at_line_start = true;
+        match parser.next(0)? {
+            Found::Value(value) => items.push(Item::Value(value)),
+            Found::Comment(comment) => items.push(Item::Comment(comment)),
+            Found::Close(at) => {
+                return Err(ParseError::new(ParseErrorKind::UnexpectedCloseParen, source, at));
             }
+            Found::End => return Ok(Document { items }),
+        }
+    }
+}
 
-            pos += 1;
+/// Reads the items of the list in a text, which must have exactly one S-expression, one at a time.
+///
+/// All values of a large file take much more memory than what is made from them. With this, only
+/// those of one item are there at the same time:
+///
+/// ```
+/// use cva_kicad_sexpr::{ItemReader, ParseOptions};
+///
+/// let mut reader = ItemReader::new("(net_names \"GND\" \"VCC\")", &ParseOptions::new()).unwrap();
+/// let mut length = 0;
+/// while let Some(item) = reader.next_item().unwrap() {
+///     length += item.as_string().map_or(0, str::len);
+///     reader.free(item);
+/// }
+/// assert_eq!(length, 6);
+/// ```
+///
+/// What is wrong with the text is only found when the reader gets there.
+#[derive(Clone, Debug)]
+pub struct ItemReader<'a> {
+    parser: Parser<'a>,
+
+    /// Where the list starts, or `None` after its end.
+    open: Option<usize>,
+}
+
+impl<'a> ItemReader<'a> {
+    /// Starts to read the list in `source`. Fails if there is something else before it.
+    ///
+    /// [`max_memory`](ParseOptions::max_memory) is for all items that were read and not
+    /// [freed](Self::free), and what was [spent](Self::spend).
+    pub fn new(source: &'a str, options: &ParseOptions) -> Result<Self, ParseError> {
+        let mut parser = Parser::new(source, options);
+        parser.skip_to_value();
+        let start = parser.pos;
+        let kind = match source.as_bytes().get(start) {
+            Some(b'(') => {
+                parser.pos += 1;
+                parser.at_line_start = false;
+                return Ok(Self { parser, open: Some(start) });
+            }
+            Some(b')') => ParseErrorKind::UnexpectedCloseParen,
+            Some(_) => ParseErrorKind::NotAList,
+            None => ParseErrorKind::NoValue,
+        };
+        Err(ParseError::new(kind, source, start))
+    }
+
+    /// Where the list starts, or `None` after its end.
+    pub fn start(&self) -> Option<usize> {
+        self.open
+    }
+
+    /// The next item of the list, or `None` after the last one.
+    pub fn next_item(&mut self) -> Result<Option<Value>, ParseError> {
+        let source = self.parser.source;
+        let Some(open) = self.open else { return Ok(None) };
+        loop {
+            match self.parser.next(1)? {
+                Found::Value(value) => return Ok(Some(value)),
+                Found::Comment(_) => {}
+                Found::End => {
+                    return Err(ParseError::new(ParseErrorKind::UnclosedList, source, open));
+                }
+                Found::Close(_) => break,
+            }
         }
 
-        if pos >= bytes.len() {
-            break;
+        self.open = None;
+        self.parser.skip_to_value();
+        let rest = self.parser.pos;
+        let kind = match source.as_bytes().get(rest) {
+            None => return Ok(None),
+            Some(b')') => ParseErrorKind::UnexpectedCloseParen,
+            Some(_) => ParseErrorKind::TrailingContent,
+        };
+        Err(ParseError::new(kind, source, rest))
+    }
+
+    /// Drops an item, so that there is memory for others.
+    pub fn free(&mut self, item: Value) {
+        self.parser.memory_left = self.parser.memory_left.saturating_add(item.parsing_memory());
+    }
+
+    /// How much memory is left of what there is for items and all else.
+    pub fn memory_left(&self) -> u64 {
+        self.parser.memory_left
+    }
+
+    /// Takes memory for something else, such as what is made from an item, from that which is left.
+    pub fn spend(&mut self, bytes: u64) -> Result<(), ParseError> {
+        self.parser.spend(bytes, self.parser.pos)
+    }
+}
+
+/// Something in a text.
+enum Found {
+    Value(Value),
+
+    /// A comment that is not in a list.
+    Comment(Comment),
+
+    /// The end, at this offset, of a list that was open already.
+    Close(usize),
+
+    /// The end of the text.
+    End,
+}
+
+/// A place in a text that is being read.
+#[derive(Clone, Debug)]
+struct Parser<'a> {
+    source: &'a str,
+    strings: StringSyntax,
+    pos: usize,
+
+    /// Whether nothing but whitespace is before `pos` on its line. A '#' is only a comment there.
+    at_line_start: bool,
+
+    memory_left: u64,
+}
+
+impl<'a> Parser<'a> {
+    fn new(source: &'a str, options: &ParseOptions) -> Self {
+        Self {
+            source,
+            strings: options.strings,
+            pos: 0,
+            at_line_start: true,
+            memory_left: options.max_memory.unwrap_or(u64::MAX),
         }
+    }
 
-        let start = pos;
+    /// Uses up what something at an offset takes.
+    fn spend(&mut self, bytes: u64, offset: usize) -> Result<(), ParseError> {
+        let left = self.memory_left.checked_sub(bytes);
+        self.memory_left =
+            left.ok_or_else(|| ParseError::new(ParseErrorKind::TooLarge, self.source, offset))?;
+        Ok(())
+    }
 
-        if comments && at_line_start && bytes[pos] == b'#' {
-            let line_end = memchr(b'\n', &bytes[pos..]).map_or(bytes.len(), |i| pos + i);
-            let mut text_end = line_end;
+    fn skip_space(&mut self) {
+        let bytes = self.source.as_bytes();
+        let space = space_for(self.strings);
 
-            while text_end > pos + 1 && bytes[text_end - 1] == b'\r' {
-                text_end -= 1;
+        while self.pos < bytes.len() && space(bytes[self.pos]) {
+            if bytes[self.pos] == b'\n' {
+                self.at_line_start = true;
             }
 
-            // KiCad ignores comments entirely; keep the ones that can be written back.
-            if stack.is_empty() {
-                let text = &source[pos + 1..text_end];
-                count(LIST_MEMORY + text_memory(text), start)?;
-                let text = text.to_owned();
-                items.push(Item::Comment(Comment::parsed(text, Span::new(start, text_end))));
-            }
+            self.pos += 1;
+        }
+    }
 
-            pos = line_end;
-            continue;
+    /// If there is a comment here, goes on to its end, and gives what it covers.
+    fn skip_comment(&mut self) -> Option<Span> {
+        let bytes = self.source.as_bytes();
+        let start = self.pos;
+
+        // Library tables have no comments.
+        if self.strings != StringSyntax::Standard
+            || !self.at_line_start
+            || bytes.get(start) != Some(&b'#')
+        {
+            return None;
         }
 
-        at_line_start = false;
+        let line_end = memchr(b'\n', &bytes[start..]).map_or(bytes.len(), |i| start + i);
+        let mut text_end = line_end;
 
-        let value = match bytes[pos] {
-            b'(' => {
-                if stack.len() >= MAX_DEPTH {
-                    return Err(ParseError::new(ParseErrorKind::TooDeep, source, pos));
+        while text_end > start + 1 && bytes[text_end - 1] == b'\r' {
+            text_end -= 1;
+        }
+
+        self.pos = line_end;
+        Some(Span::new(start, text_end))
+    }
+
+    /// Goes on to what is neither whitespace nor a comment.
+    fn skip_to_value(&mut self) {
+        self.skip_space();
+
+        while self.skip_comment().is_some() {
+            self.skip_space();
+        }
+    }
+
+    /// Reads the next thing in the text. `depth` is how many lists are open already.
+    fn next(&mut self, depth: usize) -> Result<Found, ParseError> {
+        let source = self.source;
+        let bytes = source.as_bytes();
+        let space = space_for(self.strings);
+
+        // Lists opened here: offset of the '(' and the items collected so far.
+        let mut stack: Vec<(usize, Vec<Value>)> = Vec::new();
+
+        loop {
+            self.skip_space();
+
+            if let Some(span) = self.skip_comment() {
+                // KiCad ignores comments entirely; keep the ones that can be written back.
+                if depth == 0 && stack.is_empty() {
+                    let text = &source[span.start + 1..span.end];
+                    self.spend(LIST_MEMORY + text_memory(text), span.start)?;
+                    return Ok(Found::Comment(Comment::parsed(text.to_owned(), span)));
                 }
 
-                count(LIST_MEMORY, start)?;
-                stack.push((pos, Vec::new()));
-                pos += 1;
                 continue;
             }
 
-            b')' => {
-                let Some((open, list_items)) = stack.pop() else {
-                    return Err(ParseError::new(ParseErrorKind::UnexpectedCloseParen, source, pos));
+            let start = self.pos;
+            let Some(&byte) = bytes.get(start) else {
+                return match stack.last() {
+                    Some(&(open, _)) => {
+                        Err(ParseError::new(ParseErrorKind::UnclosedList, source, open))
+                    }
+                    None => Ok(Found::End),
                 };
+            };
+            self.at_line_start = false;
 
-                pos += 1;
-                Value::List(List { items: list_items, span: Some(Span::new(open, pos)) })
-            }
+            let value = match byte {
+                b'(' => {
+                    if depth + stack.len() >= MAX_DEPTH {
+                        return Err(ParseError::new(ParseErrorKind::TooDeep, source, start));
+                    }
 
-            b'"' => {
-                // Its length is only known once it was read, so that stops when it is too long.
-                let max_len = usize::try_from(memory_left.get() / 2).unwrap_or(usize::MAX);
-                let (text, end) = match options.strings {
-                    StringSyntax::Standard => lex_string(source, pos, max_len)?,
-                    StringSyntax::LibraryTable => lex_library_table_string(source, pos, max_len)?,
-                };
-                pos = end;
-                count(ATOM_MEMORY + text_memory(&text), start)?;
-                Value::Atom(Atom::parsed(AtomKind::String, text, Span::new(start, end)))
-            }
-
-            _ => {
-                while pos < bytes.len() && !space(bytes[pos]) && !matches!(bytes[pos], b'(' | b')')
-                {
-                    pos += 1;
+                    self.spend(LIST_MEMORY, start)?;
+                    stack.push((start, Vec::new()));
+                    self.pos += 1;
+                    continue;
                 }
 
-                let token = &bytes[start..pos];
-                let kind = if is_number(token) { AtomKind::Number } else { AtomKind::Symbol };
-                let text = &source[start..pos];
-                count(ATOM_MEMORY + text_memory(text), start)?;
-                let text = text.to_owned();
-                Value::Atom(Atom::parsed(kind, text, Span::new(start, pos)))
-            }
-        };
+                b')' => {
+                    self.pos += 1;
+                    let Some((open, items)) = stack.pop() else { return Ok(Found::Close(start)) };
+                    Value::List(List { items, span: Some(Span::new(open, self.pos)) })
+                }
 
-        match stack.last_mut() {
-            Some((_, list_items)) => list_items.push(value),
-            None => items.push(Item::Value(value)),
+                b'"' => {
+                    // Its length is only known once it was read, so that stops when it is too long.
+                    let max_len = usize::try_from(self.memory_left / 2).unwrap_or(usize::MAX);
+                    let (text, end) = match self.strings {
+                        StringSyntax::Standard => lex_string(source, start, max_len)?,
+                        StringSyntax::LibraryTable => {
+                            lex_library_table_string(source, start, max_len)?
+                        }
+                    };
+                    self.pos = end;
+                    self.spend(ATOM_MEMORY + text_memory(&text), start)?;
+                    Value::Atom(Atom::parsed(AtomKind::String, text, Span::new(start, end)))
+                }
+
+                _ => {
+                    let ends = |&byte: &u8| space(byte) || matches!(byte, b'(' | b')');
+                    let length = bytes[start..].iter().position(ends);
+                    self.pos = length.map_or(bytes.len(), |length| start + length);
+
+                    let text = &source[start..self.pos];
+                    let is_number = is_number(text.as_bytes());
+                    let kind = if is_number { AtomKind::Number } else { AtomKind::Symbol };
+                    self.spend(ATOM_MEMORY + text_memory(text), start)?;
+                    Value::Atom(Atom::parsed(kind, text.to_owned(), Span::new(start, self.pos)))
+                }
+            };
+
+            match stack.last_mut() {
+                Some((_, items)) => items.push(value),
+                None => return Ok(Found::Value(value)),
+            }
         }
     }
-
-    if let Some(&(open, _)) = stack.last() {
-        return Err(ParseError::new(ParseErrorKind::UnclosedList, source, open));
-    }
-
-    Ok(Document { items })
 }
 
 /// The most memory that a value takes in the list it is in: while that grows, there is the old room
@@ -597,6 +762,57 @@ mod tests {
         assert_eq!(parse(text, 0).unwrap_err().offset(), 0);
         // Comments count too.
         assert_eq!(parse("#a", 10).unwrap_err().kind(), ParseErrorKind::TooLarge);
+    }
+
+    #[test]
+    fn items_one_at_a_time() {
+        let read = |text: &str| -> Result<Vec<Value>, ParseError> {
+            let mut reader = ItemReader::new(text, &ParseOptions::new())?;
+            let mut items = Vec::new();
+            while let Some(item) = reader.next_item()? {
+                items.push(item);
+            }
+            // It stays at the end.
+            assert_eq!(reader.next_item(), Ok(None));
+            Ok(items)
+        };
+
+        let deep = format!("{}{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
+        for text in [
+            "()",
+            "(a)",
+            " # comment\n(a \"b\" (c 1.5 ())\n# another\n 2)\n# last\n",
+            "(#a\n#b\n)",
+            &deep,
+        ] {
+            let Value::List(list) = parse(text).unwrap() else { panic!("{text} is not a list") };
+            assert_eq!(read(text), Ok(list.items), "{text}");
+        }
+
+        let deeper = format!("({deep})");
+        for text in ["", "# a", ")", "(", "(a (b)", "(a (b", "(a))", "(a) b", "(\"a", &deeper] {
+            assert_eq!(read(text).unwrap_err(), parse(text).unwrap_err(), "{text}");
+        }
+        let error = read(" a").unwrap_err();
+        assert_eq!((error.kind(), error.offset()), (ParseErrorKind::NotAList, 1));
+    }
+
+    #[test]
+    fn memory_for_items() {
+        let memory = parse("(a b)").unwrap().parsing_memory();
+        let options = ParseOptions::new().with_max_memory(2 * memory - 1);
+        let mut reader = ItemReader::new("((a b) (a b) (a b))", &options).unwrap();
+
+        // There is only enough for one at a time.
+        let first = reader.next_item().unwrap().unwrap();
+        assert_eq!(reader.clone().next_item().unwrap_err().kind(), ParseErrorKind::TooLarge);
+        reader.free(first);
+        let second = reader.next_item().unwrap().unwrap();
+        reader.free(second);
+
+        reader.spend(memory).unwrap();
+        let error = reader.next_item().unwrap_err();
+        assert_eq!((error.kind(), error.offset()), (ParseErrorKind::TooLarge, 16));
     }
 
     /// What a string has inside is limited while it is read.

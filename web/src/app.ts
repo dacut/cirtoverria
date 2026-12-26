@@ -54,6 +54,8 @@ class ProjectPage {
   private readonly viewer: Viewer;
 
   private info: ProjectInfo | null = null;
+  /** The sheets of the project. */
+  private listed: readonly SheetInfo[] = [];
   /** The sheet that the user asked for. */
   private sheet: string | null;
   /** The sheet that is drawn. */
@@ -136,9 +138,9 @@ class ProjectPage {
     this.viewer = new Viewer(drawing);
     this.client = new ProjectClient(project, {
       project: (info) => this.onProject(info),
-      sheet: (id, scene) => this.onSheet(id, scene),
+      drawing: (id, scene) => this.onSheet(id, scene),
       connection: (isLive, problem) => this.onConnection(isLive, problem),
-      sheetProblem: (id, problem) => {
+      drawingProblem: (id, problem) => {
         if (id === this.sheet) this.say(problem, () => this.client.retry());
       },
     });
@@ -161,6 +163,7 @@ class ProjectPage {
 
   private onProject(info: ProjectInfo) {
     this.info = info;
+    this.listed = info.drawings.filter((drawing) => drawing.kind === "sheet");
     this.name.textContent = info.name;
     this.projectError.hidden = info.error === null;
     this.projectError.textContent =
@@ -175,10 +178,10 @@ class ProjectPage {
   }
 
   private listSheets() {
-    const { info, project } = this;
+    const { listed, project } = this;
     // Keep the keyboard where it is.
     const focused = document.activeElement?.closest<HTMLElement>("[data-sheet]")?.dataset["sheet"];
-    const children = Map.groupBy(info?.sheets ?? [], (sheet) => sheet.parent);
+    const children = Map.groupBy(listed, (sheet) => sheet.parent);
     const entry = ({ id, name, page }: SheetInfo): HTMLLIElement => {
       const link = element(
         "a",
@@ -212,9 +215,8 @@ class ProjectPage {
 
   /** Shows a sheet, or the first one. */
   private select(id: string | null) {
-    const sheets = this.info?.sheets ?? [];
-    this.sheet = id ?? sheets[0]?.id ?? null;
-    const sheet = sheets.find(({ id }) => id === this.sheet);
+    this.sheet = id ?? this.listed[0]?.id ?? null;
+    const sheet = this.listed.find(({ id }) => id === this.sheet);
     for (const link of this.sheetLinks()) {
       if (link.dataset["sheet"] === this.sheet) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
@@ -253,7 +255,7 @@ class ProjectPage {
   }
 
   private drawn() {
-    const size = this.info?.sheets.find(({ id }) => id === this.shown)?.size ?? null;
+    const size = this.listed.find(({ id }) => id === this.shown)?.size ?? null;
     return this.scene && { scene: this.scene, size };
   }
 

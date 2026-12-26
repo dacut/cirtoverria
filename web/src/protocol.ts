@@ -32,32 +32,44 @@ export interface ProjectInfo extends Position {
   /** Why the project could not be loaded when it last changed. All else is from before that. */
   readonly error: string | null;
   readonly problems: readonly string[];
-  readonly sheets: readonly SheetInfo[];
+  /** The sheets of the schematic, in the order of their pages, and then the board. */
+  readonly drawings: readonly DrawingInfo[];
 }
 
-export interface SheetInfo {
+interface AnyDrawingInfo {
   readonly id: string;
   readonly name: string;
-  readonly page: string;
   readonly file: string;
-  readonly parent: string | null;
   /** The width and height of the page in millimeters. */
   readonly size: readonly [number, number] | null;
 }
 
+/** A use of a sheet. */
+export interface SheetInfo extends AnyDrawingInfo {
+  readonly kind: "sheet";
+  readonly page: string;
+  readonly parent: string | null;
+}
+
+export interface BoardInfo extends AnyDrawingInfo {
+  readonly kind: "board";
+}
+
+export type DrawingInfo = SheetInfo | BoardInfo;
+
 export type ClientMessage =
-  | ({ readonly type: "watch"; readonly sheet: string } & Position)
-  | { readonly type: "unwatch"; readonly sheet: string };
+  | ({ readonly type: "watch"; readonly drawing: string } & Position)
+  | { readonly type: "unwatch"; readonly drawing: string };
 
 export type ServerMessage =
   /** Something about the project, other than its scenes, last changed in this revision. */
   | ({ readonly type: "project" } & Position)
-  | { readonly type: "reload"; readonly sheet: string }
-  | { readonly type: "gone"; readonly sheet: string };
+  | { readonly type: "reload"; readonly drawing: string }
+  | { readonly type: "gone"; readonly drawing: string };
 
-/** A change to the scene of a sheet, which fits it from one revision on, until another. */
+/** A change to the scene of a drawing, which fits it from one revision on, until another. */
 export interface SceneUpdate {
-  readonly sheet: string;
+  readonly drawing: string;
   readonly from: number;
   readonly revision: number;
   readonly change: Uint8Array;

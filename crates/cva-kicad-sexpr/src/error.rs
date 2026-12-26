@@ -69,6 +69,9 @@ pub enum ParseErrorKind {
     /// the second one.
     TrailingContent,
 
+    /// An [`ItemReader`](crate::ItemReader) found something other than a list.
+    NotAList,
+
     /// Reading the text takes more memory than
     /// [`ParseOptions::max_memory`](crate::ParseOptions::max_memory).
     TooLarge,
@@ -84,6 +87,7 @@ impl fmt::Display for ParseErrorKind {
             Self::TooDeep => "lists nested too deeply",
             Self::NoValue => "expected an S-expression",
             Self::TrailingContent => "unexpected content after S-expression",
+            Self::NotAList => "expected a list",
             Self::TooLarge => "too large to read with the memory allowed",
         })
     }

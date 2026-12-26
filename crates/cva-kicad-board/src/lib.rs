@@ -34,6 +34,7 @@
 mod board;
 mod items;
 mod layers;
+mod memory;
 mod plot;
 mod setup;
 mod stackup;

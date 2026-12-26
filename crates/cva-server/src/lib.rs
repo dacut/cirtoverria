@@ -83,17 +83,22 @@ pub struct Limits {
     /// The most bytes in the files of a project.
     pub project_bytes: usize,
 
-    /// The most files of a project.
+    /// The most files of a project, besides its board.
     pub project_files: usize,
 
-    /// The largest design.
+    /// The largest design, which is the schematics of a project.
     pub design: DesignLimits,
 
-    /// The most bytes of memory that drawing a project can take, roughly. This is only needed while
-    /// it is loaded.
+    /// The most bytes of memory that reading the board of a project can take, which comes after the
+    /// schematics. This is counted before the memory is used, and is two or three times what most
+    /// boards need.
+    pub board_memory: u64,
+
+    /// The most bytes of memory that drawing the schematics of a project can take, roughly, and
+    /// then drawing its board. This is only needed while the project is loaded.
     pub drawing_bytes: u64,
 
-    /// The most bytes in the description of a project, which has the names of all sheets and what
+    /// The most bytes in the description of a project, which has the names of all drawings and what
     /// is wrong with the project.
     pub info_bytes: usize,
 
@@ -131,6 +136,7 @@ impl Default for Limits {
             project_bytes: 256 << 20,
             project_files: 10_000,
             design: DesignLimits { bytes: 512 << 20, sheets: 2_000, depth: 100, memory: 1 << 30 },
+            board_memory: 2 << 30,
             drawing_bytes: 1 << 30,
             info_bytes: 16 << 20,
             open_projects: 64,

@@ -25,8 +25,8 @@ const LONGEST_DELAY = 10_000;
  */
 const SIGN_OF_LIFE = 30_000;
 
-/** How many sheets to keep, so that they are shown at once when the user goes back. */
-const KEPT_SHEETS = 8;
+/** How many drawings to keep, so that they are shown at once when the user goes back. */
+const KEPT_DRAWINGS = 8;
 
 /** The server refused, and said why. */
 export class ServerError extends Error {
@@ -81,24 +81,24 @@ export interface ProjectEvents {
   project(info: ProjectInfo): void;
 
   /**
-   * There is something new to show for the sheet that was asked for: `null` if it is no longer in
+   * There is something new to show for the drawing that was asked for: `null` if it is no longer in
    * the project.
    */
-  sheet(id: string, scene: Scene | null): void;
+  drawing(id: string, scene: Scene | null): void;
 
   /** Whether changes arrive, and if they do not, why, unless that is not known yet. */
   connection(isLive: boolean, problem: string | null): void;
 
-  /** The sheet that was asked for could not be loaded. */
-  sheetProblem(id: string, problem: string): void;
+  /** The drawing that was asked for could not be loaded. */
+  drawingProblem(id: string, problem: string): void;
 }
 
-interface KeptSheet {
+interface KeptDrawing {
   scene: Scene;
   position: Position;
 }
 
-/** Follows a project and one of its sheets, and connects again whenever that is needed. */
+/** Follows a project and one of its drawings, and connects again whenever that is needed. */
 export class ProjectClient {
   private readonly path: string;
   private readonly events: ProjectEvents;
@@ -111,7 +111,7 @@ export class ProjectClient {
   private infoSocket: WebSocket | null = null;
 
   /** Those used last are at the end. */
-  private readonly sheets = new Map<string, KeptSheet>();
+  private readonly drawings = new Map<string, KeptDrawing>();
   private current: string | null = null;
   private socket: WebSocket | null = null;
   private delay = FIRST_DELAY;
@@ -119,10 +119,10 @@ export class ProjectClient {
   private signs: ReturnType<typeof setInterval> | undefined;
   private isClosed = false;
 
-  /** Counts requests for sheets, as only the answer to the last one is of interest. */
+  /** Counts requests for drawings, as only the answer to the last one is of interest. */
   private request = 0;
   private isLoading = false;
-  /** Whether to load the sheet once more if that fails. */
+  /** Whether to load the drawing once more if that fails. */
   private triesAgain = false;
 
   constructor(path: string, events: ProjectEvents, network = BROWSER) {
@@ -133,27 +133,27 @@ export class ProjectClient {
     void this.connect();
   }
 
-  /** Shows a sheet, and follows it instead of the one before. If it failed to load, tries again. */
+  /** Shows a drawing, and follows it instead of the one before. If it failed to load, tries again. */
   follow(id: string) {
     if (id === this.current) return this.retry();
-    if (this.current !== null) this.send({ type: "unwatch", sheet: this.current });
+    if (this.current !== null) this.send({ type: "unwatch", drawing: this.current });
     this.current = id;
     this.request++;
     this.isLoading = false;
-    const kept = this.sheets.get(id);
+    const kept = this.drawings.get(id);
     if (!kept) {
       void this.load(id);
       return;
     }
     this.keep(id, kept);
-    this.events.sheet(id, kept.scene);
+    this.events.drawing(id, kept.scene);
     this.watch();
   }
 
-  /** Tries again to load the sheet that was asked for, if it is not there yet. */
+  /** Tries again to load the drawing that was asked for, if it is not there yet. */
   retry() {
     const { current } = this;
-    if (current === null || this.sheets.has(current)) return;
+    if (current === null || this.drawings.has(current)) return;
     // The answer that is on its way may be from before whatever is the reason to try again.
     if (this.isLoading) this.triesAgain = true;
     else void this.load(current);
@@ -189,7 +189,7 @@ export class ProjectClient {
       this.events.connection(true, null);
       this.watch();
       this.retry();
-      // To follow a sheet again from where it is changes nothing.
+      // To follow a drawing again from where it is changes nothing.
       this.signs = setInterval(() => this.watch(), SIGN_OF_LIFE);
     };
     socket.onmessage = ({ data }) => {
@@ -219,8 +219,8 @@ export class ProjectClient {
 
   private watch() {
     const { current } = this;
-    const kept = current === null ? undefined : this.sheets.get(current);
-    if (current !== null && kept) this.send({ type: "watch", sheet: current, ...kept.position });
+    const kept = current === null ? undefined : this.drawings.get(current);
+    if (current !== null && kept) this.send({ type: "watch", drawing: current, ...kept.position });
   }
 
   private receive(message: ServerMessage) {
@@ -228,22 +228,22 @@ export class ProjectClient {
       case "project": {
         const { instance, revision } = message;
         this.wantedInfo = { instance, revision };
-        // The sheet can be back since the server said that it is gone.
+        // The drawing can be back since the server said that it is gone.
         if (this.hasInfo(message)) this.retryListed();
         else void this.loadInfo();
         return;
       }
       case "reload":
-        this.sheets.delete(message.sheet);
-        if (message.sheet === this.current) void this.load(message.sheet);
+        this.drawings.delete(message.drawing);
+        if (message.drawing === this.current) void this.load(message.drawing);
         return;
       case "gone":
-        this.sheets.delete(message.sheet);
-        if (message.sheet !== this.current) return;
+        this.drawings.delete(message.drawing);
+        if (message.drawing !== this.current) return;
         // What is still being loaded is from before that.
         this.request++;
         this.isLoading = false;
-        this.events.sheet(message.sheet, null);
+        this.events.drawing(message.drawing, null);
         return;
     }
   }
@@ -289,25 +289,25 @@ export class ProjectClient {
     }
   }
 
-  /** Tries again to load the sheet if the project has it: it may be back, or it may work now. */
+  /** Tries again to load the drawing if the project has it: it may be back, or it may work now. */
   private retryListed() {
-    if (this.info?.sheets.some(({ id }) => id === this.current)) this.retry();
+    if (this.info?.drawings.some(({ id }) => id === this.current)) this.retry();
   }
 
   private change(message: ArrayBuffer) {
-    const { sheet, from, revision, change } = decodeUpdate(message);
-    const kept = this.sheets.get(sheet);
+    const { drawing, from, revision, change } = decodeUpdate(message);
+    const kept = this.drawings.get(drawing);
     // Changes can still arrive that were sent before the server heard that they are not wanted.
     if (!kept || revision <= kept.position.revision) return;
     try {
       if (from > kept.position.revision) throw new SceneError("a change is missing");
       const scene = changeScene(kept.scene, change);
-      this.sheets.set(sheet, { scene, position: { ...kept.position, revision } });
-      if (sheet === this.current) this.events.sheet(sheet, scene);
+      this.drawings.set(drawing, { scene, position: { ...kept.position, revision } });
+      if (drawing === this.current) this.events.drawing(drawing, scene);
     } catch (error) {
       if (!(error instanceof SceneError)) throw error;
-      this.sheets.delete(sheet);
-      if (sheet === this.current) void this.load(sheet);
+      this.drawings.delete(drawing);
+      if (drawing === this.current) void this.load(drawing);
     }
   }
 
@@ -317,30 +317,30 @@ export class ProjectClient {
     this.triesAgain = false;
     const isOutdated = () => number !== this.request;
     try {
-      const parameters = { project: this.path, sheet: id };
+      const parameters = { project: this.path, drawing: id };
       const response = await request(this.network, "/api/scene", parameters);
       const instance = response.headers.get(INSTANCE_HEADER) ?? "";
       const revision = Number(response.headers.get(REVISION_HEADER));
       const scene = decodeScene(new Uint8Array(await response.arrayBuffer()));
       if (isOutdated()) return;
       this.keep(id, { scene, position: { instance, revision } });
-      this.events.sheet(id, scene);
+      this.events.drawing(id, scene);
       this.watch();
     } catch (error) {
       // After the connection was lost, this is tried again once there is another.
       if (isOutdated()) return;
       if (this.triesAgain) void this.load(id);
-      else this.events.sheetProblem(id, messageOf(error));
+      else this.events.drawingProblem(id, messageOf(error));
     } finally {
       if (!isOutdated()) this.isLoading = false;
     }
   }
 
-  private keep(id: string, sheet: KeptSheet) {
-    this.sheets.delete(id);
-    this.sheets.set(id, sheet);
-    const [oldest] = this.sheets.keys();
-    if (this.sheets.size > KEPT_SHEETS && oldest !== undefined) this.sheets.delete(oldest);
+  private keep(id: string, drawing: KeptDrawing) {
+    this.drawings.delete(id);
+    this.drawings.set(id, drawing);
+    const [oldest] = this.drawings.keys();
+    if (this.drawings.size > KEPT_DRAWINGS && oldest !== undefined) this.drawings.delete(oldest);
   }
 }
 

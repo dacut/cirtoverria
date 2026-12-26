@@ -2,8 +2,8 @@
 
 use {
     cva_protocol::{
-        ClientMessage, ErrorInfo, Permission, Position, ProjectEntry, ProjectInfo, SceneUpdate,
-        ServerMessage, SessionInfo, SheetInfo, UpdateHeader,
+        ClientMessage, DrawingInfo, DrawingKind, ErrorInfo, Permission, Position, ProjectEntry,
+        ProjectInfo, SceneUpdate, ServerMessage, SessionInfo, UpdateHeader,
     },
     serde::{Serialize, de::DeserializeOwned},
     serde_json::Value,
@@ -22,14 +22,17 @@ fn position() -> Position {
 }
 
 fn project() -> ProjectInfo {
-    let root = "demo/demo.kicad_sch";
-    let sheet = |id: &str, name: &str, page: &str, file: &str| SheetInfo {
+    let (root, board) = ("demo/demo.kicad_sch", "demo/demo.kicad_pcb");
+    let drawing = |id: &str, name: &str, file: &str, size, kind| DrawingInfo {
         id: id.to_owned(),
         name: name.to_owned(),
-        page: page.to_owned(),
         file: file.to_owned(),
-        parent: None,
-        size: None,
+        size,
+        kind,
+    };
+    let sheet = |page: &str, parent: Option<&str>| DrawingKind::Sheet {
+        page: page.to_owned(),
+        parent: parent.map(str::to_owned),
     };
     let child = format!("{root}/5c0f6ac6-5e0c-4c8c-9a6b-2f8d3b3f6a7e");
     ProjectInfo {
@@ -37,12 +40,10 @@ fn project() -> ProjectInfo {
         name: "demo".to_owned(),
         error: None,
         problems: vec!["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist".into()],
-        sheets: vec![
-            SheetInfo { size: Some([297.0, 210.0]), ..sheet(root, "demo", "1", root) },
-            SheetInfo {
-                parent: Some(root.to_owned()),
-                ..sheet(&child, "Power", "2", "demo/none.kicad_sch")
-            },
+        drawings: vec![
+            drawing(root, "demo", root, Some([297.0, 210.0]), sheet("1", None)),
+            drawing(&child, "Power", "demo/none.kicad_sch", None, sheet("2", Some(root))),
+            drawing(board, "demo", board, Some([420.0, 297.0]), DrawingKind::Board),
         ],
     }
 }
@@ -60,28 +61,28 @@ fn responses() {
 
 #[test]
 fn messages() {
-    let sheet = "demo/demo.kicad_sch".to_owned();
+    let drawing = "demo/demo.kicad_sch".to_owned();
     let client = [
-        ClientMessage::Watch { sheet: sheet.clone(), position: position() },
-        ClientMessage::Unwatch { sheet: sheet.clone() },
+        ClientMessage::Watch { drawing: drawing.clone(), position: position() },
+        ClientMessage::Unwatch { drawing: drawing.clone() },
     ];
     check(&client.to_vec(), include_str!("examples/client-messages.json"));
 
     let server = [
         ServerMessage::Project(position()),
-        ServerMessage::Reload { sheet: sheet.clone() },
-        ServerMessage::Gone { sheet },
+        ServerMessage::Reload { drawing: drawing.clone() },
+        ServerMessage::Gone { drawing },
     ];
     check(&server.to_vec(), include_str!("examples/server-messages.json"));
 }
 
 #[test]
 fn updates() {
-    let header = UpdateHeader { sheet: "é.kicad_sch".to_owned(), from: 7, revision: 9 };
+    let header = UpdateHeader { drawing: "é.kicad_sch".to_owned(), from: 7, revision: 9 };
     let update = SceneUpdate { header, change: b"KSCC" };
     let message = update.encode();
     assert_eq!(SceneUpdate::decode(&message).as_ref(), Ok(&update));
-    let json = r#"{"sheet":"é.kicad_sch","from":7,"revision":9}"#;
+    let json = r#"{"drawing":"é.kicad_sch","from":7,"revision":9}"#;
     assert_eq!(message, [&[json.len() as u8, 0, 0, 0], json.as_bytes(), b"KSCC"].concat());
 
     // Without all of the header, there is no telling what it is for.

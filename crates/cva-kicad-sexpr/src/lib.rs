@@ -52,8 +52,8 @@ pub use {
     },
     error::{BuildError, ParseError, ParseErrorKind},
     parse::{
-        MAX_DEPTH, ParseOptions, StringSyntax, parse, parse_document, parse_document_with,
-        parse_with,
+        ItemReader, MAX_DEPTH, ParseOptions, StringSyntax, parse, parse_document,
+        parse_document_with, parse_with,
     },
     prettify::{FormatMode, prettify},
     span::{Location, Locator, Span},

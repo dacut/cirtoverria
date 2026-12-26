@@ -357,6 +357,7 @@ impl ProjectLoader {
             return Err(LoadError::Incomplete(self.wanted));
         }
 
+        let lists_top_level = !file.top_level_sheets().is_empty();
         self.migrate_top_level_sheets(&mut file);
 
         let top_level: Vec<String> =
@@ -385,6 +386,7 @@ impl ProjectLoader {
             file_path: self.file_path.clone(),
             file,
             top_level: Vec::new(),
+            lists_top_level,
             schematics: BTreeMap::new(),
             hierarchy: Vec::new(),
             problems: Vec::new(),

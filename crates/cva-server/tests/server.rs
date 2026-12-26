@@ -8,8 +8,8 @@ use {
     },
     cva_kicad_project::{DesignLimits, FileError, FileErrorKind},
     cva_protocol::{
-        ClientMessage, ErrorInfo, INSTANCE_HEADER, Permission, Position, ProjectEntry, ProjectInfo,
-        REVISION_HEADER, SceneUpdate, ServerMessage, SessionInfo,
+        ClientMessage, DrawingKind, ErrorInfo, INSTANCE_HEADER, Permission, Position, ProjectEntry,
+        ProjectInfo, REVISION_HEADER, SceneUpdate, ServerMessage, SessionInfo,
     },
     cva_scene::{Scene, SceneChange},
     cva_server::{ServerOptions, router, serve},
@@ -39,6 +39,7 @@ use {
 
 const PROJECT: &str = "demo/demo.kicad_pro";
 const ROOT: &str = "demo/demo.kicad_sch";
+const BOARD: &str = "demo/demo.kicad_pcb";
 
 /// How many wires there are. A viewer has to load a sheet with few again after a change or two, as
 /// that is less than the changes.
@@ -60,6 +61,24 @@ fn schematic(ends: &[u32]) -> String {
         r#"(kicad_sch (version 20261123) (generator "eeschema")
             (uuid "00000000-0000-0000-0000-000000000001") (paper "A4") (lib_symbols) {wires}
             (sheet_instances (path "/" (page "1"))))"#
+    )
+}
+
+/// A board with tracks that end at these places, and a text.
+fn board(ends: &[u32], text: &str) -> String {
+    let tracks = ends.iter().enumerate().map(|(index, end)| {
+        format!(
+            r#"(segment (start 0 {index}) (end {end} {index}) (width 0.2) (layer "F.Cu")
+                (uuid "00000000-0000-0000-0000-0000000002{index:02}"))"#
+        )
+    });
+    let tracks: String = tracks.collect();
+    format!(
+        r#"(kicad_pcb (version 20261031) (generator "pcbnew") (paper "A3")
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user)) {tracks}
+            (gr_text "{text}" (at 50 50) (layer "F.SilkS")
+                (uuid "00000000-0000-0000-0000-000000000003")
+                (effects (font (size 1 1) (thickness 0.1)))))"#
     )
 }
 
@@ -100,7 +119,11 @@ async fn get_error(server: &Router, path: &str) -> (u16, String) {
 }
 
 async fn get_scene(server: &Router) -> (Scene, Position) {
-    let path = format!("/api/scene?project={PROJECT}&sheet={ROOT}");
+    get_scene_of(server, ROOT).await
+}
+
+async fn get_scene_of(server: &Router, drawing: &str) -> (Scene, Position) {
+    let path = format!("/api/scene?project={PROJECT}&drawing={drawing}");
     let response = request(server, &path, "localhost").await;
     assert_eq!(response.status(), StatusCode::OK);
     let headers = response.headers().clone();
@@ -125,8 +148,8 @@ async fn requests() {
 
     let project: ProjectInfo = get(&server, &format!("/api/project?project={PROJECT}")).await;
     assert_eq!((project.name.as_str(), project.position.revision), ("demo", 1));
-    assert_eq!((project.sheets.len(), project.sheets[0].id.as_str()), (1, ROOT));
-    assert_eq!(project.sheets[0].size, Some([297.0, 210.0]));
+    assert_eq!((project.drawings.len(), project.drawings[0].id.as_str()), (1, ROOT));
+    assert_eq!(project.drawings[0].size, Some([297.0, 210.0]));
 
     let (scene, position) = get_scene(&server).await;
     assert_eq!((scene.items.len(), position), (WIRES, project.position));
@@ -138,7 +161,7 @@ async fn nothing_is_compressed() {
     let server = router(storage(), options());
     let project = format!("project={PROJECT}");
     for path in
-        ["projects", &format!("project?{project}"), &format!("scene?{project}&sheet={ROOT}")]
+        ["projects", &format!("project?{project}"), &format!("scene?{project}&drawing={ROOT}")]
     {
         let request = Request::get(format!("/api/{path}"))
             .header("host", "localhost")
@@ -162,7 +185,7 @@ async fn errors() {
         ("/api/project?project=bad/bad.kicad_pro", 422),
         ("/api/project?project=binary/binary.kicad_pro", 422),
         ("/api/scene?project=demo/demo.kicad_pro", 400),
-        ("/api/scene?project=demo/demo.kicad_pro&sheet=none", 404),
+        ("/api/scene?project=demo/demo.kicad_pro&drawing=none", 404),
     ] {
         let (actual, message) = get_error(&server, path).await;
         assert_eq!(actual, status, "{path}: {message}");
@@ -265,7 +288,7 @@ async fn limits() {
     assert_eq!(status, 413);
     assert!(message.contains("100 bytes"), "{message}");
     let info = limited(|options| options.limits.info_bytes = 1_000);
-    assert_eq!(get::<ProjectInfo>(&info, &path).await.sheets.len(), 1);
+    assert_eq!(get::<ProjectInfo>(&info, &path).await.drawings.len(), 1);
 
     // Projects make room for others once nobody looks at them.
     let storage = storage();
@@ -367,9 +390,13 @@ async fn receive_project(server: &Router, socket: &mut Socket) -> ProjectInfo {
 
 /// Applies the next update, and gives the revision it leads to.
 async fn receive_update(socket: &mut Socket, scene: &mut Scene) -> u64 {
+    receive_update_of(socket, ROOT, scene).await
+}
+
+async fn receive_update_of(socket: &mut Socket, drawing: &str, scene: &mut Scene) -> u64 {
     let Message::Binary(message) = receive(socket).await else { panic!("not an update") };
     let update = SceneUpdate::decode(&message).unwrap();
-    assert_eq!(update.header.sheet, ROOT);
+    assert_eq!(update.header.drawing, drawing);
     SceneChange::decode(update.change).unwrap().apply(scene).unwrap();
     update.header.revision
 }
@@ -380,8 +407,12 @@ async fn send(socket: &mut Socket, message: &ClientMessage) {
 }
 
 async fn watch(socket: &mut Socket, position: &Position) {
-    let position = position.clone();
-    send(socket, &ClientMessage::Watch { sheet: ROOT.to_owned(), position }).await;
+    watch_drawing(socket, ROOT, position).await;
+}
+
+async fn watch_drawing(socket: &mut Socket, drawing: &str, position: &Position) {
+    let (drawing, position) = (drawing.to_owned(), position.clone());
+    send(socket, &ClientMessage::Watch { drawing, position }).await;
 }
 
 #[tokio::test]
@@ -420,7 +451,7 @@ async fn following_a_project() {
     storage.insert(PROJECT, "{");
     let failed = receive_project(&server, &mut socket).await;
     assert!(failed.error.is_some());
-    assert_eq!((failed.position.revision, failed.sheets), (6, project.sheets));
+    assert_eq!((failed.position.revision, failed.drawings), (6, project.drawings));
     storage.insert(PROJECT, "{}");
     let repaired = receive_project(&server, &mut socket).await;
     assert_eq!((repaired.position.revision, repaired.error), (7, None));
@@ -437,7 +468,7 @@ async fn following_a_project() {
 
     // A change to all of the sheet.
     storage.insert(ROOT, schematic(&[33; WIRES]));
-    let reload = ServerMessage::Reload { sheet: ROOT.to_owned() };
+    let reload = ServerMessage::Reload { drawing: ROOT.to_owned() };
     assert_eq!(receive_message(&mut socket).await, reload);
     // The server waits for the viewer to have the new scene.
     let (mut scene, position) = get_scene(&server).await;
@@ -475,7 +506,7 @@ async fn following_the_newest_revision() {
         };
         last = timeout(LONG, next).await.unwrap();
         watch(&mut socket, &last).await;
-        send(&mut socket, &ClientMessage::Unwatch { sheet: ROOT.to_owned() }).await;
+        send(&mut socket, &ClientMessage::Unwatch { drawing: ROOT.to_owned() }).await;
 
         // The answer comes once the server is done with these. If the file changed before that, the
         // scene would rightly have to be loaded again. Nothing has to be here.
@@ -510,6 +541,7 @@ struct BadStorage {
     /// This is different, and incomplete, each time somebody looks at it.
     written: Mutex<&'static str>,
     reads: AtomicUsize,
+    board_reads: AtomicUsize,
     searches: AtomicUsize,
 }
 
@@ -538,6 +570,7 @@ impl Storage for BadStorage {
     ) -> BoxFuture<'a, Result<Option<StoredFile>, FileError>> {
         Box::pin(async move {
             self.reads.fetch_add(1, Ordering::Relaxed);
+            self.board_reads.fetch_add((path == BOARD).into(), Ordering::Relaxed);
             self.check()?;
             while path == self.slow && self.is_blocked.load(Ordering::Relaxed) {
                 sleep(Duration::from_millis(1)).await;
@@ -571,7 +604,7 @@ async fn storage_that_is_gone_for_a_while() {
     storage.is_gone.store(true, Ordering::Relaxed);
     let gone = receive_project(&server, &mut socket).await;
     assert!(gone.error.is_some());
-    assert_eq!(gone.sheets, first.sheets);
+    assert_eq!(gone.drawings, first.drawings);
     // Nothing changed when it is back, but there is no longer an error.
     storage.is_gone.store(false, Ordering::Relaxed);
     let back = receive_project(&server, &mut socket).await;
@@ -632,7 +665,7 @@ async fn new_files() {
         Arc::new(BadStorage { storage, written: Mutex::new(CHILD), ..BadStorage::default() });
     let server = router(storage.clone(), options());
     let mut socket = connect(&listen(server.clone()).await, None).await.unwrap();
-    assert_eq!(receive_project(&server, &mut socket).await.sheets.len(), 1);
+    assert_eq!(receive_project(&server, &mut socket).await.drawings.len(), 1);
 
     let reads = || storage.reads.load(Ordering::Relaxed);
     let before = reads();
@@ -654,7 +687,7 @@ async fn new_files() {
 
     // Nobody saw what was there before.
     let project = receive_project(&server, &mut socket).await;
-    assert_eq!((project.sheets.len(), project.position.revision), (2, 2));
+    assert_eq!((project.drawings.len(), project.position.revision), (2, 2));
     assert!(project.error.is_none() && project.problems.is_empty(), "{project:?}");
 }
 
@@ -666,7 +699,7 @@ async fn long_names() {
     options.limits.info_bytes = 2_000;
     let server = router(storage.clone(), options);
     let mut socket = connect(&listen(server.clone()).await, None).await.unwrap();
-    assert_eq!(receive_project(&server, &mut socket).await.sheets.len(), 1);
+    assert_eq!(receive_project(&server, &mut socket).await.drawings.len(), 1);
 
     let sheet = |name: &str| {
         let sheet = format!(
@@ -680,13 +713,13 @@ async fn long_names() {
     for name in ["x".repeat(3_000), "\u{1}".repeat(1_000)] {
         storage.insert(ROOT, sheet(&name));
         let project = receive_project(&server, &mut socket).await;
-        assert_eq!(project.sheets.len(), 1);
+        assert_eq!(project.drawings.len(), 1);
         assert!(project.error.unwrap().contains("2000 bytes"));
         storage.insert(ROOT, sheet("x"));
         let project = receive_project(&server, &mut socket).await;
-        assert_eq!((project.sheets.len(), project.error), (2, None));
+        assert_eq!((project.drawings.len(), project.error), (2, None));
         storage.insert(ROOT, schematic(&[10; WIRES]));
-        assert_eq!(receive_project(&server, &mut socket).await.sheets.len(), 1);
+        assert_eq!(receive_project(&server, &mut socket).await.drawings.len(), 1);
     }
 }
 
@@ -710,7 +743,7 @@ async fn refused_changes_forget_nothing() {
     let server = router(storage.clone(), options);
     let mut socket = connect(&listen(server.clone()).await, None).await.unwrap();
     let project = receive_project(&server, &mut socket).await;
-    assert_eq!((project.sheets.len(), project.problems.len()), (2, 0), "{project:?}");
+    assert_eq!((project.drawings.len(), project.problems.len()), (2, 0), "{project:?}");
 
     // This is refused, and does not use the child.
     storage.insert(ROOT, sheet(&"x".repeat(3_000)));
@@ -721,7 +754,7 @@ async fn refused_changes_forget_nothing() {
     storage.insert(ROOT, sheet("child"));
     let project = receive_project(&server, &mut socket).await;
     assert!(project.error.unwrap().contains("child.kicad_sch"));
-    assert_eq!((project.sheets.len(), project.problems.len()), (2, 0));
+    assert_eq!((project.drawings.len(), project.problems.len()), (2, 0));
 }
 
 /// A file that cannot be read is not tried again until it changes.
@@ -877,16 +910,16 @@ async fn odd_messages() {
 
     let mut socket = connect(&address, None).await.unwrap();
     let project = receive_project(&server, &mut socket).await;
-    let sheet = "none".to_owned();
+    let drawing = "none".to_owned();
     let position = project.position.clone();
-    send(&mut socket, &ClientMessage::Watch { sheet: sheet.clone(), position }).await;
-    assert_eq!(receive_message(&mut socket).await, ServerMessage::Gone { sheet });
+    send(&mut socket, &ClientMessage::Watch { drawing: drawing.clone(), position }).await;
+    assert_eq!(receive_message(&mut socket).await, ServerMessage::Gone { drawing });
     let mut other = project.position;
     other.instance = "something else".to_owned();
     watch(&mut socket, &other).await;
-    let reload = ServerMessage::Reload { sheet: ROOT.to_owned() };
+    let reload = ServerMessage::Reload { drawing: ROOT.to_owned() };
     assert_eq!(receive_message(&mut socket).await, reload);
-    send(&mut socket, &ClientMessage::Unwatch { sheet: ROOT.to_owned() }).await;
+    send(&mut socket, &ClientMessage::Unwatch { drawing: ROOT.to_owned() }).await;
 
     // What is not a message ends the connection.
     for bad in [Message::Text("what".into()), Message::Binary(vec![1].into())] {
@@ -900,4 +933,174 @@ async fn odd_messages() {
         });
         end.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn following_a_board() {
+    let storage = storage();
+    let server = router(storage.clone(), options());
+    let mut socket = connect(&listen(server.clone()).await, None).await.unwrap();
+    assert_eq!(receive_project(&server, &mut socket).await.drawings.len(), 1);
+
+    // A project can get a board at any time.
+    storage.insert(BOARD, board(&[10; WIRES], ""));
+    let project = receive_project(&server, &mut socket).await;
+    let [sheet, info] = &project.drawings[..] else { panic!("{project:?}") };
+    assert_eq!((sheet.id.as_str(), &info.kind), (ROOT, &DrawingKind::Board));
+    let (id, name, file) = (info.id.as_str(), info.name.as_str(), info.file.as_str());
+    assert_eq!((id, name, file, info.size), (BOARD, "demo", BOARD, Some([420.0, 297.0])));
+    assert_eq!((project.problems.len(), project.error), (0, None));
+
+    let (mut scene, position) = get_scene_of(&server, BOARD).await;
+    assert_eq!(scene.items.len(), WIRES);
+    watch_drawing(&mut socket, BOARD, &position).await;
+    let mut ends = [10; WIRES];
+    ends[0] = 20;
+    storage.insert(BOARD, board(&ends, ""));
+    assert_eq!(receive_update_of(&mut socket, BOARD, &mut scene).await, 3);
+    assert_eq!(scene, get_scene_of(&server, BOARD).await.0);
+
+    // Like schematics, it stays if it can no longer be read.
+    storage.insert(BOARD, "(kicad_pcb");
+    let failed = receive_project(&server, &mut socket).await;
+    assert!(failed.error.unwrap().contains(BOARD));
+    assert_eq!((failed.drawings, failed.problems.len()), (project.drawings, 0));
+    assert_eq!(scene, get_scene_of(&server, BOARD).await.0);
+    storage.insert(BOARD, board(&ends, ""));
+    assert_eq!(receive_project(&server, &mut socket).await.error, None);
+
+    // It is not needed.
+    storage.remove(BOARD);
+    let gone = ServerMessage::Gone { drawing: BOARD.to_owned() };
+    assert_eq!(receive_message(&mut socket).await, gone);
+    let without = receive_project(&server, &mut socket).await;
+    assert_eq!((without.drawings.len(), without.problems.len(), without.error), (1, 0, None));
+}
+
+/// A board is only read again if it or what its text can show has changed.
+#[tokio::test]
+async fn boards_are_kept() {
+    let storage = storage();
+    storage.insert(BOARD, board(&[10; WIRES], "${NAME}"));
+    let storage = Arc::new(BadStorage { storage, ..BadStorage::default() });
+    let server = router(storage.clone(), options());
+    let mut socket = connect(&listen(server.clone()).await, None).await.unwrap();
+    receive_project(&server, &mut socket).await;
+    let (mut scene, position) = get_scene(&server).await;
+    watch(&mut socket, &position).await;
+    let (mut board_scene, position) = get_scene_of(&server, BOARD).await;
+    watch_drawing(&mut socket, BOARD, &position).await;
+    let board_reads = || storage.board_reads.load(Ordering::Relaxed);
+    assert_eq!(board_reads(), 1);
+
+    let mut ends = [10; WIRES];
+    for revision in 2..5 {
+        ends[0] += 1;
+        storage.storage.insert(ROOT, schematic(&ends));
+        assert_eq!(receive_update(&mut socket, &mut scene).await, revision);
+    }
+    assert_eq!((board_reads(), &board_scene), (1, &get_scene_of(&server, BOARD).await.0));
+
+    storage.storage.insert(PROJECT, r#"{"text_variables": {"NAME": "x"}}"#);
+    assert_eq!(receive_update_of(&mut socket, BOARD, &mut board_scene).await, 5);
+    assert_eq!((board_reads(), &board_scene), (2, &get_scene_of(&server, BOARD).await.0));
+    // The board that is kept is the new one.
+    ends[0] = 10;
+    storage.storage.insert(ROOT, schematic(&ends));
+    assert_eq!(receive_update(&mut socket, &mut scene).await, 6);
+    assert_eq!((board_reads(), board_scene), (2, get_scene_of(&server, BOARD).await.0));
+}
+
+/// Whatever is wrong with a board, the schematic can be seen.
+#[tokio::test]
+async fn broken_boards() {
+    let path = format!("/api/project?project={PROJECT}");
+    let good = board(&[10; WIRES], "");
+    // It takes more to draw this than the schematic.
+    let long = board(&[10; WIRES], &"text".repeat(2_000));
+    let mut few_bytes = options();
+    few_bytes.limits.project_bytes = schematic(&[10; WIRES]).len() + good.len();
+    let mut little_memory = options();
+    little_memory.limits.drawing_bytes = 500_000;
+    for (contents, options, expected) in [
+        (good.as_bytes(), options(), None),
+        (b"(kicad_pcb".as_slice(), options(), Some("unclosed")),
+        (&[0xff], options(), Some("not UTF-8 text")),
+        (good.as_bytes(), few_bytes, Some("bytes with this")),
+        (long.as_bytes(), little_memory, Some("cannot be drawn")),
+    ] {
+        let storage = storage();
+        storage.insert(BOARD, contents);
+        let server = router(storage, options);
+        let project: ProjectInfo = get(&server, &path).await;
+        assert_eq!((project.drawings.len(), &project.error), (2, &None));
+        assert_eq!(project.drawings[1].size.is_none(), expected.is_some(), "{project:?}");
+        assert_eq!(project.problems.len(), usize::from(expected.is_some()), "{project:?}");
+        if let Some(expected) = expected {
+            let problem = &project.problems[0];
+            assert!(problem.starts_with(BOARD) && problem.contains(expected), "{problem}");
+        }
+        let items = if expected.is_some() { 0 } else { WIRES };
+        assert_eq!(get_scene_of(&server, BOARD).await.0.items.len(), items);
+        assert_eq!(get_scene(&server).await.0.items.len(), WIRES);
+    }
+
+    // The board is not one of the files that are limited.
+    let mut few_files = options();
+    few_files.limits.project_files = 2;
+    let storage_with_both = storage();
+    storage_with_both.insert(BOARD, good.as_str());
+    for storage in [storage(), storage_with_both] {
+        let drawings = 1 + usize::from(storage.version(BOARD).await.unwrap().is_some());
+        let project: ProjectInfo = get(&router(storage, few_files.clone()), &path).await;
+        assert_eq!((project.drawings.len(), project.problems.len()), (drawings, 0));
+    }
+
+    let storage = storage();
+    storage.insert(BOARD, good);
+    let unreadable = BadStorage { storage, unreadable: BOARD, ..BadStorage::default() };
+    let project: ProjectInfo = get(&router(Arc::new(unreadable), options()), &path).await;
+    assert_eq!((project.drawings.len(), project.problems.len()), (2, 1), "{project:?}");
+}
+
+/// A project needs no schematic if it has a board, unless its project file says that it has one.
+#[tokio::test]
+async fn only_a_board() {
+    let path = format!("/api/project?project={PROJECT}");
+    let sheet = r#"{"uuid": "00000000-0000-0000-0000-000000000001", "name": "a",
+        "filename": "demo.kicad_sch"}"#;
+    let listed = format!(r#"{{"schematic": {{"top_level_sheets": [{sheet}]}}}}"#);
+    for (project, board, problems) in [
+        ("{}", Some(board(&[10; WIRES], "")), 0),
+        ("{}", Some("(kicad_pcb".to_owned()), 1),
+        ("{}", None, 1),
+        (&listed, Some(board(&[10; WIRES], "")), 1),
+    ] {
+        let storage = storage();
+        storage.insert(PROJECT, project);
+        storage.remove(ROOT);
+        let drawings = usize::from(board.is_some());
+        if let Some(board) = board {
+            storage.insert(BOARD, board);
+        }
+        let project: ProjectInfo = get(&router(storage, options()), &path).await;
+        assert_eq!(project.drawings.len(), drawings, "{project:?}");
+        assert_eq!(project.problems.len(), problems, "{project:?}");
+    }
+}
+
+/// A file with the name of the board is not one if it is a schematic of the project.
+#[tokio::test]
+async fn schematic_with_the_name_of_the_board() {
+    let storage = storage();
+    let sheet = r#"{"uuid": "00000000-0000-0000-0000-000000000001", "name": "a",
+        "filename": "demo.kicad_pcb"}"#;
+    let project = format!(r#"{{"schematic": {{"top_level_sheets": [{sheet}]}}}}"#);
+    storage.insert(PROJECT, project);
+    storage.insert(BOARD, schematic(&[10; WIRES]));
+    let server = router(storage, options());
+    let project: ProjectInfo = get(&server, &format!("/api/project?project={PROJECT}")).await;
+    let [drawing] = &project.drawings[..] else { panic!("{project:?}") };
+    assert!(drawing.id == BOARD && matches!(drawing.kind, DrawingKind::Sheet { .. }));
+    assert_eq!(project.problems, [""; 0]);
 }

@@ -18,3 +18,7 @@ cva-kicad-footprint.workspace = true
 cva-kicad-layer.workspace = true
 cva-kicad-pad.workspace = true
 cva-kicad-sexpr.workspace = true
+
+[dev-dependencies]
+cva-kicad-cli.workspace = true
+cva-memory-counter.workspace = true

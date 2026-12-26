@@ -4,11 +4,13 @@ use {
     crate::{
         items::{DrillMap, Generator, GridItem, Target},
         layers::{BoardLayer, decode_layers, encode_layers},
+        memory::{BOARD, invalid_item_memory, item_memory, net_count},
         setup::Setup,
     },
     cva_kicad_board_item::{
-        Barcode, BoardPoint, Constraint, Dimension, Group, NetRef, ReferenceImage, Shape, Table,
-        Text, TextBox, Track, Via, ViaPadstack, Zone, maybe_absent_bool,
+        Barcode, BoardPoint, Constraint, Dimension, Group, MemberList, NetRef, ReferenceImage,
+        Shape, Table, Text, TextBox, Track, Via, ViaPadstack, Zone, maybe_absent_bool,
+        resolve_members,
     },
     cva_kicad_common::{
         BOARD_VERSION, EmbeddedFiles, InvalidItem, MIN_BOARD_VERSION, Paper, PcbCoord, TitleBlock,
@@ -18,12 +20,13 @@ use {
     cva_kicad_layer::{Layer, LayerSet},
     cva_kicad_pad::UnusedLayers,
     cva_kicad_sexpr::{
-        Atom, Context, DecodeError, EncodeError, Entry, FileFormat, FormatMode, FromSexpr, List,
-        ListDecoder, Locator, ParseOptions, ReadError, ToSexpr, Value, from_str, pair, parse_with,
+        Atom, Context, DecodeError, EncodeError, Entry, FileFormat, FormatMode, FromSexpr,
+        ItemReader, List, ListDecoder, Locator, ParseError, ParseErrorKind, ParseOptions,
+        ReadError, Span, ToSexpr, Value, pair,
     },
     std::{
         borrow::Cow,
-        collections::{BTreeMap, HashMap, HashSet},
+        collections::{BTreeMap, HashMap, HashSet, hash_map::Entry as HashEntry},
     },
 };
 
@@ -382,7 +385,7 @@ impl Board {
     /// Parses the text of a `.kicad_pcb` file. Fails if anything cannot be read; see
     /// [`parse_lenient`](Self::parse_lenient) to keep the rest.
     pub fn parse(source: &str) -> Result<Self, ReadError> {
-        from_str(source, &ParseOptions::new(), &Context::default())
+        Ok(Self::read(source, false, None)?.0)
     }
 
     /// Parses the text of a `.kicad_pcb` file, setting aside items that cannot be read.
@@ -396,16 +399,21 @@ impl Board {
     /// Anything [`parse`](Self::parse) reads, this reads the same. That includes a footprint whose
     /// list of embedded files cannot be read: as in KiCad, it is read without them.
     pub fn parse_lenient(source: &str) -> Result<Self, ReadError> {
-        let value = parse_with(source, &ParseOptions::new()).map_err(ReadError::Parse)?;
+        Ok(Self::read(source, true, None)?.0)
+    }
 
-        let mut board = Self::decode(&value, true).map_err(|error| {
-            let location = error.span().map(|span| span.location(source));
-            ReadError::Decode { error, location }
-        })?;
-
-        let mut locator = Locator::new(source);
-        board.invalid_items.iter_mut().for_each(|item| item.locate(&mut locator));
-        Ok(board)
+    /// Parses the text of a `.kicad_pcb` file, as [`parse_lenient`](Self::parse_lenient) does or as
+    /// [`parse`](Self::parse) does, unless it could take more than `max_memory` bytes of memory to
+    /// do so. A small file can take hundreds of times its size.
+    ///
+    /// Also gives how many of the bytes the board takes, at most. The rest was only needed to read
+    /// it. If there is not enough memory, this fails with [`ReadError::TooLarge`].
+    pub fn parse_within(
+        source: &str,
+        lenient: bool,
+        max_memory: u64,
+    ) -> Result<(Self, u64), ReadError> {
+        Self::read(source, lenient, Some(max_memory))
     }
 
     /// Whether the board can be written: it cannot if it is older than [`ITEMS_UNCHANGED_SINCE`]
@@ -507,29 +515,40 @@ impl Board {
         }
     }
 
-    /// The UUIDs of the items directly on the board, which its groups may hold.
-    fn item_uuids(&self) -> HashSet<Uuid> {
+    /// Drops group and generator members the board does not have, and then the groups and
+    /// generators KiCad does not write, until none are dropped.
+    fn resolve_groups(&mut self) {
+        // The items directly on the board, which its groups may hold.
         let footprints = self.footprints.iter().map(|footprint| footprint.uuid);
         let drawings = self.drawings.iter().map(BoardDrawing::uuid);
         let points = self.points.iter().map(|point| point.uuid);
         let tracks = self.tracks.iter().map(TrackItem::uuid);
         let zones = self.zones.iter().map(|zone| zone.uuid);
-        let groups = self.groups.iter().map(|group| group.uuid);
-        let generators = self.generators.iter().map(|generator| Some(generator.uuid));
         let constraints = self.constraints.iter().map(|constraint| constraint.uuid);
         let invalid = self.invalid_items.iter().map(InvalidItem::uuid);
-
-        footprints
+        let items = footprints
             .chain(drawings)
             .chain(points)
             .chain(tracks)
             .chain(zones)
-            .chain(groups)
-            .chain(generators)
             .chain(constraints)
             .chain(invalid)
-            .flatten()
-            .collect()
+            .flatten();
+
+        let groups = self.groups.iter_mut().map(|group| MemberList {
+            uuid: group.uuid,
+            members: &mut group.members,
+            can_be_empty: false,
+        });
+        let generators = self.generators.iter_mut().map(|generator| MemberList {
+            uuid: Some(generator.uuid),
+            can_be_empty: !generator.needs_members(),
+            members: &mut generator.members,
+        });
+        let mut stays =
+            resolve_members(items, &mut groups.chain(generators).collect::<Vec<_>>()).into_iter();
+        self.groups.retain(|_| stays.next() == Some(true));
+        self.generators.retain(|_| stays.next() == Some(true));
     }
 
     /// Makes what was read what KiCad writes, as described on [`Board`].
@@ -641,33 +660,6 @@ impl Board {
         }
     }
 
-    /// Drops group and generator members the board does not have, and then the groups and
-    /// generators KiCad does not write, until none are dropped.
-    fn resolve_groups(&mut self) {
-        loop {
-            let items = self.item_uuids();
-
-            for group in &mut self.groups {
-                group.members.retain(|member| items.contains(member));
-                group.members.sort_by_cached_key(Uuid::to_string);
-                group.members.dedup();
-            }
-
-            for generator in &mut self.generators {
-                generator.members.retain(|member| items.contains(member));
-                generator.members.dedup();
-            }
-
-            let count = self.groups.len() + self.generators.len();
-            self.groups.retain(|group| !group.members.is_empty());
-            self.generators.retain(|generator| !generator.is_ghost());
-
-            if self.groups.len() + self.generators.len() == count {
-                break;
-            }
-        }
-    }
-
     /// Puts each generator but via stacks on the layer of its member tracks and vias, when they
     /// are all on one, as KiCad does when reading it. One with a member that could not be read
     /// keeps its own layer, as the member may be on another.
@@ -762,9 +754,11 @@ fn decode_net_chain(
 
 /// Reads `(variants (variant (name "...") (description "...")) ...)` as KiCad's `parseVariants`
 /// does: a name repeated in another case, the base design's name, and an empty name are ignored.
+/// `by_name` has the indices of `variants` by their names in lower case.
 fn decode_variants(
     mut d: ListDecoder<'_>,
     variants: &mut Vec<BoardVariant>,
+    by_name: &mut HashMap<String, usize>,
     ctx: &Context,
 ) -> Result<(), DecodeError> {
     for child in d.children() {
@@ -786,18 +780,19 @@ fn decode_variants(
             }
         }
 
-        let same = |name: &str| name.to_lowercase() == variant.name.to_lowercase();
+        let name = variant.name.to_lowercase();
 
-        if variant.name.is_empty() || same("< Default >") {
+        if name.is_empty() || name == "< default >" {
             continue;
         }
 
-        match variants.iter_mut().find(|existing| same(&existing.name)) {
-            Some(existing) if !variant.description.is_empty() => {
-                existing.description = variant.description;
+        match by_name.entry(name) {
+            HashEntry::Occupied(_) if variant.description.is_empty() => {}
+            HashEntry::Occupied(index) => variants[*index.get()].description = variant.description,
+            HashEntry::Vacant(index) => {
+                index.insert(variants.len());
+                variants.push(variant);
             }
-            Some(_) => {}
-            None => variants.push(variant),
         }
     }
 
@@ -806,7 +801,8 @@ fn decode_variants(
 
 /// The version of a board, from its `(version ...)`.
 fn decode_version(d: &ListDecoder<'_>, value: &Value, ctx: &Context) -> Result<u32, DecodeError> {
-    let Some(version_value) = d.list().child("version") else {
+    let is_version = |item: &&Value| item.as_list().is_some_and(|list| list.is("version"));
+    let Some(version_value) = d.list().items.iter().find(is_version) else {
         return Err(DecodeError::invalid(
             format!(
                 "the board has no version; boards before version {MIN_BOARD_VERSION} (KiCad 7) \
@@ -816,8 +812,7 @@ fn decode_version(d: &ListDecoder<'_>, value: &Value, ctx: &Context) -> Result<u
         ));
     };
 
-    let version_value = Value::List(version_value.clone());
-    let version: u32 = ListDecoder::new(&version_value, "version")?.single(ctx)?;
+    let version: u32 = ListDecoder::new(version_value, "version")?.single(ctx)?;
 
     if version < MIN_BOARD_VERSION {
         return Err(DecodeError::invalid(
@@ -825,132 +820,154 @@ fn decode_version(d: &ListDecoder<'_>, value: &Value, ctx: &Context) -> Result<u
                 "board version {version} is older than the oldest supported version \
                  {MIN_BOARD_VERSION} (KiCad 7)"
             ),
-            &version_value,
+            version_value,
         ));
     }
 
     if version > BOARD_VERSION {
-        return Err(DecodeError::unsupported_version(version, BOARD_VERSION, &version_value));
+        return Err(DecodeError::unsupported_version(version, BOARD_VERSION, version_value));
     }
 
     Ok(version)
 }
 
-/// Reads `(kicad_pcb ...)` as KiCad's `parseBOARD` does, normalized as described on [`Board`].
-/// Boards older than [`MIN_BOARD_VERSION`] (KiCad 7), newer than [`BOARD_VERSION`], or without a
-/// version cannot be read.
-impl FromSexpr for Board {
-    fn from_sexpr(value: &Value, _ctx: &Context) -> Result<Self, DecodeError> {
-        Self::decode(value, false)
-    }
+/// Reads a board from its items, one after another.
+struct BoardReader {
+    board: Board,
+    ctx: Context,
+
+    /// Whether items that fail to decode are kept as written instead of failing.
+    lenient: bool,
+
+    /// The names of nets by number, from before items had names.
+    legacy_nets: HashMap<i64, String>,
+
+    /// The indices of the board's variants by their names in lower case.
+    variants: HashMap<String, usize>,
+
+    /// The embedded files of footprints.
+    footprint_files: Vec<EmbeddedFiles>,
+
+    /// The net chains, which can use nets that come after them.
+    net_chains: Vec<Value>,
 }
 
-impl Board {
-    /// Reads `(kicad_pcb ...)`. When `lenient`, items that fail to decode are kept as written
-    /// instead of failing.
-    fn decode(value: &Value, lenient: bool) -> Result<Self, DecodeError> {
-        let mut d = ListDecoder::new(value, "kicad_pcb")?;
-        let version = decode_version(&d, value, &Context::default())?;
-        let ctx = &Context::for_format(FileFormat::Board, version);
-
+impl BoardReader {
+    /// Starts to read a board. `start` is a list with its first items, among which is the version.
+    fn new(start: &Value, lenient: bool) -> Result<Self, DecodeError> {
+        let version =
+            decode_version(&ListDecoder::new(start, "kicad_pcb")?, start, &Context::default())?;
         let mut board = Board { version, ..Board::new() };
         board.generator.clear();
         board.generator_version = None;
         board.layers.clear();
 
-        let mut legacy_nets = HashMap::new();
-        let mut footprint_files = Vec::new();
-        let mut net_chains = Vec::new();
+        Ok(Self {
+            board,
+            ctx: Context::for_format(FileFormat::Board, version),
+            lenient,
+            legacy_nets: HashMap::new(),
+            variants: HashMap::new(),
+            footprint_files: Vec::new(),
+            net_chains: Vec::new(),
+        })
+    }
 
-        for entry in d.entries() {
-            let Entry::List(mut child) = entry? else {
-                return Err(DecodeError::expected("a list", value));
-            };
+    /// Adds an item to the board. Gives whether it could be read.
+    fn add(&mut self, item: &Value) -> Result<bool, DecodeError> {
+        let ctx = &self.ctx;
+        let mut child = ListDecoder::child_of("kicad_pcb", item)?;
 
-            match board.decode_item(&child, &mut footprint_files, ctx) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) if lenient => {
-                    board.invalid_items.push(InvalidItem::new(child.value(), error));
-                    continue;
-                }
-                Err(error) => return Err(error),
+        match self.board.decode_item(&child, &mut self.footprint_files, ctx) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) if self.lenient => {
+                self.board.invalid_items.push(InvalidItem::new(item, error));
+                return Ok(false);
             }
+            Err(error) => return Err(error),
+        }
 
-            match child.head() {
-                "version" => {}
-                "generator" => board.generator = child.single(ctx)?,
-                "generator_version" => board.generator_version = Some(child.single(ctx)?),
-                // The legacy generator, with its version.
-                "host" => board.generator = child.next(ctx)?,
-                "general" => {
-                    for item in child.children() {
-                        let mut item = item?;
+        match child.head() {
+            "version" => {}
+            "generator" => self.board.generator = child.single(ctx)?,
+            "generator_version" => self.board.generator_version = Some(child.single(ctx)?),
+            // The legacy generator, with its version.
+            "host" => self.board.generator = child.next(ctx)?,
+            "general" => {
+                for item in child.children() {
+                    let mut item = item?;
 
-                        match item.head() {
-                            "thickness" => board.thickness = item.single(ctx)?,
-                            "legacy_teardrops" => {
-                                board.legacy_teardrops =
-                                    maybe_absent_bool(Entry::List(item), true, ctx)?;
-                            }
-                            // Others are no longer kept.
-                            _ => {
-                                while let Some(value) = item.next_value() {
-                                    if value.as_list().is_some() {
-                                        return Err(DecodeError::expected(
-                                            "a symbol or number",
-                                            value,
-                                        ));
-                                    }
+                    match item.head() {
+                        "thickness" => self.board.thickness = item.single(ctx)?,
+                        "legacy_teardrops" => {
+                            self.board.legacy_teardrops =
+                                maybe_absent_bool(Entry::List(item), true, ctx)?;
+                        }
+                        // Others are no longer kept.
+                        _ => {
+                            while let Some(value) = item.next_value() {
+                                if value.as_list().is_some() {
+                                    return Err(DecodeError::expected("a symbol or number", value));
                                 }
                             }
                         }
                     }
                 }
-                "paper" => board.paper = Paper::from_sexpr(child.value(), ctx)?,
-                "title_block" => board.title_block = TitleBlock::from_sexpr(child.value(), ctx)?,
-                "layers" => board.layers = decode_layers(child, ctx)?,
-                "setup" => board.setup = Setup::decode(child, ctx)?,
-                "property" => {
-                    let name: String = child.next(ctx)?;
-                    let value: String = child.next(ctx)?;
-                    child.finish()?;
-                    board.properties.entry(name).or_insert(value);
-                }
-                "variants" => decode_variants(child, &mut board.variants, ctx)?,
-                "net" => {
-                    let number: i64 = child.next(ctx)?;
-                    let name: String = child.next(ctx)?;
-                    child.finish()?;
-
-                    if number > 0 {
-                        legacy_nets.insert(number, name);
-                    }
-                }
-                "net_chains" => {
-                    for chain in child.children() {
-                        let chain = chain?;
-
-                        if chain.head() == "net_chain" {
-                            net_chains.push(chain.value());
-                        }
-                    }
-                }
-                // Legacy net classes are now in the project.
-                "net_class" => {}
-                "embedded_fonts" => board.embedded_fonts = child.single(ctx)?,
-                "embedded_files" => {
-                    board.embedded_files = EmbeddedFiles::from_sexpr(child.value(), ctx)?;
-                }
-                _ if lenient => {
-                    board.invalid_items.push(InvalidItem::new(child.value(), child.unexpected()));
-                }
-                _ => return Err(child.unexpected()),
             }
+            "paper" => self.board.paper = Paper::from_sexpr(child.value(), ctx)?,
+            "title_block" => self.board.title_block = TitleBlock::from_sexpr(child.value(), ctx)?,
+            "layers" => self.board.layers = decode_layers(child, ctx)?,
+            "setup" => self.board.setup = Setup::decode(child, ctx)?,
+            "property" => {
+                let name: String = child.next(ctx)?;
+                let value: String = child.next(ctx)?;
+                child.finish()?;
+                self.board.properties.entry(name).or_insert(value);
+            }
+            "variants" => {
+                decode_variants(child, &mut self.board.variants, &mut self.variants, ctx)?
+            }
+            "net" => {
+                let number: i64 = child.next(ctx)?;
+                let name: String = child.next(ctx)?;
+                child.finish()?;
+
+                if number > 0 {
+                    self.legacy_nets.insert(number, name);
+                }
+            }
+            "net_chains" => {
+                for chain in child.children() {
+                    let chain = chain?;
+
+                    if chain.head() == "net_chain" {
+                        self.net_chains.push(chain.value().clone());
+                    }
+                }
+            }
+            // Legacy net classes are now in the project.
+            "net_class" => {}
+            "embedded_fonts" => self.board.embedded_fonts = child.single(ctx)?,
+            "embedded_files" => {
+                self.board.embedded_files = EmbeddedFiles::from_sexpr(child.value(), ctx)?;
+            }
+            _ if self.lenient => {
+                self.board.invalid_items.push(InvalidItem::new(item, child.unexpected()));
+                return Ok(false);
+            }
+            _ => return Err(child.unexpected()),
         }
 
-        for chain in net_chains {
-            board.net_chains.push(decode_net_chain(ListDecoder::any(chain)?, &legacy_nets, ctx)?);
+        Ok(true)
+    }
+
+    /// Finishes the board after its last item.
+    fn finish(self) -> Result<Board, DecodeError> {
+        let Self { mut board, ctx, legacy_nets, footprint_files, net_chains, .. } = self;
+
+        for chain in &net_chains {
+            board.net_chains.push(decode_net_chain(ListDecoder::any(chain)?, &legacy_nets, &ctx)?);
         }
 
         if board.layers.is_empty() {
@@ -965,6 +982,86 @@ impl Board {
 
         board.finish_decoding(&legacy_nets);
         Ok(board)
+    }
+}
+
+/// Reads `(kicad_pcb ...)` as KiCad's `parseBOARD` does, normalized as described on [`Board`].
+/// Boards older than [`MIN_BOARD_VERSION`] (KiCad 7), newer than [`BOARD_VERSION`], or without a
+/// version cannot be read.
+impl FromSexpr for Board {
+    fn from_sexpr(value: &Value, _ctx: &Context) -> Result<Self, DecodeError> {
+        let mut reader = BoardReader::new(value, false)?;
+        for item in value.as_list().into_iter().flat_map(|list| list.items.iter().skip(1)) {
+            reader.add(item)?;
+        }
+        reader.finish()
+    }
+}
+
+impl Board {
+    /// Reads the text of a board, unless that could take more than `max_memory` bytes. Also gives
+    /// how many of them the board takes, at most, if they are limited.
+    fn read(
+        source: &str,
+        lenient: bool,
+        max_memory: Option<u64>,
+    ) -> Result<(Self, u64), ReadError> {
+        let parse_error = |error: ParseError| match error.kind() {
+            ParseErrorKind::TooLarge => ReadError::TooLarge,
+            _ => ReadError::Parse(error),
+        };
+        let decode_error = |error: DecodeError| {
+            let location = error.span().map(|span| span.location(source));
+            ReadError::Decode { error, location }
+        };
+
+        let options = ParseOptions::new().with_max_memory(max_memory.unwrap_or(u64::MAX));
+        let mut items = ItemReader::new(source, &options).map_err(parse_error)?;
+        let start = items.start().unwrap_or(0);
+
+        // How the others are read depends on the version, which KiCad writes first.
+        let mut first = Vec::new();
+        while let Some(item) = items.next_item().map_err(parse_error)? {
+            let is_version = item.as_list().is_some_and(|list| list.is("version"));
+            first.push(item);
+            if is_version {
+                break;
+            }
+        }
+        let first = Value::List(List { items: first, span: Some(Span::new(start, start)) });
+        let mut reader = BoardReader::new(&first, lenient).map_err(decode_error)?;
+        let Value::List(first) = first else { unreachable!("it was made as a list") };
+
+        let spend = |items: &mut ItemReader<'_>, memory| items.spend(memory).map_err(parse_error);
+        let is_limited = max_memory.is_some();
+        let mut nets = 0;
+        spend(&mut items, BOARD)?;
+
+        let mut first = first.items.into_iter().skip(1);
+        while let Some(item) = match first.next() {
+            Some(item) => Some(item),
+            None => items.next_item().map_err(parse_error)?,
+        } {
+            if is_limited {
+                // Both are there while the one is made from the other.
+                spend(&mut items, item_memory(&item))?;
+                nets += net_count(&item);
+            }
+            let is_valid = reader.add(&item).map_err(decode_error)?;
+            if is_limited && !is_valid {
+                spend(&mut items, invalid_item_memory(&item))?;
+            }
+            items.free(item);
+        }
+
+        if let Some(longest) = reader.legacy_nets.values().map(String::len).max() {
+            spend(&mut items, nets.saturating_mul(longest as u64 + 16))?;
+        }
+        let mut board = reader.finish().map_err(decode_error)?;
+        let mut locator = Locator::new(source);
+        board.invalid_items.iter_mut().for_each(|item| item.locate(&mut locator));
+        let memory = max_memory.unwrap_or(u64::MAX) - items.memory_left();
+        Ok((board, memory))
     }
 
     /// Adds `item` to the board, returning whether it is one of the kinds of items boards have.

@@ -6,11 +6,12 @@ use {
         lib_id::LibId,
         model::{ExtrudedBody, Model3D, decode_model},
         transform::{Placement, normalize_180, normalize_360},
-        variant::{FootprintVariant, VariantEntry},
+        variant::{FootprintVariant, VariantEntry, Variants},
     },
     cva_kicad_board_item::{
-        BoardPoint, Constraint, FootprintTextKind, Group, OutlinePoint, Shape, Text, Zone,
-        decode_point, decode_uuid, maybe_absent_bool, point_list, push_flag, push_uuid,
+        BoardPoint, Constraint, FootprintTextKind, Group, MemberList, OutlinePoint, Shape, Text,
+        Zone, decode_point, decode_uuid, maybe_absent_bool, point_list, push_flag, push_uuid,
+        resolve_members,
     },
     cva_kicad_common::{Angle, CustomProperties, EmbeddedFiles, PcbCoord, PcbPoint, Uuid},
     cva_kicad_layer::{Layer, LayerSet},
@@ -19,7 +20,7 @@ use {
         Atom, AtomKind, Context, DecodeError, EncodeError, Entry, FileFormat, FromSexpr, List,
         ListDecoder, ToSexpr, Value, pair,
     },
-    std::collections::{BTreeSet, HashSet},
+    std::collections::{BTreeSet, HashMap},
 };
 
 /// The name of a footprint's reference designator field.
@@ -419,6 +420,37 @@ fn margin<T: FromSexpr + Default + PartialEq>(
         .filter(|value| !(ctx.is_before(ZERO_MEANS_UNSET_BEFORE) && *value == T::default())))
 }
 
+/// What a footprint that is being read has by name, as that can be very much.
+struct ByName {
+    /// The indices of its fields.
+    fields: HashMap<String, usize>,
+
+    /// All numbers below this are taken, among those that were looked for.
+    next_number: usize,
+
+    variants: Variants,
+}
+
+impl ByName {
+    fn new(fields: &[Field]) -> Self {
+        let names = fields.iter().map(|field| field.name.clone());
+        Self { fields: names.zip(0..).collect(), next_number: 0, variants: Variants::new() }
+    }
+
+    /// The first of the names `Field{n}` that no field has, with a number of at least `least`. That
+    /// must not be less than the last time.
+    fn unused_name(&mut self, least: usize) -> String {
+        self.next_number = self.next_number.max(least);
+        loop {
+            let name = format!("Field{}", self.next_number);
+            self.next_number += 1;
+            if !self.fields.contains_key(&name) {
+                return name;
+            }
+        }
+    }
+}
+
 impl Footprint {
     /// An empty footprint made from `lib_id`, on the front at the origin, with the mandatory
     /// fields.
@@ -493,28 +525,34 @@ impl Footprint {
         Placement { position: self.position, orientation: self.orientation, scale: self.scale }
     }
 
-    /// The UUIDs of the footprint's own items, as group members can name them (KiCad's
-    /// `RunOnChildren` without recursing).
-    fn item_uuids(&self) -> HashSet<Uuid> {
+    /// Drops group members that are not the footprint's items, and groups left without any, as
+    /// KiCad's `resolveGroups` and group writer do.
+    fn resolve_groups(&mut self) {
+        // The footprint's own items, as group members can name them (KiCad's `RunOnChildren`
+        // without recursing).
         let fields = self.fields.iter().map(|field| field.text.uuid);
         let pads = self.pads.iter().map(|pad| pad.uuid);
         let zones = self.zones.iter().map(|zone| zone.uuid);
-        let groups = self.groups.iter().map(|group| group.uuid);
         let body = self.body.iter().map(|body| body.uuid);
         let constraints = self.constraints.iter().map(|constraint| constraint.uuid);
         let points = self.points.iter().map(|point| point.uuid);
         let drawings = self.drawings.iter().map(Drawing::uuid);
-
-        fields
+        let items = fields
             .chain(pads)
             .chain(zones)
-            .chain(groups)
             .chain(body)
             .chain(constraints)
             .chain(points)
             .chain(drawings)
-            .flatten()
-            .collect()
+            .flatten();
+
+        let groups = self.groups.iter_mut().map(|group| MemberList {
+            uuid: group.uuid,
+            members: &mut group.members,
+            can_be_empty: false,
+        });
+        let mut stays = resolve_members(items, &mut groups.collect::<Vec<_>>()).into_iter();
+        self.groups.retain(|_| stays.next() == Some(true));
     }
 
     /// Reads `(footprint ...)` or the legacy `(module ...)` as KiCad's `parseFOOTPRINT` does,
@@ -544,6 +582,7 @@ impl Footprint {
         }
 
         let ctx = &ctx;
+        let mut names = ByName::new(&footprint.fields);
 
         for entry in d.entries() {
             let entry = entry?;
@@ -552,12 +591,13 @@ impl Footprint {
                 "locked" => footprint.locked = maybe_absent_bool(entry, true, ctx)?,
                 "placed" => footprint.placed = maybe_absent_bool(entry, true, ctx)?,
                 _ => match entry {
-                    Entry::List(child) => footprint.decode_child(child, ctx)?,
+                    Entry::List(child) => footprint.decode_child(child, &mut names, ctx)?,
                     Entry::Flag(_) => return Err(entry.unexpected()),
                 },
             }
         }
 
+        footprint.variants = names.variants.into_values().collect();
         footprint.finish_decoding();
         Ok(footprint)
     }
@@ -566,6 +606,7 @@ impl Footprint {
     fn decode_child(
         &mut self,
         mut child: ListDecoder<'_>,
+        names: &mut ByName,
         ctx: &Context,
     ) -> Result<(), DecodeError> {
         match child.head() {
@@ -630,7 +671,7 @@ impl Footprint {
             "descr" => self.description = child.single(ctx)?,
             "tags" => self.keywords = child.single(ctx)?,
             "height" => self.height = child.single(ctx)?,
-            "property" => self.decode_property(child, ctx)?,
+            "property" => self.decode_property(child, names, ctx)?,
             "path" => self.path = child.single(ctx)?,
             "sheetname" => self.sheet_name = child.single(ctx)?,
             "sheetfile" => self.sheet_file = child.single(ctx)?,
@@ -708,7 +749,7 @@ impl Footprint {
             "zone_connect" => self.zone_connection = ZoneConnection::decode(child, ctx)?,
             "attr" => self.attributes.decode_onto(child)?,
 
-            "fp_text" => self.decode_text(child.value(), ctx)?,
+            "fp_text" => self.decode_text(child.value(), names, ctx)?,
             "pad" => self.pads.push(child.decode(ctx)?),
             "model" => {
                 if let Some(model) = decode_model(child.value(), &mut self.body, ctx)? {
@@ -775,7 +816,7 @@ impl Footprint {
             }
             "variant" => {
                 VariantEntry::decode(child, ctx)?
-                    .apply(&mut self.variants, &self.attributes.variant_base());
+                    .apply(&mut names.variants, &self.attributes.variant_base());
             }
             "custom_property" => self.custom_properties.decode_entry(child, ctx)?,
 
@@ -792,6 +833,7 @@ impl Footprint {
     fn decode_property(
         &mut self,
         mut d: ListDecoder<'_>,
+        names: &mut ByName,
         ctx: &Context,
     ) -> Result<(), DecodeError> {
         let name: String = d.next(ctx)?;
@@ -800,13 +842,13 @@ impl Footprint {
 
         // Before KiCad 8, some footprint properties were not fields.
         let target = match name.as_str() {
-            _ if !legacy => return self.decode_field(name, value, d, ctx),
+            _ if !legacy => return self.decode_field(name, value, d, names, ctx),
             // Symbol properties that do not belong to footprints.
             "ki_keywords" | "ki_locked" => None,
             "ki_description" => self.field_mut(DESCRIPTION_FIELD).map(|field| &mut field.text.text),
             "Sheetfile" | "Sheet file" => Some(&mut self.sheet_file),
             "Sheetname" | "Sheet name" => Some(&mut self.sheet_name),
-            _ => return self.decode_field(name, value, d, ctx),
+            _ => return self.decode_field(name, value, d, names, ctx),
         };
 
         if let Some(target) = target {
@@ -822,6 +864,7 @@ impl Footprint {
         name: String,
         value: String,
         d: ListDecoder<'_>,
+        names: &mut ByName,
         ctx: &Context,
     ) -> Result<(), DecodeError> {
         // Fields written before KiCad 8 were hidden unless their effects said otherwise.
@@ -837,7 +880,7 @@ impl Footprint {
                 (&mut discarded, false)
             }
             "Footprint" => (&mut discarded, false),
-            _ => match self.fields.iter_mut().find(|field| field.name == name) {
+            _ => match names.fields.get(&name).and_then(|&index| self.fields.get_mut(index)) {
                 Some(field) => (&mut field.text, false),
                 None => (&mut discarded, true),
             },
@@ -850,6 +893,7 @@ impl Footprint {
         text.text = value;
 
         if new_field {
+            names.fields.insert(name.clone(), self.fields.len());
             self.fields.push(Field { name, text: discarded });
         }
 
@@ -858,7 +902,12 @@ impl Footprint {
 
     /// Reads `(fp_text ...)`: the reference and value of older files become those fields, and
     /// hidden text becomes a field, as in KiCad.
-    fn decode_text(&mut self, value: &Value, ctx: &Context) -> Result<(), DecodeError> {
+    fn decode_text(
+        &mut self,
+        value: &Value,
+        names: &mut ByName,
+        ctx: &Context,
+    ) -> Result<(), DecodeError> {
         let (kind, text) = Text::decode_with_kind(value, ctx)?;
 
         let index = match kind {
@@ -868,10 +917,8 @@ impl Footprint {
                 // KiCad names the field after the number of fields, even when a field already has
                 // that name; the next unused number is taken here, so that neither field is lost
                 // when the footprint is read again.
-                let name = (self.fields.len()..)
-                    .map(|n| format!("Field{n}"))
-                    .find(|name| self.field(name).is_none())
-                    .unwrap_or_default();
+                let name = names.unused_name(self.fields.len());
+                names.fields.insert(name.clone(), self.fields.len());
                 self.fields.push(Field { name, text });
                 return Ok(());
             }
@@ -915,34 +962,12 @@ impl Footprint {
         }
 
         // Variant fields that match the footprint's are not written.
-        let fields = &self.fields;
+        if self.variants.iter().any(|variant| !variant.fields.is_empty()) {
+            let fields = self.fields.iter().map(|field| (&*field.name, &*field.text.text));
+            let fields: HashMap<&str, &str> = fields.collect();
 
-        for variant in &mut self.variants {
-            variant.fields.retain(|name, value| {
-                let base_value =
-                    fields.iter().find(|field| &field.name == name).map_or("", |f| &f.text.text);
-                value != base_value
-            });
-        }
-    }
-
-    /// Drops group members that are not the footprint's items, and groups left without any, as
-    /// KiCad's `resolveGroups` and group writer do.
-    fn resolve_groups(&mut self) {
-        loop {
-            let items = self.item_uuids();
-
-            for group in &mut self.groups {
-                group.members.retain(|member| items.contains(member));
-                group.members.sort_by_cached_key(Uuid::to_string);
-                group.members.dedup();
-            }
-
-            let count = self.groups.len();
-            self.groups.retain(|group| !group.members.is_empty());
-
-            if self.groups.len() == count {
-                break;
+            for variant in &mut self.variants {
+                variant.fields.retain(|name, value| value != fields.get(&**name).unwrap_or(&""));
             }
         }
     }

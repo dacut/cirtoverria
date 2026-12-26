@@ -9,10 +9,38 @@ use {
 /// The name of the base design, which is not a variant (KiCad's `GetDefaultVariantName`).
 const DEFAULT_VARIANT_NAME: &str = "< Default >";
 
-/// Compares names as KiCad's case-insensitive maps do (`wxString::CmpNoCase`).
-pub(crate) fn cmp_no_case(a: &str, b: &str) -> Ordering {
-    a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
+/// A name as it is in KiCad's case-insensitive maps (`wxString::CmpNoCase`).
+#[derive(Clone, Debug)]
+pub(crate) struct NoCaseName(String);
+
+impl NoCaseName {
+    fn chars(&self) -> impl Iterator<Item = char> {
+        self.0.chars().flat_map(char::to_lowercase)
+    }
 }
+
+impl Ord for NoCaseName {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.chars().cmp(other.chars())
+    }
+}
+
+impl PartialOrd for NoCaseName {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for NoCaseName {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for NoCaseName {}
+
+/// The variants of a footprint that is being read, sorted by name without regard to case.
+pub(crate) type Variants = BTreeMap<NoCaseName, FootprintVariant>;
 
 /// How a footprint differs in one design variant (KiCad's `FOOTPRINT_VARIANT`).
 ///
@@ -102,29 +130,21 @@ impl VariantEntry {
         Ok(entry)
     }
 
-    /// Applies the entry to `variants` (kept sorted by name without regard to case), as KiCad's
-    /// `FOOTPRINT::AddVariant` does: a new variant starts with `base`'s flags, and an entry for
-    /// an existing variant (of any case) updates it. Entries without a name, or for the base
-    /// design, are ignored.
-    pub(crate) fn apply(self, variants: &mut Vec<FootprintVariant>, base: &FootprintVariant) {
-        if self.name.is_empty() || cmp_no_case(&self.name, DEFAULT_VARIANT_NAME).is_eq() {
+    /// Applies the entry to `variants`, as KiCad's `FOOTPRINT::AddVariant` does: a new variant
+    /// starts with `base`'s flags, and an entry for an existing variant (of any case) updates it.
+    /// Entries without a name, or for the base design, are ignored.
+    pub(crate) fn apply(self, variants: &mut Variants, base: &FootprintVariant) {
+        let name = NoCaseName(self.name.clone());
+
+        if self.name.is_empty() || name == NoCaseName(DEFAULT_VARIANT_NAME.to_owned()) {
             return;
         }
 
-        let index = match variants.binary_search_by(|v| cmp_no_case(&v.name, &self.name)) {
-            Ok(index) => index,
-            Err(index) => {
-                let variant = FootprintVariant {
-                    name: self.name.clone(),
-                    fields: BTreeMap::new(),
-                    ..base.clone()
-                };
-                variants.insert(index, variant);
-                index
-            }
-        };
-
-        let Some(variant) = variants.get_mut(index) else { return };
+        let variant = variants.entry(name).or_insert_with(|| FootprintVariant {
+            name: self.name,
+            fields: BTreeMap::new(),
+            ..base.clone()
+        });
 
         for (value, flag) in [
             (self.dnp, &mut variant.dnp),
@@ -187,7 +207,7 @@ mod tests {
 
     const CTX: Context = Context::for_format(FileFormat::Footprint, BOARD_VERSION);
 
-    fn apply(src: &str, variants: &mut Vec<FootprintVariant>, base: &FootprintVariant) {
+    fn apply(src: &str, variants: &mut Variants, base: &FootprintVariant) {
         let value = parse(src).unwrap();
         VariantEntry::decode(ListDecoder::new(&value, "variant").unwrap(), &CTX)
             .unwrap()
@@ -197,7 +217,7 @@ mod tests {
     #[test]
     fn variants() {
         let base = FootprintVariant { exclude_from_bom: true, ..Default::default() };
-        let mut variants = Vec::new();
+        let mut variants = Variants::new();
 
         apply(
             "(variant (name \"b\") (dnp) (field (name \"Value\") (value \"1k\")))",
@@ -210,6 +230,7 @@ mod tests {
         apply("(variant (name \"< default >\") (dnp yes))", &mut variants, &base);
         apply("(variant (dnp yes))", &mut variants, &base);
 
+        let variants: Vec<_> = variants.into_values().collect();
         assert_eq!(variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["A", "b"]);
         let b = &variants[1];
         assert!(b.dnp && b.exclude_from_bom && b.exclude_from_sim);

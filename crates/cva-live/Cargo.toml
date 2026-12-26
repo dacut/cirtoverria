@@ -12,10 +12,12 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+cva-kicad-board.workspace = true
 cva-kicad-common.workspace = true
 cva-kicad-connectivity.workspace = true
 cva-kicad-design.workspace = true
 cva-kicad-project.workspace = true
+cva-kicad-scene-board.workspace = true
 cva-kicad-scene-schematic.workspace = true
 cva-kicad-schematic.workspace = true
 cva-kicad-symbol.workspace = true
@@ -23,3 +25,4 @@ cva-scene.workspace = true
 
 [dev-dependencies]
 cva-kicad-cli.workspace = true
+cva-memory-counter.workspace = true

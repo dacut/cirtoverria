@@ -21,21 +21,32 @@ function example(name: string): unknown {
 // The types say what these can be, so writing them down here checks the types too.
 const position = { instance: "0b2f6a52-52a1-4a0e-a2f4-3c4d1d4f6a10", revision: 7 };
 const sheet = "demo/demo.kicad_sch";
+const board = "demo/demo.kicad_pcb";
 const project: ProjectInfo = {
   ...position,
   name: "demo",
   error: null,
   problems: ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
-  sheets: [
-    { id: sheet, name: "demo", page: "1", file: sheet, parent: null, size: [297, 210] },
+  drawings: [
+    {
+      id: sheet,
+      name: "demo",
+      file: sheet,
+      size: [297, 210],
+      kind: "sheet",
+      page: "1",
+      parent: null,
+    },
     {
       id: `${sheet}/5c0f6ac6-5e0c-4c8c-9a6b-2f8d3b3f6a7e`,
       name: "Power",
-      page: "2",
       file: "demo/none.kicad_sch",
-      parent: sheet,
       size: null,
+      kind: "sheet",
+      page: "2",
+      parent: sheet,
     },
+    { id: board, name: "demo", file: board, size: [420, 297], kind: "board" },
   ],
 };
 
@@ -51,23 +62,23 @@ test("responses are as the types say", () => {
 
 test("messages are as the types say", () => {
   const client: ClientMessage[] = [
-    { type: "watch", sheet, ...position },
-    { type: "unwatch", sheet },
+    { type: "watch", drawing: sheet, ...position },
+    { type: "unwatch", drawing: sheet },
   ];
   assert.deepEqual(example("client-messages"), client);
   const server: ServerMessage[] = [
     { type: "project", ...position },
-    { type: "reload", sheet },
-    { type: "gone", sheet },
+    { type: "reload", drawing: sheet },
+    { type: "gone", drawing: sheet },
   ];
   assert.deepEqual(example("server-messages"), server);
 });
 
 test("updates are decoded", () => {
-  const header = new TextEncoder().encode('{"sheet":"é.kicad_sch","from":7,"revision":9}');
+  const header = new TextEncoder().encode('{"drawing":"é.kicad_sch","from":7,"revision":9}');
   const change = new Uint8Array([1, 2, 3]);
   const message = new Uint8Array([header.length, 0, 0, 0, ...header, ...change]);
-  const expected = { sheet: "é.kicad_sch", from: 7, revision: 9, change };
+  const expected = { drawing: "é.kicad_sch", from: 7, revision: 9, change };
   assert.deepEqual(decodeUpdate(message.buffer), expected);
   assert.throws(() => decodeUpdate(message.buffer.slice(0, 30)));
   assert.throws(() => decodeUpdate(message.buffer.slice(0, 3)));

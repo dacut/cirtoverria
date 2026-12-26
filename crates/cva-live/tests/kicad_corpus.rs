@@ -5,7 +5,7 @@ use {
     cva_kicad_common::Uuid,
     cva_kicad_design::DesignOptions,
     cva_kicad_project::{DirectoryFiles, LoadOptions, Project},
-    cva_live::{LiveProject, SheetChanges, View},
+    cva_live::{DrawingChanges, LiveProject, View},
     cva_scene::{Scene, SceneChange},
     std::{
         fs,
@@ -46,10 +46,11 @@ fn check(path: &Path) -> usize {
     }
     let Some(second) = first.updated(view(&project)) else { return 0 };
     let mut changed = 0;
-    for new in second.sheets() {
+    for new in second.drawings() {
         let id = &new.info().id;
-        let Some(old) = first.sheet(id) else { continue };
-        let SheetChanges::Steps(steps) = second.changes_since(id, first.position()).unwrap() else {
+        let Some(old) = first.drawing(id) else { continue };
+        let DrawingChanges::Steps(steps) = second.changes_since(id, first.position()).unwrap()
+        else {
             continue;
         };
         let mut shown = Scene::decode(old.scene()).unwrap();

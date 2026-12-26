@@ -180,7 +180,7 @@ impl fmt::Display for FileError {
 impl std::error::Error for FileError {}
 
 /// The text of the file at `path`, given its contents.
-pub(crate) fn into_text(path: &str, contents: Vec<u8>) -> Result<String, FileError> {
+pub fn into_text(path: &str, contents: Vec<u8>) -> Result<String, FileError> {
     String::from_utf8(contents)
         .map_err(|_| FileError::new(path, FileErrorKind::NotText, "not UTF-8 text"))
 }

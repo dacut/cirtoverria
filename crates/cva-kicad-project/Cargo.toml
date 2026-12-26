@@ -16,3 +16,6 @@ cva-kicad-common.workspace = true
 cva-kicad-json.workspace = true
 cva-kicad-schematic.workspace = true
 cva-kicad-sexpr.workspace = true
+
+[dev-dependencies]
+cva-memory-counter.workspace = true

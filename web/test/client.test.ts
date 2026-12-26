@@ -13,15 +13,16 @@ function example(name: string): Uint8Array<ArrayBuffer> {
 const PROJECT = "demo/demo.kicad_pro";
 
 function info(revision: number, ...ids: string[]): ProjectInfo {
-  const sheets = ids.map((id) => ({
+  const drawings = ids.map((id) => ({
     id,
     name: id,
-    page: "1",
     file: id,
-    parent: null,
     size: null,
+    kind: "sheet" as const,
+    page: "1",
+    parent: null,
   }));
-  return { instance: "i", revision, name: "demo", error: null, problems: [], sheets };
+  return { instance: "i", revision, name: "demo", error: null, problems: [], drawings };
 }
 
 class FakeSocket {
@@ -46,8 +47,8 @@ class FakeSocket {
   tell(message: ServerMessage) {
     this.onmessage({ data: JSON.stringify(message) });
   }
-  update(sheet: string, from: number, revision: number, change = example("change")) {
-    const header = new TextEncoder().encode(JSON.stringify({ sheet, from, revision }));
+  update(drawing: string, from: number, revision: number, change = example("change")) {
+    const header = new TextEncoder().encode(JSON.stringify({ drawing, from, revision }));
     const message = new Uint8Array([header.length, 0, 0, 0, ...header, ...change]);
     this.onmessage({ data: message.buffer });
   }
@@ -102,32 +103,32 @@ async function settle() {
 
 interface Seen {
   projects: number;
-  sheets: [string, Scene | null][];
+  drawings: [string, Scene | null][];
   connections: [boolean, string | null][];
   problems: string[];
 }
 
 function start(context: TestContext, server: FakeServer) {
   context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const seen: Seen = { projects: 0, sheets: [], connections: [], problems: [] };
+  const seen: Seen = { projects: 0, drawings: [], connections: [], problems: [] };
   const events = {
     project: () => void seen.projects++,
-    sheet: (id: string, scene: Scene | null) => void seen.sheets.push([id, scene]),
+    drawing: (id: string, scene: Scene | null) => void seen.drawings.push([id, scene]),
     connection: (isLive: boolean, problem: string | null) =>
       void seen.connections.push([isLive, problem]),
-    sheetProblem: (_: string, problem: string) => void seen.problems.push(problem),
+    drawingProblem: (_: string, problem: string) => void seen.problems.push(problem),
   };
   return { client: new ProjectClient(PROJECT, events, server), seen };
 }
 
-const watch = (sheet: string, revision: number) => ({
+const watch = (drawing: string, revision: number) => ({
   type: "watch",
-  sheet,
+  drawing,
   instance: "i",
   revision,
 });
 
-test("a sheet is loaded, watched, and changed", async (context) => {
+test("a drawing is loaded, watched, and changed", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
   client.follow("a");
@@ -141,7 +142,7 @@ test("a sheet is loaded, watched, and changed", async (context) => {
 
   server.socket.update("a", 1, 3);
   assert.deepEqual(
-    seen.sheets.map(([id, scene]) => [id, scene?.images.length]),
+    seen.drawings.map(([id, scene]) => [id, scene?.images.length]),
     [
       ["a", 2],
       ["a", 3],
@@ -149,11 +150,11 @@ test("a sheet is loaded, watched, and changed", async (context) => {
   );
   // One that it already has.
   server.socket.update("a", 1, 3);
-  assert.equal(seen.sheets.length, 2);
+  assert.equal(seen.drawings.length, 2);
   assert.equal(server.scenes(), 1);
 });
 
-test("a sheet that was left is watched from where it was", async (context) => {
+test("a drawing that was left is watched from where it was", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
   client.follow("a");
@@ -164,31 +165,31 @@ test("a sheet that was left is watched from where it was", async (context) => {
   client.follow("a");
   assert.deepEqual(server.socket.sent, [
     watch("a", 1),
-    { type: "unwatch", sheet: "a" },
+    { type: "unwatch", drawing: "a" },
     watch("b", 1),
-    { type: "unwatch", sheet: "b" },
+    { type: "unwatch", drawing: "b" },
     watch("a", 1),
   ]);
   assert.deepEqual(
-    seen.sheets.map(([id]) => id),
+    seen.drawings.map(([id]) => id),
     ["a", "b", "a"],
   );
   assert.equal(server.scenes(), 2);
 });
 
-test("only the last sheet asked for is shown", async (context) => {
+test("only the last drawing asked for is shown", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
   client.follow("a");
   client.follow("b");
   await settle();
   assert.deepEqual(
-    seen.sheets.map(([id]) => id),
+    seen.drawings.map(([id]) => id),
     ["b"],
   );
 });
 
-test("a sheet is loaded again if changes are missing", async (context) => {
+test("a drawing is loaded again if changes are missing", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
   client.follow("a");
@@ -196,7 +197,7 @@ test("a sheet is loaded again if changes are missing", async (context) => {
   server.socket.open();
 
   server.revision = 5;
-  server.socket.tell({ type: "reload", sheet: "a" });
+  server.socket.tell({ type: "reload", drawing: "a" });
   await settle();
   assert.deepEqual(server.socket.sent.at(-1), watch("a", 5));
 
@@ -209,10 +210,10 @@ test("a sheet is loaded again if changes are missing", async (context) => {
   server.socket.update("a", 9, 10, new Uint8Array([1]));
   await settle();
   assert.deepEqual(server.socket.sent.at(-1), watch("a", 11));
-  assert.equal(seen.sheets.length, 4);
+  assert.equal(seen.drawings.length, 4);
 });
 
-test("a sheet can go and come back", async (context) => {
+test("a drawing can go and come back", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
   client.follow("a");
@@ -220,54 +221,54 @@ test("a sheet can go and come back", async (context) => {
   server.socket.open();
   server.project = info(2, "b");
   server.socket.announce(2);
-  server.socket.tell({ type: "gone", sheet: "a" });
+  server.socket.tell({ type: "gone", drawing: "a" });
   await settle();
-  assert.deepEqual(seen.sheets.at(-1), ["a", null]);
+  assert.deepEqual(seen.drawings.at(-1), ["a", null]);
   assert.equal(server.scenes(), 1);
 
   server.project = info(3, "a", "b");
   server.socket.announce(3);
   await settle();
-  assert.equal(seen.sheets.at(-1)?.[1]?.images.length, 2);
+  assert.equal(seen.drawings.at(-1)?.[1]?.images.length, 2);
   assert.equal(seen.projects, 3);
 
   // It goes, and is back before the project was requested.
   server.project = info(5, "a", "b");
   server.socket.announce(4);
   await settle();
-  server.socket.tell({ type: "gone", sheet: "a" });
+  server.socket.tell({ type: "gone", drawing: "a" });
   server.socket.announce(5);
   await settle();
-  assert.equal(seen.sheets.at(-1)?.[1]?.images.length, 2);
+  assert.equal(seen.drawings.at(-1)?.[1]?.images.length, 2);
   assert.equal(seen.projects, 4);
 });
 
-test("a sheet that is gone does not come back from an older answer", async (context) => {
+test("a drawing that is gone does not come back from an older answer", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
   client.follow("a");
   await settle();
   server.socket.open();
   const watched = server.socket.sent.length;
-  server.socket.tell({ type: "reload", sheet: "a" });
-  server.socket.tell({ type: "gone", sheet: "a" });
+  server.socket.tell({ type: "reload", drawing: "a" });
+  server.socket.tell({ type: "gone", drawing: "a" });
   await settle();
   assert.equal(server.scenes(), 2);
-  assert.deepEqual(seen.sheets.at(-1), ["a", null]);
+  assert.deepEqual(seen.drawings.at(-1), ["a", null]);
   assert.equal(server.socket.sent.length, watched);
 
   // It is not still waiting for that answer.
   client.retry();
   await settle();
-  assert.equal(seen.sheets.at(-1)?.[1]?.images.length, 2);
+  assert.equal(seen.drawings.at(-1)?.[1]?.images.length, 2);
 });
 
-test("a sheet is loaded once more if there was a reason to while it was loaded", async (context) => {
+test("a drawing is loaded once more if there was a reason to while it was loaded", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
   await settle();
   server.socket.open();
-  // The first request fails, and the sheet is back by the second.
+  // The first request fails, and the drawing is back by the second.
   const { fetch } = server;
   let failures = 1;
   server.fetch = async (path) => {
@@ -283,23 +284,23 @@ test("a sheet is loaded once more if there was a reason to while it was loaded",
 
   // Without a reason, or if it fails again, that is what the user is told.
   server.sceneError = "busy";
-  server.socket.tell({ type: "reload", sheet: "b" });
+  server.socket.tell({ type: "reload", drawing: "b" });
   await settle();
   assert.deepEqual(seen.problems, ["busy"]);
   const before = server.scenes();
-  server.socket.tell({ type: "reload", sheet: "b" });
+  server.socket.tell({ type: "reload", drawing: "b" });
   client.retry();
   client.retry();
   await settle();
   assert.equal(server.scenes(), before + 2);
   assert.deepEqual(seen.problems, ["busy", "busy"]);
 
-  // To ask for the same sheet again is a reason as well.
+  // To ask for the same drawing again is a reason as well.
   server.sceneError = null;
   client.follow("b");
   await settle();
   assert.equal(server.scenes(), before + 3);
-  assert.equal(seen.sheets.at(-1)?.[0], "b");
+  assert.equal(seen.drawings.at(-1)?.[0], "b");
 });
 
 test("a project is only requested if it changed", async (context) => {
@@ -384,7 +385,7 @@ test("problems are told", async (context) => {
   client.retry();
   client.retry();
   await settle();
-  assert.equal(seen.sheets.length, 1);
+  assert.equal(seen.drawings.length, 1);
   assert.equal(server.scenes(), 2);
 
   assert.deepEqual(await fetchProjects(server), [{ path: PROJECT, name: "demo" }]);

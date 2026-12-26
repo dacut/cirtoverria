@@ -5,7 +5,7 @@ use {
         ServerOptions,
         api::project_info,
         error::ApiError,
-        load::{Files, Loaded, compute, load},
+        load::{Files, Loaded, LoadedBoard, compute, load},
     },
     axum::{body::Bytes, http::StatusCode},
     cva_kicad_common::Uuid,
@@ -104,7 +104,8 @@ impl Projects {
         let (sender, receiver) = watch::channel(State::Loading);
         let listed = Listed { state: receiver.clone(), last_joined: Instant::now() };
         open.insert(path.to_owned(), listed);
-        let entry = Entry { shared: self.0.clone(), path: path.to_owned(), is_listed: true };
+        let shared = self.0.clone();
+        let entry = Entry { shared, path: path.to_owned(), is_listed: true, board: None };
         tokio::spawn(entry.run(sender));
         Ok(receiver)
     }
@@ -124,6 +125,9 @@ struct Entry {
 
     /// Whether it has not left yet. After that, the place can be another's.
     is_listed: bool,
+
+    /// The board as it was last loaded.
+    board: Option<LoadedBoard>,
 }
 
 impl Drop for Entry {
@@ -230,9 +234,9 @@ impl Entry {
         }
     }
 
-    async fn load(&self) -> (Files, Result<Loaded, ApiError>) {
+    async fn load(&mut self) -> (Files, Result<Loaded, ApiError>) {
         let Shared { storage, options, .. } = &*self.shared;
-        load(&**storage, &self.path, &options.limits).await
+        load(&**storage, &self.path, &options.limits, &mut self.board).await
     }
 
     /// Whether anybody has the project open. One receiver is that in the list.
@@ -256,7 +260,7 @@ impl Entry {
     }
 }
 
-/// The first revision of a project, and the schematics that could be read.
+/// The first revision of a project, and the files that could be read.
 async fn first_revision(
     loaded: Loaded,
     max_info: usize,
@@ -267,11 +271,11 @@ async fn first_revision(
     Ok((revision.await??, loaded.read))
 }
 
-/// The revision after `latest`, if there is something new, and the schematics that could be read.
+/// The revision after `latest`, if there is something new, and the files that could be read.
 ///
 /// Refuses a project with a file that could be read before, as `read` says, but no longer can.
-/// Otherwise, its sheets would be empty until somebody repairs it. As long as projects are refused,
-/// viewers see what is in `latest`, so `read` has to stay as it is.
+/// Otherwise, its drawings would be empty until somebody repairs it. As long as projects are
+/// refused, viewers see what is in `latest`, so `read` has to stay as it is.
 async fn next_revision(
     latest: Arc<Revision>,
     loaded: Loaded,

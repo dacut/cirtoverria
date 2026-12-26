@@ -562,8 +562,12 @@ impl Generator {
     /// Whether KiCad drops the generator when it owns nothing: tuning patterns and via stacks
     /// with no members are left over from earlier versions' bugs.
     pub fn is_ghost(&self) -> bool {
-        self.members.is_empty()
-            && matches!(self.generator_type.as_str(), "tuning_pattern" | "via_stack")
+        self.members.is_empty() && self.needs_members()
+    }
+
+    /// Whether this is a [ghost](Self::is_ghost) if it has no members.
+    pub(crate) fn needs_members(&self) -> bool {
+        matches!(self.generator_type.as_str(), "tuning_pattern" | "via_stack")
     }
 }
 
@@ -691,16 +695,14 @@ impl FromSexpr for Generator {
                 "custom_property" => generator.custom_properties.decode_entry(child, ctx)?,
                 name => {
                     let name = name.to_owned();
-                    let value = decode_property_value(child, ctx)?;
-
-                    if !generator.properties.iter().any(|(existing, _)| *existing == name) {
-                        generator.properties.push((name, value));
-                    }
+                    generator.properties.push((name, decode_property_value(child, ctx)?));
                 }
             }
         }
 
+        // Of those with the same name, the first counts, which stays in front of the others.
         generator.properties.sort_by(|a, b| a.0.cmp(&b.0));
+        generator.properties.dedup_by(|a, b| a.0 == b.0);
         generator.members.sort_by_cached_key(Uuid::to_string);
         Ok(generator)
     }

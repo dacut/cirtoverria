@@ -15,7 +15,7 @@ use {
         http::{HeaderMap, StatusCode, header},
         response::Response,
     },
-    cva_live::{LiveProject, Position, SheetChanges},
+    cva_live::{DrawingChanges, LiveProject, Position},
     cva_protocol::{ClientMessage, SceneUpdate, ServerMessage, UpdateHeader},
     std::{collections::BTreeMap, future::ready, ops::Bound, time::Duration},
     tokio::{
@@ -27,7 +27,7 @@ use {
 /// The most bytes in a message from a viewer.
 const MAX_MESSAGE_BYTES: usize = 16 << 10;
 
-/// The most sheets that a viewer can follow at the same time.
+/// The most drawings that a viewer can follow at the same time.
 const MAX_WATCHED: usize = 64;
 
 /// How often to check that a viewer is still there.
@@ -92,15 +92,15 @@ struct View {
     /// The [`info_revision`](LiveProject::info_revision) that the viewer was last told of.
     info_revision: Option<u64>,
 
-    /// Whether that was the last message about the project. Then it is a sheet's turn.
+    /// Whether that was the last message about the project. Then it is a drawing's turn.
     was_info: bool,
 
-    /// The sheets that the viewer follows, by ID, with the last position it has of each.
+    /// The drawings that the viewer follows, by ID, with the last position it has of each.
     watched: BTreeMap<String, Position>,
 
-    /// The sheet that the last message about one was for. The next is for one that comes after it,
-    /// so that a sheet that changes all the time does not hold up the others.
-    last_sheet: String,
+    /// The drawing that the last message about one was for. The next is for one that comes after
+    /// it, so that a drawing that changes all the time does not hold up the others.
+    last_drawing: String,
 }
 
 impl Viewer {
@@ -160,16 +160,16 @@ impl Viewer {
 impl View {
     fn receive(&mut self, text: &str) -> Result<(), Closed> {
         match serde_json::from_str(text).map_err(|_| Closed)? {
-            ClientMessage::Watch { sheet, position } => {
+            ClientMessage::Watch { drawing, position } => {
                 // An instance that is not a UUID is none of this server's, so any other will do.
                 let instance = position.instance.parse().unwrap_or_default();
-                if self.watched.len() >= MAX_WATCHED && !self.watched.contains_key(&sheet) {
+                if self.watched.len() >= MAX_WATCHED && !self.watched.contains_key(&drawing) {
                     return Err(Closed);
                 }
-                self.watched.insert(sheet, Position { instance, revision: position.revision });
+                self.watched.insert(drawing, Position { instance, revision: position.revision });
             }
-            ClientMessage::Unwatch { sheet } => {
-                self.watched.remove(&sheet);
+            ClientMessage::Unwatch { drawing } => {
+                self.watched.remove(&drawing);
             }
         }
         Ok(())
@@ -178,45 +178,45 @@ impl View {
     /// The next thing that the viewer is missing of a project, if any. Afterwards, it counts as
     /// sent.
     fn next_message(&mut self, project: &LiveProject) -> Option<Message> {
-        let sheet = self.next_sheet(project);
+        let drawing = self.next_drawing(project);
         let info_revision = project.info_revision();
-        if self.info_revision != Some(info_revision) && !(self.was_info && sheet.is_some()) {
+        if self.info_revision != Some(info_revision) && !(self.was_info && drawing.is_some()) {
             (self.info_revision, self.was_info) = (Some(info_revision), true);
             let position = Position { revision: info_revision, ..project.position() };
             return Some(text(&ServerMessage::Project(api::position(position))));
         }
 
-        let sheet = sheet?;
+        let drawing = drawing?;
         self.was_info = false;
-        self.last_sheet.clone_from(&sheet);
-        let changes = project.changes_since(&sheet, self.watched[&sheet]);
-        if let Some(SheetChanges::Steps([step, ..])) = changes {
+        self.last_drawing.clone_from(&drawing);
+        let changes = project.changes_since(&drawing, self.watched[&drawing]);
+        if let Some(DrawingChanges::Steps([step, ..])) = changes {
             let (from, revision) = (step.from, step.revision);
-            let header = UpdateHeader { sheet: sheet.clone(), from, revision };
+            let header = UpdateHeader { drawing: drawing.clone(), from, revision };
             let update = SceneUpdate { header, change: &step.change }.encode();
-            self.watched.insert(sheet, Position { revision, ..project.position() });
+            self.watched.insert(drawing, Position { revision, ..project.position() });
             return Some(Message::Binary(update.into()));
         }
 
         // Until the viewer has the scene, there is nothing to follow.
-        self.watched.remove(&sheet);
+        self.watched.remove(&drawing);
         let is_gone = changes.is_none();
         Some(text(&if is_gone {
-            ServerMessage::Gone { sheet }
+            ServerMessage::Gone { drawing }
         } else {
-            ServerMessage::Reload { sheet }
+            ServerMessage::Reload { drawing }
         }))
     }
 
-    /// The first sheet after the last that is not as the viewer has it.
-    fn next_sheet(&self, project: &LiveProject) -> Option<String> {
-        let last = self.last_sheet.as_str();
+    /// The first drawing after the last that is not as the viewer has it.
+    fn next_drawing(&self, project: &LiveProject) -> Option<String> {
+        let last = self.last_drawing.as_str();
         let later = self.watched.range::<str, _>((Bound::Excluded(last), Bound::Unbounded));
         let others = self.watched.range::<str, _>((Bound::Unbounded, Bound::Included(last)));
-        let is_missing = |(sheet, seen): &(&String, &Position)| {
-            project.changes_since(sheet, **seen) != Some(SheetChanges::None)
+        let is_missing = |(drawing, seen): &(&String, &Position)| {
+            project.changes_since(drawing, **seen) != Some(DrawingChanges::None)
         };
-        later.chain(others).find(is_missing).map(|(sheet, _)| sheet.clone())
+        later.chain(others).find(is_missing).map(|(drawing, _)| drawing.clone())
     }
 }
 
@@ -234,21 +234,21 @@ mod tests {
         cva_kicad_project::{LoadOptions, MemoryFiles, Project},
     };
 
-    /// A project with sheets `a`, `b`, and `c`, all of which have this name and a wire of this
+    /// A project with drawings `a`, `b`, and `c`, all of which have this name and a wire of this
     /// length. They are so small that viewers load them again instead of getting a change.
     fn project(name: u64) -> cva_live::View {
-        let (sheets, mut files) = (["a", "b", "c"], MemoryFiles::new());
-        for sheet in sheets {
+        let (drawings, mut files) = (["a", "b", "c"], MemoryFiles::new());
+        for drawing in drawings {
             let text = format!(
                 r#"(kicad_sch (version 20261123) (generator "eeschema")
                     (uuid "00000000-0000-0000-0000-000000000001") (paper "A4") (lib_symbols)
                     (wire (pts (xy 0 0) (xy {name} 0))
                         (uuid "00000000-0000-0000-0000-000000000002")))"#
             );
-            files.insert(sheet, text);
+            files.insert(drawing, text);
         }
-        let roots = sheets.map(|sheet| {
-            format!(r#"{{"uuid": "{}", "name": "{name}", "filename": "{sheet}"}}"#, Uuid::NIL)
+        let roots = drawings.map(|drawing| {
+            format!(r#"{{"uuid": "{}", "name": "{name}", "filename": "{drawing}"}}"#, Uuid::NIL)
         });
         let roots = roots.join(", ");
         files.insert(
@@ -259,9 +259,9 @@ mod tests {
         cva_live::View::new(&project, &DesignOptions::default()).unwrap()
     }
 
-    fn watch(view: &mut View, sheet: &str, position: Position) {
+    fn watch(view: &mut View, drawing: &str, position: Position) {
         let position = api::position(position);
-        let message = ClientMessage::Watch { sheet: sheet.to_owned(), position };
+        let message = ClientMessage::Watch { drawing: drawing.to_owned(), position };
         assert!(view.receive(&serde_json::to_string(&message).unwrap()).is_ok());
     }
 
@@ -272,20 +272,20 @@ mod tests {
         };
         match serde_json::from_str(&text).unwrap() {
             ServerMessage::Project(position) => format!("project {}", position.revision),
-            ServerMessage::Reload { sheet } => sheet,
-            ServerMessage::Gone { sheet } => format!("no {sheet}"),
+            ServerMessage::Reload { drawing } => drawing,
+            ServerMessage::Gone { drawing } => format!("no {drawing}"),
         }
     }
 
-    /// All sheets get their turn, even if all of them and the project change before each message.
+    /// All drawings get their turn, even if all of them and the project change before each message.
     #[test]
     fn taking_turns() {
         let first = LiveProject::new(Uuid([1; 16]), project(1));
         let mut view = View::default();
         assert_eq!(next(&mut view, &first), "project 1");
         assert_eq!(next(&mut view, &first), "nothing");
-        for sheet in ["a", "b", "c", "d"] {
-            watch(&mut view, sheet, first.position());
+        for drawing in ["a", "b", "c", "d"] {
+            watch(&mut view, drawing, first.position());
         }
         assert_eq!(next(&mut view, &first), "no d");
         assert_eq!(next(&mut view, &first), "nothing");

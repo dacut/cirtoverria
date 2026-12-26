@@ -13,9 +13,11 @@ version.workspace = true
 
 [dependencies]
 axum.workspace = true
+cva-kicad-board.workspace = true
 cva-kicad-common.workspace = true
 cva-kicad-design.workspace = true
 cva-kicad-project.workspace = true
+cva-kicad-scene-board.workspace = true
 cva-live.workspace = true
 cva-protocol.workspace = true
 cva-storage.workspace = true

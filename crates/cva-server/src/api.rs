@@ -12,8 +12,8 @@ use {
     },
     cva_live::LiveProject,
     cva_protocol::{
-        INSTANCE_HEADER, PROTOCOL_VERSION, Permission, Position, ProjectEntry, ProjectInfo,
-        REVISION_HEADER, SessionInfo, SheetInfo,
+        DrawingInfo, DrawingKind, INSTANCE_HEADER, PROTOCOL_VERSION, Permission, Position,
+        ProjectEntry, ProjectInfo, REVISION_HEADER, SessionInfo,
     },
     serde::{Deserialize, Serialize},
     std::io,
@@ -27,7 +27,7 @@ pub(crate) struct ProjectQuery {
 #[derive(Debug, Deserialize)]
 pub(crate) struct SceneQuery {
     project: String,
-    sheet: String,
+    drawing: String,
 }
 
 /// The parameters of a request.
@@ -125,10 +125,10 @@ pub(crate) async fn scene(
     State(server): State<Server>,
     query: Parameters<SceneQuery>,
 ) -> Result<Response, ApiError> {
-    let SceneQuery { project, sheet } = parameters(query)?;
+    let SceneQuery { project, drawing } = parameters(query)?;
     let project = &server.projects.open(&project).await?.latest().live;
-    let Some(sheet) = project.sheet(&sheet) else {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "there is no such sheet"));
+    let Some(drawing) = project.drawing(&drawing) else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "there is no such drawing"));
     };
     let Position { instance, revision } = position(project.position());
     let headers = [
@@ -136,7 +136,7 @@ pub(crate) async fn scene(
         (INSTANCE_HEADER, instance),
         (REVISION_HEADER, revision.to_string()),
     ];
-    Ok((headers, Bytes::from_owner(sheet.scene().clone())).into_response())
+    Ok((headers, Bytes::from_owner(drawing.scene().clone())).into_response())
 }
 
 pub(crate) fn position(position: cva_live::Position) -> Position {
@@ -147,17 +147,21 @@ pub(crate) fn position(position: cva_live::Position) -> Position {
 pub(crate) fn project_info(project: &LiveProject, max_bytes: usize) -> Result<Bytes, ApiError> {
     let too_long = || {
         let message =
-            format!("the names of the sheets and the problems take more than {max_bytes} bytes");
+            format!("the names of the drawings and the problems take more than {max_bytes} bytes");
         ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, message)
     };
     // First without what JSON adds, so that there is no copy of texts that are too long.
-    let of_sheet = |info: &cva_live::SheetInfo| {
-        let parent = info.parent.as_ref().map_or(0, String::len);
-        [&info.id, &info.name, &info.page, &info.file].map(String::len).iter().sum::<usize>()
-            + parent
+    let of_drawing = |info: &cva_live::DrawingInfo| {
+        let of_kind = match &info.kind {
+            cva_live::DrawingKind::Sheet { page, parent } => {
+                page.len() + parent.as_ref().map_or(0, String::len)
+            }
+            cva_live::DrawingKind::Board => 0,
+        };
+        info.id.len() + info.name.len() + info.file.len() + of_kind
     };
-    let sheets = project.sheets().iter().map(|sheet| of_sheet(sheet.info())).sum::<usize>();
-    let bytes = sheets + project.problems().iter().map(String::len).sum::<usize>();
+    let drawings = project.drawings().iter().map(|drawing| of_drawing(drawing.info()));
+    let bytes = drawings.sum::<usize>() + project.problems().iter().map(String::len).sum::<usize>();
     if bytes > max_bytes {
         return Err(too_long());
     }
@@ -189,15 +193,19 @@ impl io::Write for Limited {
 }
 
 fn info_of(project: &LiveProject) -> ProjectInfo {
-    let sheets = project.sheets().iter().map(|sheet| {
-        let info = sheet.info().clone();
-        SheetInfo {
+    let drawings = project.drawings().iter().map(|drawing| {
+        let info = drawing.info().clone();
+        DrawingInfo {
             id: info.id,
             name: info.name,
-            page: info.page,
             file: info.file,
-            parent: info.parent,
             size: info.size_mm,
+            kind: match info.kind {
+                cva_live::DrawingKind::Sheet { page, parent } => {
+                    DrawingKind::Sheet { page, parent }
+                }
+                cva_live::DrawingKind::Board => DrawingKind::Board,
+            },
         }
     });
     ProjectInfo {
@@ -205,7 +213,7 @@ fn info_of(project: &LiveProject) -> ProjectInfo {
         name: project.name().to_owned(),
         error: project.error().map(str::to_owned),
         problems: project.problems().to_vec(),
-        sheets: sheets.collect(),
+        drawings: drawings.collect(),
     }
 }
 

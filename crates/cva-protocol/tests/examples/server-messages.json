@@ -6,10 +6,10 @@
   },
   {
     "type": "reload",
-    "sheet": "demo/demo.kicad_sch"
+    "drawing": "demo/demo.kicad_sch"
   },
   {
     "type": "gone",
-    "sheet": "demo/demo.kicad_sch"
+    "drawing": "demo/demo.kicad_sch"
   }
 ]

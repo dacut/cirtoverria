@@ -559,11 +559,13 @@ name = "cva-kicad-board"
 version = "0.1.0"
 dependencies = [
  "cva-kicad-board-item",
+ "cva-kicad-cli",
  "cva-kicad-common",
  "cva-kicad-footprint",
  "cva-kicad-layer",
  "cva-kicad-pad",
  "cva-kicad-sexpr",
+ "cva-memory-counter",
 ]
 
 [[package]]
@@ -716,6 +718,7 @@ dependencies = [
  "cva-kicad-json",
  "cva-kicad-schematic",
  "cva-kicad-sexpr",
+ "cva-memory-counter",
 ]
 
 [[package]]
@@ -835,16 +838,23 @@ dependencies = [
 name = "cva-live"
 version = "0.1.0"
 dependencies = [
+ "cva-kicad-board",
  "cva-kicad-cli",
  "cva-kicad-common",
  "cva-kicad-connectivity",
  "cva-kicad-design",
  "cva-kicad-project",
+ "cva-kicad-scene-board",
  "cva-kicad-scene-schematic",
  "cva-kicad-schematic",
  "cva-kicad-symbol",
+ "cva-memory-counter",
  "cva-scene",
 ]
+
+[[package]]
+name = "cva-memory-counter"
+version = "0.1.0"
 
 [[package]]
 name = "cva-protocol"
@@ -871,9 +881,11 @@ name = "cva-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cva-kicad-board",
  "cva-kicad-common",
  "cva-kicad-design",
  "cva-kicad-project",
+ "cva-kicad-scene-board",
  "cva-live",
  "cva-protocol",
  "cva-scene",

@@ -5,37 +5,13 @@ use {
     cva_kicad_design::DesignOptions,
     cva_kicad_project::{LoadOptions, MemoryFiles, Project},
     cva_live::View,
-    std::{
-        alloc::{GlobalAlloc, Layout, System},
-        fmt::Write as _,
-        sync::atomic::{AtomicUsize, Ordering},
-    },
+    cva_memory_counter::{Counter, most_memory},
+    std::fmt::Write as _,
 };
 
-/// Counts the memory in use, so there must be only one test in this file.
-struct Counter;
-
-static IN_USE: AtomicUsize = AtomicUsize::new(0);
-static MOST: AtomicUsize = AtomicUsize::new(0);
-
+// This counts the whole program, so there must be only one test in this file.
 #[global_allocator]
 static COUNTER: Counter = Counter;
-
-// SAFETY: this is the allocator of the system. Counting does not allocate.
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let in_use = IN_USE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-        MOST.fetch_max(in_use, Ordering::Relaxed);
-        // SAFETY: the caller promises what this needs.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
-        IN_USE.fetch_sub(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller promises what this needs.
-        unsafe { System.dealloc(memory, layout) }
-    }
-}
 
 /// What drawing the projects here may take.
 const LIMIT: usize = 8 << 20;
@@ -780,10 +756,8 @@ fn load((what, project, root, child): &Files) -> Project {
 
 /// Draws a project with a limit, which it has to keep to.
 fn draw(what: &str, project: &Project, limit: usize) -> Result<View, OverBudget> {
-    let before = IN_USE.load(Ordering::Relaxed);
-    MOST.store(before, Ordering::Relaxed);
-    let view = View::new(project, &DesignOptions::default().max_bytes(limit as u64));
-    let most = MOST.load(Ordering::Relaxed) - before;
+    let options = DesignOptions::default().max_bytes(limit as u64);
+    let (view, most) = most_memory(|| View::new(project, &options));
     assert!(most <= MOST_ALLOWED * limit, "{what}: {most} bytes with a limit of {limit}");
     view
 }

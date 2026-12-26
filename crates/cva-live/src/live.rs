@@ -1,20 +1,20 @@
 use {
-    crate::{SheetInfo, View},
+    crate::{DrawingInfo, View},
     cva_kicad_common::Uuid,
     cva_scene::{Scene, SceneChange},
     std::{collections::HashMap, sync::Arc},
 };
 
-/// The most steps that a sheet keeps.
+/// The most steps that a drawing keeps.
 const MAX_STEPS: usize = 64;
 
-/// The largest encoded change that a sheet keeps. It is sent to each viewer on its own, while whole
-/// scenes can be shared.
+/// The largest encoded change that a drawing keeps. It is sent to each viewer on its own, while
+/// whole scenes can be shared.
 const MAX_CHANGE_BYTES: usize = 128 << 10;
 
 /// The largest encoded scene that is compared with the one before it. Both take many times as much
 /// memory then.
-const MAX_COMPARED_BYTES: usize = 8 << 20;
+const MAX_COMPARED_BYTES: usize = 32 << 20;
 
 /// A revision of a live project.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -34,16 +34,16 @@ pub struct LiveProject {
     problems: Vec<String>,
     error: Option<String>,
     info_revision: u64,
-    sheets: Vec<LiveSheet>,
+    drawings: Vec<LiveDrawing>,
 
-    /// Where each sheet is in [`Self::sheets`], by ID.
+    /// Where each drawing is in [`Self::drawings`], by ID.
     places: HashMap<String, usize>,
 }
 
-/// A sheet of a [`LiveProject`].
+/// A drawing of a [`LiveProject`].
 #[derive(Clone, Debug)]
-pub struct LiveSheet {
-    info: SheetInfo,
+pub struct LiveDrawing {
+    info: DrawingInfo,
     scene: Arc<[u8]>,
     revision: u64,
 
@@ -51,11 +51,11 @@ pub struct LiveSheet {
     steps: Vec<Step>,
 }
 
-/// A change to a sheet's scene.
+/// A change to a drawing's scene.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Step {
-    /// The revision in which the sheet changed before this. The change fits the scenes of this and
-    /// of all revisions before [`revision`](Self::revision), as they are the same.
+    /// The revision in which the drawing changed before this. The change fits the scenes of this
+    /// and of all revisions before [`revision`](Self::revision), as they are the same.
     pub from: u64,
 
     /// The revision that this leads to.
@@ -65,18 +65,18 @@ pub struct Step {
     pub change: Arc<[u8]>,
 }
 
-/// What a viewer needs to show the latest revision of a sheet.
+/// What a viewer needs to show the latest revision of a drawing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SheetChanges<'a> {
+pub enum DrawingChanges<'a> {
     /// Nothing: it has not changed.
     None,
 
     /// These, one after another.
     Steps(&'a [Step]),
 
-    /// The [whole scene](LiveSheet::scene). What the viewer has is too old, from another instance,
-    /// or so different that the changes would be larger. Changes of more than 128 KiB and those of
-    /// scenes of more than 8 MiB are not kept.
+    /// The [whole scene](LiveDrawing::scene). What the viewer has is too old, from another
+    /// instance, or so different that the changes would be larger. Changes of more than 128 KiB and
+    /// those of scenes of more than 32 MiB are not kept.
     Reload,
 }
 
@@ -88,17 +88,17 @@ impl LiveProject {
     /// each call.
     pub fn new(instance: Uuid, view: View) -> Self {
         let revision = 1;
-        let sheets = view.sheets.into_iter();
-        let sheets: Vec<_> =
-            sheets.map(|(info, scene)| LiveSheet::new(info, scene, revision)).collect();
+        let drawings = view.drawings.into_iter();
+        let drawings: Vec<_> =
+            drawings.map(|(info, scene)| LiveDrawing::new(info, scene, revision)).collect();
         Self {
             position: Position { instance, revision },
             name: view.name,
             problems: view.problems,
             error: None,
             info_revision: revision,
-            places: places(&sheets),
-            sheets,
+            places: places(&drawings),
+            drawings,
         }
     }
 
@@ -108,14 +108,19 @@ impl LiveProject {
         let has_same_info = self.error.is_none()
             && self.name == view.name
             && self.problems == view.problems
-            && self.sheets.iter().map(|sheet| &sheet.info).eq(view.sheets.iter().map(|(i, _)| i));
+            && self
+                .drawings
+                .iter()
+                .map(|drawing| &drawing.info)
+                .eq(view.drawings.iter().map(|(i, _)| i));
 
-        let sheets = view.sheets.into_iter().map(|(info, scene)| match self.sheet(&info.id) {
-            Some(sheet) => sheet.updated(info, scene, revision),
-            None => LiveSheet::new(info, scene, revision),
-        });
-        let sheets: Vec<LiveSheet> = sheets.collect();
-        if has_same_info && sheets.iter().all(|sheet| sheet.revision != revision) {
+        let drawings =
+            view.drawings.into_iter().map(|(info, scene)| match self.drawing(&info.id) {
+                Some(drawing) => drawing.updated(info, scene, revision),
+                None => LiveDrawing::new(info, scene, revision),
+            });
+        let drawings: Vec<LiveDrawing> = drawings.collect();
+        if has_same_info && drawings.iter().all(|drawing| drawing.revision != revision) {
             return None;
         }
 
@@ -125,13 +130,13 @@ impl LiveProject {
             problems: view.problems,
             error: None,
             info_revision: if has_same_info { self.info_revision } else { revision },
-            places: places(&sheets),
-            sheets,
+            places: places(&drawings),
+            drawings,
         })
     }
 
     /// The next revision, in which the project could not be loaded for the reason `error`, or
-    /// `None` if that is so already. The sheets stay as they were, so that viewers can still show
+    /// `None` if that is so already. The drawings stay as they were, so that viewers can still show
     /// them.
     pub fn failed(&self, error: impl Into<String>) -> Option<Self> {
         let error = Some(error.into());
@@ -165,35 +170,35 @@ impl LiveProject {
     }
 
     /// The last revision in which anything but the scenes changed: the name, the problems, the
-    /// error, or which sheets there are, their order, and their [`SheetInfo`].
+    /// error, or which drawings there are, their order, and their [`DrawingInfo`].
     pub fn info_revision(&self) -> u64 {
         self.info_revision
     }
 
-    /// The sheets, in the order of their pages.
-    pub fn sheets(&self) -> &[LiveSheet] {
-        &self.sheets
+    /// The drawings: the sheets, in the order of their pages, and then the board.
+    pub fn drawings(&self) -> &[LiveDrawing] {
+        &self.drawings
     }
 
-    /// The sheet with an ID.
-    pub fn sheet(&self, id: &str) -> Option<&LiveSheet> {
-        self.places.get(id).map(|&place| &self.sheets[place])
+    /// The drawing with an ID.
+    pub fn drawing(&self, id: &str) -> Option<&LiveDrawing> {
+        self.places.get(id).map(|&place| &self.drawings[place])
     }
 
-    /// What a viewer that shows the sheet as it was at `seen` is missing, or `None` if there is no
-    /// such sheet (any longer).
-    pub fn changes_since(&self, id: &str, seen: Position) -> Option<SheetChanges<'_>> {
-        let sheet = self.sheet(id)?;
+    /// What a viewer that shows the drawing as it was at `seen` is missing, or `None` if there is
+    /// no such drawing (any longer).
+    pub fn changes_since(&self, id: &str, seen: Position) -> Option<DrawingChanges<'_>> {
+        let drawing = self.drawing(id)?;
         // A later revision than this is not one that this project had.
         if seen.instance != self.position.instance || seen.revision > self.position.revision {
-            return Some(SheetChanges::Reload);
+            return Some(DrawingChanges::Reload);
         }
-        Some(sheet.changes_since(seen.revision))
+        Some(drawing.changes_since(seen.revision))
     }
 }
 
-fn places(sheets: &[LiveSheet]) -> HashMap<String, usize> {
-    sheets.iter().enumerate().map(|(place, sheet)| (sheet.info.id.clone(), place)).collect()
+fn places(drawings: &[LiveDrawing]) -> HashMap<String, usize> {
+    drawings.iter().enumerate().map(|(place, drawing)| (drawing.info.id.clone(), place)).collect()
 }
 
 /// The encoded change from one encoded scene to another, unless it is better to load that.
@@ -206,12 +211,12 @@ fn change_between(old: &[u8], new: &[u8]) -> Option<Arc<[u8]>> {
     (change.len() <= MAX_CHANGE_BYTES).then(|| change.into())
 }
 
-impl LiveSheet {
-    fn new(info: SheetInfo, scene: Arc<[u8]>, revision: u64) -> Self {
+impl LiveDrawing {
+    fn new(info: DrawingInfo, scene: Arc<[u8]>, revision: u64) -> Self {
         Self { info, scene, revision, steps: Vec::new() }
     }
 
-    fn updated(&self, info: SheetInfo, scene: Arc<[u8]>, revision: u64) -> Self {
+    fn updated(&self, info: DrawingInfo, scene: Arc<[u8]>, revision: u64) -> Self {
         if scene == self.scene {
             return Self { info, ..self.clone() };
         }
@@ -235,8 +240,8 @@ impl LiveSheet {
         Self { info, scene, revision, steps }
     }
 
-    /// What is known of the sheet besides its scene.
-    pub fn info(&self) -> &SheetInfo {
+    /// What is known of the drawing besides its scene.
+    pub fn info(&self) -> &DrawingInfo {
         &self.info
     }
 
@@ -250,16 +255,16 @@ impl LiveSheet {
         self.revision
     }
 
-    fn changes_since(&self, seen: u64) -> SheetChanges<'_> {
+    fn changes_since(&self, seen: u64) -> DrawingChanges<'_> {
         if seen >= self.revision {
-            return SheetChanges::None;
+            return DrawingChanges::None;
         }
         match self.steps.first() {
             Some(first) if first.from <= seen => {
                 let done = self.steps.partition_point(|step| step.revision <= seen);
-                SheetChanges::Steps(&self.steps[done..])
+                DrawingChanges::Steps(&self.steps[done..])
             }
-            _ => SheetChanges::Reload,
+            _ => DrawingChanges::Reload,
         }
     }
 }
@@ -268,6 +273,7 @@ impl LiveSheet {
 mod tests {
     use {
         super::*,
+        crate::DrawingKind,
         cva_scene::{Geometry, Item, ItemId, Layer, Point, Shape},
     };
 
@@ -292,22 +298,22 @@ mod tests {
         }
     }
 
-    fn view(sheets: &[(&str, &[u32])]) -> View {
-        let sheet = |&(id, sizes): &(&str, &[u32])| {
-            let info = SheetInfo {
+    fn view(drawings: &[(&str, &[u32])]) -> View {
+        let drawing = |&(id, sizes): &(&str, &[u32])| {
+            let info = DrawingInfo {
                 id: id.to_owned(),
                 name: id.to_owned(),
-                page: String::new(),
                 file: String::new(),
-                parent: None,
                 size_mm: None,
+                kind: DrawingKind::Board,
             };
             (info, scene(sizes).encode().into())
         };
         View {
             name: "test".to_owned(),
             problems: Vec::new(),
-            sheets: sheets.iter().map(sheet).collect(),
+            no_schematic: None,
+            drawings: drawings.iter().map(drawing).collect(),
         }
     }
 
@@ -318,7 +324,7 @@ mod tests {
             item.id = ItemId((index as u128).to_be_bytes());
         }
         let mut view = view(&[("a", &[])]);
-        view.sheets[0].1 = scene.encode().into();
+        view.drawings[0].1 = scene.encode().into();
         view
     }
 
@@ -329,9 +335,9 @@ mod tests {
     /// The revisions that the steps from `seen` lead to.
     fn steps(project: &LiveProject, id: &str, seen: u64) -> Option<Vec<u64>> {
         match project.changes_since(id, at(seen)).unwrap() {
-            SheetChanges::None => Some(Vec::new()),
-            SheetChanges::Steps(steps) => Some(steps.iter().map(|step| step.revision).collect()),
-            SheetChanges::Reload => None,
+            DrawingChanges::None => Some(Vec::new()),
+            DrawingChanges::Steps(steps) => Some(steps.iter().map(|step| step.revision).collect()),
+            DrawingChanges::Reload => None,
         }
     }
 
@@ -345,9 +351,9 @@ mod tests {
         changed[0] = 2;
         let second = first.updated(view(&[("a", &changed), ("b", &sizes)])).unwrap();
         assert_eq!((second.position(), second.info_revision()), (at(2), 1));
-        assert_eq!(second.sheets().iter().map(LiveSheet::revision).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(second.drawings().iter().map(LiveDrawing::revision).collect::<Vec<_>>(), [2, 1]);
 
-        // The other sheet changes, then the first again.
+        // The other drawing changes, then the first again.
         let third = second.updated(view(&[("a", &changed), ("b", &changed)])).unwrap();
         changed[1] = 2;
         let fourth = third.updated(view(&[("a", &changed), ("b", &[2, 1, 1, 1, 1, 1, 1, 1, 1])]));
@@ -363,14 +369,14 @@ mod tests {
         assert_eq!(steps(&fourth, "a", 0), None);
         assert_eq!(steps(&fourth, "a", 5), None);
         let other = Position { instance: Uuid([2; 16]), revision: 4 };
-        assert_eq!(fourth.changes_since("a", other), Some(SheetChanges::Reload));
+        assert_eq!(fourth.changes_since("a", other), Some(DrawingChanges::Reload));
         assert_eq!(fourth.changes_since("c", at(4)), None);
         // The earlier ones are as they were.
         assert_eq!((steps(&second, "a", 1), steps(&first, "a", 1)), (Some(vec![2]), Some(vec![])));
     }
 
     #[test]
-    fn sheets_come_and_go() {
+    fn drawings_come_and_go() {
         let first = LiveProject::new(INSTANCE, view(&[("a", &[1]), ("b", &[1])]));
         let second = first.updated(view(&[("b", &[1])])).unwrap();
         assert_eq!((second.info_revision(), second.changes_since("a", at(1))), (2, None));
@@ -393,7 +399,7 @@ mod tests {
             (failed.error(), failed.position(), failed.info_revision()),
             (Some("no"), at(2), 2)
         );
-        assert_eq!((failed.sheets().len(), steps(&failed, "a", 1)), (1, Some(vec![])));
+        assert_eq!((failed.drawings().len(), steps(&failed, "a", 1)), (1, Some(vec![])));
         assert!(failed.failed("no").is_none());
         assert!(failed.failed("still no").is_some());
 
@@ -408,7 +414,7 @@ mod tests {
 
     #[test]
     fn history_is_limited() {
-        // Many small changes to a large sheet.
+        // Many small changes to a large drawing.
         let mut sizes = [1; 250];
         let mut project = LiveProject::new(INSTANCE, view(&[("a", &sizes)]));
         for index in 0..100 {
@@ -483,15 +489,15 @@ mod tests {
                     continue;
                 }
                 match project.changes_since("a", *seen).unwrap() {
-                    SheetChanges::None => {}
-                    SheetChanges::Steps(steps) => {
+                    DrawingChanges::None => {}
+                    DrawingChanges::Steps(steps) => {
                         for step in steps {
                             SceneChange::decode(&step.change).unwrap().apply(shown).unwrap();
                         }
                         stepped += 1;
                     }
-                    SheetChanges::Reload => {
-                        *shown = Scene::decode(project.sheets()[0].scene()).unwrap();
+                    DrawingChanges::Reload => {
+                        *shown = Scene::decode(project.drawings()[0].scene()).unwrap();
                         reloaded += 1;
                     }
                 }

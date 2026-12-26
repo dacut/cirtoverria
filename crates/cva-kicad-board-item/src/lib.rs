@@ -71,7 +71,10 @@ pub use {
     drill::{LayerDrill, PostMachining, PostMachiningMode},
     front_back::FrontBack,
     geometry::{OutlinePoint, decode_outline, encode_outline},
-    group::{Constraint, ConstraintAnchor, ConstraintMember, ConstraintType, Group},
+    group::{
+        Constraint, ConstraintAnchor, ConstraintMember, ConstraintType, Group, MemberList,
+        resolve_members,
+    },
     image::{BoardPoint, ReferenceImage},
     net::NetRef,
     shape::{DEFAULT_LINE_WIDTH, Shape, ShapeFill, ShapeGeometry},

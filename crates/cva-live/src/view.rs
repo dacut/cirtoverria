@@ -1,11 +1,14 @@
 use {
-    cva_kicad_common::{Budget, InvalidItem, OverBudget},
+    cva_kicad_board::Board,
+    cva_kicad_common::{Budget, InvalidItem, OverBudget, PcbCoord},
     cva_kicad_connectivity::Connectivity,
     cva_kicad_design::{Design, DesignOptions, Nets},
     cva_kicad_project::{Problem, Project},
+    cva_kicad_scene_board::{BoardInfo, board_scene},
     cva_kicad_scene_schematic::{SheetOptions, SheetScenes},
     cva_kicad_schematic::SHEET_NAME_FIELD,
     cva_kicad_symbol::InvalidSymbol,
+    cva_scene::Scene,
     std::{
         borrow::Cow,
         collections::HashSet,
@@ -29,38 +32,59 @@ pub struct View {
     /// What went wrong while the project was loaded, as text.
     pub(crate) problems: Vec<String>,
 
-    /// The uses of sheets, in the order of their pages, with their encoded scenes.
-    pub(crate) sheets: Vec<(SheetInfo, Arc<[u8]>)>,
+    /// Which of the problems is that there is no schematic, if the project file does not say that
+    /// there is one. It is none for a project with a board.
+    pub(crate) no_schematic: Option<String>,
+
+    /// The uses of sheets, in the order of their pages, and then the board, with their encoded
+    /// scenes.
+    pub(crate) drawings: Vec<(DrawingInfo, Arc<[u8]>)>,
 }
 
-/// One use of a sheet. If a design uses a file several times, each use is a sheet of its own.
+/// What is known of a drawing besides its scene.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SheetInfo {
-    /// What tells the sheet from others of the project: the file of the top-level sheet that it is
-    /// in, and then the UUIDs of the sheets from there to this one. It stays the same if sheets are
-    /// added, removed, renamed, or put in another order.
+pub struct DrawingInfo {
+    /// What tells the drawing from others of the project. It stays the same if drawings are added,
+    /// removed, renamed, or put in another order.
+    ///
+    /// For a sheet, this is the file of the top-level sheet that it is in, and then the UUIDs of
+    /// the sheets from there to this one. For a board, it is the file.
     pub id: String,
 
-    /// The name to show. If the sheet has none, this is the name of its file, as in KiCad.
+    /// The name to show. If a sheet has none, this is the name of its file, as in KiCad. Boards
+    /// always have that.
     pub name: String,
-
-    /// The page number, which can be any text.
-    pub page: String,
 
     /// The path of the file, relative to the root of the storage.
     pub file: String,
 
-    /// The ID of the sheet that this one is in, or `None` for a top-level sheet.
-    pub parent: Option<String>,
-
     /// The width and height of the page in millimeters, or `None` if the file could not be read.
     /// The scene is empty then.
     pub size_mm: Option<[f64; 2]>,
+
+    /// What kind of drawing it is.
+    pub kind: DrawingKind,
+}
+
+/// The kind of a drawing, with what is known of those of that kind.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DrawingKind {
+    /// One use of a sheet. If a design uses a file several times, each use is a sheet of its own.
+    Sheet {
+        /// The page number, which can be any text.
+        page: String,
+
+        /// The ID of the sheet that this one is in, or `None` for a top-level sheet.
+        parent: Option<String>,
+    },
+
+    /// A board.
+    Board,
 }
 
 impl View {
-    /// Draws all sheets of a project. This fails if it takes more memory than
-    /// [allowed](DesignOptions::max_bytes).
+    /// Draws all sheets of a project. Its board can be [added](Self::with_board). This fails if it
+    /// takes more memory than [allowed](DesignOptions::max_bytes).
     pub fn new(project: &Project, options: &DesignOptions) -> Result<Self, OverBudget> {
         let design = Design::new(project, options);
         let connectivity = Connectivity::new(&design);
@@ -72,8 +96,8 @@ impl View {
         let scenes = SheetScenes::new(&design, &connectivity, &sheet_options);
         let ids = sheet_ids(&design)?;
 
-        budget.spend_each(design.sheets.len(), size_of::<(SheetInfo, Arc<[u8]>)>())?;
-        let mut sheets = Vec::with_capacity(design.sheets.len());
+        budget.spend_each(design.sheets.len(), size_of::<(DrawingInfo, Arc<[u8]>)>())?;
+        let mut drawings = Vec::with_capacity(design.sheets.len());
         for (index, sheet) in design.sheets.iter().enumerate() {
             // Top-level sheets have no fields.
             let path = sheet.path;
@@ -87,29 +111,100 @@ impl View {
             // Each use of a file has a copy of this. The IDs are charged already.
             let text = [name.len(), path.page.len(), path.file.len()];
             budget.spend_all(text)?;
-            let info = SheetInfo {
+            let info = DrawingInfo {
                 id: ids[index].clone(),
                 name: name.into_owned(),
-                page: path.page.clone(),
                 file: path.file.clone(),
-                parent: sheet.parent.map(|parent| ids[parent].clone()),
                 size_mm: sheet.schematic.map(|schematic| schematic.paper.size_mm()),
+                kind: DrawingKind::Sheet {
+                    page: path.page.clone(),
+                    parent: sheet.parent.map(|parent| ids[parent].clone()),
+                },
             };
-            let scene = scenes.scene(index);
-            budget.check()?;
-
-            // This is encoded first, and then copied to be shared.
-            let length = scene.encoded_len();
-            let _loan = budget.lend(length)?;
-            budget.spend(length)?;
-            sheets.push((info, scene.encode().into()));
+            drawings.push((info, encode(&scenes.scene(index), budget)?));
         }
         budget.spend(project.name.len())?;
-        Ok(Self { name: project.name.clone(), problems: problems(project, budget)?, sheets })
+        let no_schematic = project.problems.iter().find(|problem| {
+            matches!(problem, Problem::MissingFile { file, referenced_by: None }
+                if !project.lists_top_level && project.top_level.contains(file))
+        });
+        Ok(Self {
+            name: project.name.clone(),
+            problems: project_problems(project, budget)?,
+            no_schematic: no_schematic.map(Problem::to_string),
+            drawings,
+        })
+    }
+
+    /// The same with the project's board, after the sheets. If the project has no schematic and its
+    /// project file does not say that it has one, that is no problem then.
+    pub fn with_board(mut self, board: BoardView) -> Self {
+        let BoardView { mut info, scene, problems } = board;
+        // A project can have a schematic whose file has the name of the board's.
+        info.id = unique_id(info.id, |id| self.drawings.iter().any(|(info, _)| info.id == id));
+        self.drawings.push((info, scene));
+        if let Some(none) = self.no_schematic.take() {
+            self.problems.retain(|problem| *problem != none);
+        }
+        self.problems.extend(problems);
+        self
     }
 }
 
-/// The IDs of the sheets (see [`SheetInfo::id`]).
+/// What there is to see of a board. It is drawn on its own, so that it can be kept when only the
+/// schematic of a project changes: a copy shares its scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardView {
+    info: DrawingInfo,
+    scene: Arc<[u8]>,
+    problems: Vec<String>,
+}
+
+impl BoardView {
+    /// Draws a board, whose file is at `info.path`. This fails if it takes more than about
+    /// `max_bytes` of memory.
+    pub fn new(board: &Board, info: &BoardInfo<'_>, max_bytes: u64) -> Result<Self, OverBudget> {
+        let budget = &Budget::new(max_bytes);
+        let scene = encode(&board_scene(board, info, budget), budget)?;
+        let items = board.invalid_items.iter().map(|item| LoadProblem::Item(info.path, item));
+        let problems = describe(items, budget, |more| format!("and {more} more in {}", info.path))?;
+        let info = Self::info(info.path, Some(board.paper.size_mm()));
+        Ok(Self { info, scene, problems })
+    }
+
+    /// An empty drawing for a board that could not be read or drawn. `problem` says why, and has to
+    /// name the file.
+    pub fn unreadable(file: &str, problem: impl Into<String>) -> Self {
+        let scene = Scene { units_per_mm: PcbCoord::IU_PER_MM as u32, ..Scene::default() };
+        Self {
+            info: Self::info(file, None),
+            scene: scene.encode().into(),
+            problems: vec![problem.into()],
+        }
+    }
+
+    fn info(file: &str, size_mm: Option<[f64; 2]>) -> DrawingInfo {
+        DrawingInfo {
+            id: file.to_owned(),
+            name: file_stem(file).to_owned(),
+            file: file.to_owned(),
+            size_mm,
+            kind: DrawingKind::Board,
+        }
+    }
+}
+
+/// Encodes a scene, unless what `budget` allows was not enough to make it or is not for this.
+fn encode(scene: &Scene, budget: &Budget) -> Result<Arc<[u8]>, OverBudget> {
+    budget.check()?;
+    // This is encoded first, and then copied to be shared.
+    let length = scene.encoded_len();
+    let _loan = budget.lend(length)?;
+    budget.spend(length)?;
+    Ok(scene.encode().into())
+}
+
+/// The IDs of the sheets (see [`DrawingInfo::id`]).
 ///
 /// Top-level sheets can have the same UUID, as copies of a file do, so their files tell them apart.
 fn sheet_ids(design: &Design<'_>) -> Result<Vec<String>, OverBudget> {
@@ -133,15 +228,22 @@ fn sheet_ids(design: &Design<'_>) -> Result<Vec<String>, OverBudget> {
             None => sheet.path.file.clone(),
         };
         // A project can also have the same file several times.
-        let mut unique = id.clone();
-        let mut count = 1;
-        while !used.insert(unique.clone()) {
-            count += 1;
-            unique = format!("{id}#{count}");
-        }
-        ids[index] = unique;
+        let id = unique_id(id, |id| used.contains(id));
+        used.insert(id.clone());
+        ids[index] = id;
     }
     Ok(ids)
+}
+
+/// `id`, or if that is used, the same with the first number after it that makes it another.
+fn unique_id(id: String, is_used: impl Fn(&str) -> bool) -> String {
+    let mut unique = id.clone();
+    let mut count = 1;
+    while is_used(&unique) {
+        count += 1;
+        unique = format!("{id}#{count}");
+    }
+    unique
 }
 
 /// Something that went wrong while the project was loaded, shown as the text for it.
@@ -187,14 +289,24 @@ impl fmt::Write for Length {
 
 /// What went wrong while the project was loaded, including what could not be read in files that
 /// were otherwise read.
-fn problems(project: &Project, budget: &Budget) -> Result<Vec<String>, OverBudget> {
+fn project_problems(project: &Project, budget: &Budget) -> Result<Vec<String>, OverBudget> {
     let in_files = project.schematics.iter().flat_map(|(file, schematic)| {
         let symbols = schematic.invalid_lib_symbols.iter();
         let symbols = symbols.map(move |symbol| LoadProblem::Symbol(file, symbol));
         symbols.chain(schematic.invalid_items().map(move |item| LoadProblem::Item(file, item)))
     });
 
-    let mut all = project.problems.iter().map(LoadProblem::Project).chain(in_files);
+    let all = project.problems.iter().map(LoadProblem::Project).chain(in_files);
+    describe(all, budget, |more| format!("and {more} more"))
+}
+
+/// Problems as text. If there are too many, the last is what `and_more` says of the number of those
+/// left out.
+fn describe<'a>(
+    mut all: impl Iterator<Item = LoadProblem<'a>>,
+    budget: &Budget,
+    and_more: impl Fn(usize) -> String,
+) -> Result<Vec<String>, OverBudget> {
     let mut problems = Vec::new();
     for problem in all.by_ref().take(MAX_PROBLEMS) {
         // Each can have the text of what could not be read in it.
@@ -207,7 +319,7 @@ fn problems(project: &Project, budget: &Budget) -> Result<Vec<String>, OverBudge
     }
     let more = all.count();
     if more > 0 {
-        problems.push(format!("and {more} more"));
+        problems.push(and_more(more));
     }
     Ok(problems)
 }

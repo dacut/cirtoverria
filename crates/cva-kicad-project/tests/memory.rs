@@ -2,36 +2,12 @@
 
 use {
     cva_kicad_project::{DesignLimits, LoadError, LoadOptions, MemoryFiles, Project},
-    std::{
-        alloc::{GlobalAlloc, Layout, System},
-        sync::atomic::{AtomicUsize, Ordering},
-    },
+    cva_memory_counter::{Counter, most_memory},
 };
 
-/// Counts the memory in use, so there must be only one test in this file.
-struct Counter;
-
-static IN_USE: AtomicUsize = AtomicUsize::new(0);
-static MOST: AtomicUsize = AtomicUsize::new(0);
-
+// This counts the whole program, so there must be only one test in this file.
 #[global_allocator]
 static COUNTER: Counter = Counter;
-
-// SAFETY: this is the allocator of the system. Counting does not allocate.
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let in_use = IN_USE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-        MOST.fetch_max(in_use, Ordering::Relaxed);
-        // SAFETY: the caller promises what this needs.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
-        IN_USE.fetch_sub(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller promises what this needs.
-        unsafe { System.dealloc(memory, layout) }
-    }
-}
 
 /// How long the texts are, in bytes.
 const BYTES: usize = 100_000;
@@ -56,11 +32,8 @@ fn load_files(what: &str, files: &[(&str, &str)]) -> u64 {
 
     loop {
         let limits = DesignLimits { bytes: u64::MAX, sheets: 100_000, depth: 10, memory };
-        let before = IN_USE.load(Ordering::Relaxed);
-        MOST.store(before, Ordering::Relaxed);
         let options = LoadOptions::default().lenient(true).limits(limits);
-        let project = Project::load(&files, "a.kicad_pro", &options);
-        let taken = MOST.load(Ordering::Relaxed) - before;
+        let (project, taken) = most_memory(|| Project::load(&files, "a.kicad_pro", &options));
 
         // The text is not counted, of which there can be two copies.
         assert!(taken <= memory as usize + 2 * text, "{what}: {taken} of {memory} bytes");

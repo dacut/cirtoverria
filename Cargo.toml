@@ -49,6 +49,7 @@ cva-scene-svg = { path = "crates/cva-scene-svg", version = "0.1.0" }
 # These are only for tests and not published. Without a version, Cargo leaves them out of the
 # published manifests of the crates that use them.
 cva-kicad-cli = { path = "crates/cva-kicad-cli" }
+cva-memory-counter = { path = "crates/cva-memory-counter" }
 cva-kicad-scene-compare = { path = "crates/cva-kicad-scene-compare" }
 
 # Third-party crates.

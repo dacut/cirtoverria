@@ -8,6 +8,7 @@ use {
         Atom, AtomKind, Context, DecodeError, EncodeError, FromSexpr, List, ListDecoder, ToSexpr,
         Value, pair,
     },
+    std::collections::{HashMap, HashSet},
 };
 
 /// A group of items: `(group "name" (uuid ...) (members "uuid" ...))`.
@@ -89,6 +90,85 @@ impl FromSexpr for Group {
         group.members.sort_by_cached_key(Uuid::to_string);
         Ok(group)
     }
+}
+
+/// Something that has other items as members, such as a group, for [`resolve_members`].
+#[derive(Debug)]
+pub struct MemberList<'a> {
+    /// Its own UUID, with which others can have it as a member.
+    pub uuid: Option<Uuid>,
+
+    /// The UUIDs of its members.
+    pub members: &'a mut Vec<Uuid>,
+
+    /// Whether it stays if it has no members.
+    pub can_be_empty: bool,
+}
+
+/// Drops members that do not exist, and then what has none left, which can be a member of something
+/// else in turn. Gives for each of `lists` whether it stays.
+///
+/// `items` are the UUIDs of everything that is not in `lists`. Members are left sorted, each of
+/// them once.
+pub fn resolve_members(
+    items: impl IntoIterator<Item = Uuid>,
+    lists: &mut [MemberList<'_>],
+) -> Vec<bool> {
+    let mut stays = vec![true; lists.len()];
+    if lists.is_empty() {
+        return stays;
+    }
+
+    // Several can have the same one.
+    let mut counts: HashMap<Uuid, u32> = HashMap::new();
+    let own: HashSet<Uuid> = lists.iter().filter_map(|list| list.uuid).collect();
+    for uuid in items.into_iter().chain(lists.iter().filter_map(|list| list.uuid)) {
+        *counts.entry(uuid).or_default() += 1;
+    }
+
+    // Which lists have another as a member, by the UUID of that one.
+    let mut users = Vec::new();
+    let mut left = Vec::with_capacity(lists.len());
+    let mut dropped = Vec::new();
+    for (index, list) in lists.iter_mut().enumerate() {
+        list.members.retain(|member| counts.contains_key(member));
+        // This is also the order of their text.
+        list.members.sort_unstable();
+        list.members.dedup();
+        let nested = list.members.iter().filter(|member| own.contains(member));
+        users.extend(nested.map(|&member| (member, index)));
+        left.push(list.members.len());
+        if list.members.is_empty() && !list.can_be_empty {
+            dropped.push(index);
+        }
+    }
+    users.sort_unstable();
+
+    let mut any_dropped = false;
+    while let Some(index) = dropped.pop() {
+        (stays[index], any_dropped) = (false, true);
+        let Some(uuid) = lists[index].uuid else { continue };
+        let count = counts.entry(uuid).or_default();
+        *count = count.saturating_sub(1);
+        if *count > 0 {
+            continue;
+        }
+        counts.remove(&uuid);
+        let first = users.partition_point(|&(member, _)| member < uuid);
+        for &(_, user) in users[first..].iter().take_while(|&&(member, _)| member == uuid) {
+            left[user] -= 1;
+            if left[user] == 0 && !lists[user].can_be_empty {
+                dropped.push(user);
+            }
+        }
+    }
+
+    if any_dropped {
+        for list in lists {
+            list.members.retain(|member| counts.contains_key(member));
+        }
+    }
+    stays
 }
 
 /// Writes `(group ...)` as KiCad's writer does, with the members sorted.
@@ -361,6 +441,54 @@ mod tests {
     const BOARD: Context = Context::for_format(FileFormat::Board, BOARD_VERSION);
     const A: &str = "11111111-1111-1111-1111-111111111111";
     const B: &str = "22222222-2222-2222-2222-222222222222";
+
+    #[test]
+    fn members_that_are_left() {
+        let id = |n: u32| {
+            let mut uuid = Uuid::NIL;
+            uuid.0[12..].copy_from_slice(&n.to_be_bytes());
+            uuid
+        };
+        let resolve = |items: &[u32], lists: &[(u32, &[u32], bool)]| {
+            let mut members: Vec<Vec<Uuid>> = lists
+                .iter()
+                .map(|(_, members, _)| members.iter().map(|&n| id(n)).collect())
+                .collect();
+            let mut all: Vec<MemberList<'_>> = lists
+                .iter()
+                .zip(&mut members)
+                .map(|(&(uuid, _, can_be_empty), members)| MemberList {
+                    uuid: (uuid != 0).then(|| id(uuid)),
+                    members,
+                    can_be_empty,
+                })
+                .collect();
+            let stays = resolve_members(items.iter().map(|&n| id(n)), &mut all);
+            stays.into_iter().zip(members).map(|(stays, m)| stays.then_some(m)).collect::<Vec<_>>()
+        };
+        let kept = |members: &[u32]| Some(members.iter().map(|&n| id(n)).collect::<Vec<_>>());
+
+        assert_eq!(resolve(&[1, 2], &[(9, &[2, 3, 1, 2], false)]), [kept(&[1, 2])]);
+        // 10 has nothing, so 11 has nothing left, but 12 has.
+        let nested: &[(u32, &[u32], bool)] =
+            &[(12, &[11, 1], false), (11, &[10], false), (10, &[5], false), (0, &[], false)];
+        assert_eq!(resolve(&[1], nested), [kept(&[1]), None, None, None]);
+        // Some do not need members.
+        assert_eq!(resolve(&[], &[(11, &[10], false), (10, &[5], true)]), [kept(&[10]), kept(&[])]);
+        assert_eq!(resolve(&[], &[(11, &[10], true), (10, &[5], false)]), [kept(&[]), None]);
+        // Two with the same UUID, of which one is left, and one in itself.
+        let same: &[(u32, &[u32], bool)] =
+            &[(9, &[10], false), (10, &[5], false), (10, &[1], false)];
+        assert_eq!(resolve(&[1], same), [kept(&[10]), None, kept(&[1])]);
+        assert_eq!(resolve(&[], &[(9, &[9], false)]), [kept(&[9])]);
+
+        // Looking at all of these for each that is dropped would take minutes.
+        let chain: Vec<[u32; 1]> = (2..50_002).map(|n| [n]).collect();
+        let chain: Vec<(u32, &[u32], bool)> =
+            chain.iter().map(|next| (next[0] - 1, &next[..], false)).collect();
+        assert!(resolve(&[], &chain).iter().all(Option::is_none));
+        assert!(resolve(&[50_001], &chain).iter().all(Option::is_some));
+    }
 
     #[test]
     fn groups() {

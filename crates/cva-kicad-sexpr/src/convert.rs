@@ -433,6 +433,13 @@ impl<'a> ListDecoder<'a> {
         Ok(Self { value, list, head, parent: None, pos: 1 })
     }
 
+    /// Starts decoding `value`, an item of a list whose head is `parent`, as
+    /// [`children`](Self::children) does. This is for lists that are read
+    /// [one item at a time](crate::ItemReader).
+    pub fn child_of(parent: &'a str, value: &'a Value) -> Result<Self, DecodeError> {
+        Self::child(value, parent).ok_or_else(|| unexpected(parent, value))
+    }
+
     fn child(value: &'a Value, parent: &'a str) -> Option<Self> {
         let list = value.as_list()?;
         Some(Self { value, list, head: list.head()?, parent: Some(parent), pos: 1 })

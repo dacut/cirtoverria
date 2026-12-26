@@ -43,7 +43,9 @@ use {
 };
 
 pub use {
-    files::{DirectoryFiles, FileError, FileErrorKind, FileSource, FileStore, MemoryFiles},
+    files::{
+        DirectoryFiles, FileError, FileErrorKind, FileSource, FileStore, MemoryFiles, into_text,
+    },
     hierarchy::{SheetPath, compare_page_numbers, strip_virtual_root},
     loader::ProjectLoader,
     project_file::{ProjectFile, TopLevelSheet},
@@ -243,6 +245,10 @@ pub struct Project {
     /// The root schematics, in order, by path relative to the file source.
     pub top_level: Vec<String>,
 
+    /// Whether the project file lists the root schematics. If it does not, [`Self::top_level`] has
+    /// the default one, `<name>.kicad_sch`. A project that only has a board may be without that.
+    pub lists_top_level: bool,
+
     /// The schematics, by path relative to the file source.
     pub schematics: BTreeMap<String, Schematic>,
 
@@ -277,6 +283,12 @@ impl Project {
         }
 
         loader.finish()
+    }
+
+    /// Where the project's board is if it has one: `<name>.kicad_pcb` beside the project file,
+    /// relative to the file source. This is not loaded with the project.
+    pub fn board_path(&self) -> String {
+        files::resolve(files::parent(&self.file_path), &format!("{}.kicad_pcb", self.name))
     }
 
     /// The top-level sheets that loaded: each root schematic's file (relative to the file
