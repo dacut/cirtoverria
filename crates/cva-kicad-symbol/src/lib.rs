@@ -53,7 +53,7 @@ use {
 
 pub use {
     cva_kicad_common::LineEndingStyle,
-    escape::unescape,
+    escape::{find_unescaped_brace, unescape, unescape_within},
     item::DrawItem,
     pin::{Pin, PinAlternate, PinNumberDisplay, PinOrientation, PinShape, PinType},
     placement::Placement,

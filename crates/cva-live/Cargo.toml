@@ -18,7 +18,7 @@ cva-kicad-design.workspace = true
 cva-kicad-project.workspace = true
 cva-kicad-scene-schematic.workspace = true
 cva-kicad-schematic.workspace = true
-cva-kicad-sexpr.workspace = true
+cva-kicad-symbol.workspace = true
 cva-scene.workspace = true
 
 [dev-dependencies]

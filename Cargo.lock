@@ -235,12 +235,15 @@ dependencies = [
  "cva-kicad-json",
  "cva-kicad-net-name",
  "cva-kicad-project",
- "regex",
+ "regex-automata",
 ]
 
 [[package]]
 name = "cva-kicad-net-name"
 version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+]
 
 [[package]]
 name = "cva-kicad-netlist"
@@ -372,7 +375,7 @@ dependencies = [
  "cva-kicad-project",
  "cva-kicad-scene-schematic",
  "cva-kicad-schematic",
- "cva-kicad-sexpr",
+ "cva-kicad-symbol",
  "cva-scene",
 ]
 

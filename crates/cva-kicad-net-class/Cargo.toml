@@ -16,4 +16,4 @@ cva-kicad-common.workspace = true
 cva-kicad-json.workspace = true
 cva-kicad-net-name.workspace = true
 cva-kicad-project.workspace = true
-regex.workspace = true
+regex-automata.workspace = true
