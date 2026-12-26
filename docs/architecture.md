@@ -63,7 +63,7 @@ UUIDs from their caller, so that the same input always gives the same result.
 
 | Crate | Purpose |
 |---|---|
-| `cva-scene` | A drawing as shapes on layers, with the ID of the item each belongs to, and a compact, versioned transfer format |
+| `cva-scene` | A drawing as shapes on layers, with the ID of the item each belongs to, what differs between two drawings, and a compact, versioned transfer format for both |
 | `cva-stroke-font` | KiCad's text shapes and measurements |
 | `cva-kicad-scene-*` | Scenes from symbols, schematics, footprints, and boards |
 | `cva-image-header` | The size and resolution of images, without decoding them |
