@@ -227,8 +227,7 @@ impl<'a> Design<'a> {
         let budget = options.max_bytes.map_or(Budget::unlimited(), Budget::new);
         let text_variables = text_variables(project, options, &budget);
         let sheets = sheet::resolve_sheets(project, variant.as_deref(), &budget);
-        let symbols =
-            symbol::resolve_symbols(project, &sheets, variant.as_deref(), &unit_naming, &budget);
+        let symbols = symbol::resolve_symbols(&sheets, variant.as_deref(), &unit_naming, &budget);
         let components = component::group_components(&symbols);
 
         Self {

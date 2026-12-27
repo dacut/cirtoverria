@@ -613,6 +613,7 @@ dependencies = [
  "cva-kicad-schematic",
  "cva-kicad-sexpr",
  "cva-kicad-symbol",
+ "cva-point-tree",
 ]
 
 [[package]]
@@ -625,6 +626,21 @@ dependencies = [
  "cva-kicad-sexpr",
  "cva-kicad-symbol",
  "cva-kicad-text-vars",
+]
+
+[[package]]
+name = "cva-kicad-edit"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-common",
+ "cva-kicad-connectivity",
+ "cva-kicad-design",
+ "cva-kicad-net-name",
+ "cva-kicad-project",
+ "cva-kicad-schematic",
+ "cva-kicad-sexpr",
+ "cva-kicad-symbol",
+ "cva-point-tree",
 ]
 
 [[package]]
@@ -854,6 +870,10 @@ dependencies = [
 
 [[package]]
 name = "cva-memory-counter"
+version = "0.1.0"
+
+[[package]]
+name = "cva-point-tree"
 version = "0.1.0"
 
 [[package]]

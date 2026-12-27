@@ -1,0 +1,25 @@
+[package]
+name = "cva-kicad-edit"
+description = "Editing KiCad schematics together: commands, what they change, and undo for each"
+keywords = ["kicad", "eda", "schematic", "editor", "undo"]
+categories = ["data-structures"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-common.workspace = true
+cva-kicad-net-name.workspace = true
+cva-kicad-project.workspace = true
+cva-kicad-schematic.workspace = true
+cva-kicad-sexpr.workspace = true
+cva-kicad-symbol.workspace = true
+cva-point-tree.workspace = true
+
+[dev-dependencies]
+cva-kicad-connectivity.workspace = true
+cva-kicad-design.workspace = true

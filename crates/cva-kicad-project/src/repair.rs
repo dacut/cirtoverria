@@ -32,6 +32,8 @@ impl Project {
     /// - In projects from before KiCad 7, the references and page numbers that each root
     ///   schematic lists for its whole hierarchy are moved to the symbols and sheets they belong
     ///   to.
+    /// - If a symbol then has several instances for the same path, only the last one is kept,
+    ///   whichever projects they are for.
     /// - Every placed symbol gets an instance for each use of its sheet, copied from one it has
     ///   (preferring this project's) or else from its `Reference` field and unit.
     /// - Instances recorded for this project (by name) that are not for a use of the sheet the
@@ -63,6 +65,13 @@ impl Project {
         }
 
         self.migrate_legacy_instances(budget)?;
+
+        for item in self.schematics.values_mut().flat_map(|schematic| &mut schematic.items) {
+            if let Item::Symbol(symbol) = item {
+                drop_replaced_instances(symbol, memory)?;
+            }
+        }
+
         self.rebuild_hierarchy_within(memory)?;
         self.add_missing_symbol_instances(budget)?;
         self.prune_project_instances();
@@ -471,6 +480,30 @@ fn add_legacy_instances(
                 field.value = value.clone();
             }
         }
+    }
+
+    Ok(())
+}
+
+/// Keeps only the last of the instances with the same path. When KiCad reads one, it replaces what
+/// it had for that path (`SCH_SYMBOL::AddHierarchicalReference`).
+fn drop_replaced_instances(symbol: &mut PlacedSymbol, memory: &Budget) -> Result<(), OverBudget> {
+    let count = symbol.instances.iter().map(|project| project.paths.len()).sum::<usize>();
+    if count < 2 {
+        return Ok(());
+    }
+
+    let entry = size_of::<&[Uuid]>() + size_of::<bool>();
+    let _loan = memory.lend((NODE + ENTRY * count).saturating_mul(entry))?;
+    let mut seen = BTreeSet::new();
+    let instances = symbol.instances.iter().flat_map(|project| &project.paths).rev();
+    let mut is_last: Vec<bool> =
+        instances.map(|instance| seen.insert(strip_virtual_root(&instance.path))).collect();
+
+    if seen.len() < count {
+        let mut keep = || is_last.pop().unwrap_or(true);
+        symbol.instances.iter_mut().for_each(|project| project.paths.retain(|_| keep()));
+        symbol.instances.retain(|project| !project.paths.is_empty());
     }
 
     Ok(())

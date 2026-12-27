@@ -346,7 +346,7 @@ pub(crate) struct PinInfo {
     pub pin_type: PinType,
 
     /// Where the pin connects, in internal units.
-    pub position: crate::geometry::Position,
+    pub position: cva_point_tree::Position,
 }
 
 /// Works out the nets and buses of `design`.

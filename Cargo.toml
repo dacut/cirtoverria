@@ -27,11 +27,13 @@ cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }
 cva-kicad-design = { path = "crates/cva-kicad-design", version = "0.1.0" }
 cva-kicad-bom = { path = "crates/cva-kicad-bom", version = "0.1.0" }
 cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
+cva-kicad-edit = { path = "crates/cva-kicad-edit", version = "0.1.0" }
 cva-kicad-net-name = { path = "crates/cva-kicad-net-name", version = "0.1.0" }
 cva-kicad-net-class = { path = "crates/cva-kicad-net-class", version = "0.1.0" }
 cva-kicad-connectivity = { path = "crates/cva-kicad-connectivity", version = "0.1.0" }
 cva-kicad-netlist = { path = "crates/cva-kicad-netlist", version = "0.1.0" }
 cva-image-header = { path = "crates/cva-image-header", version = "0.1.0" }
+cva-point-tree = { path = "crates/cva-point-tree", version = "0.1.0" }
 cva-stroke-font = { path = "crates/cva-stroke-font", version = "0.1.0" }
 cva-scene = { path = "crates/cva-scene", version = "0.1.0" }
 cva-kicad-scene-schematic = { path = "crates/cva-kicad-scene-schematic", version = "0.1.0" }

@@ -25,6 +25,7 @@ pub const SYMBOL_FIELDS: [&str; 5] =
 /// [`PlacedSymbol::exclude_from_sim`].
 const LEGACY_SIM_ENABLE_V7: &str = "Sim.Enable";
 const LEGACY_SIM_ENABLE: &str = "Spice_Netlist_Enabled";
+pub(crate) const LEGACY_SIM_FIELDS: [&str; 2] = [LEGACY_SIM_ENABLE_V7, LEGACY_SIM_ENABLE];
 
 /// How a symbol is mirrored, after rotation.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]

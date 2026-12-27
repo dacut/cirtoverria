@@ -24,7 +24,7 @@
 //! ```
 
 use {
-    cva_kicad_common::Budget,
+    cva_kicad_common::{Budget, unescape},
     std::{
         error::Error,
         fmt::{self, Write as _},
@@ -184,6 +184,16 @@ fn is_super_sub_overbar(c: char) -> bool {
 /// Whether the character at `at` follows an odd number of backslashes.
 fn is_escaped(chars: &[char], at: usize) -> bool {
     chars[..at].iter().rev().take_while(|c| **c == '\\').count() % 2 == 1
+}
+
+/// Whether a label with this text names a bus, as KiCad's `SCH_CONNECTION::IsBusLabel` says.
+pub fn is_bus_label(text: &str) -> bool {
+    // Most are not, and this is quick to see.
+    if !text.contains(['[', '{']) {
+        return false;
+    }
+    let (text, budget) = (unescape(text), Budget::unlimited());
+    parse_vector(&text, &budget).is_some() || parse_group(&text, &budget).is_some()
 }
 
 /// Reads the name of a vector bus, `PREFIX[FIRST..LAST]`, as KiCad's `NET_SETTINGS::ParseBusVector`
@@ -513,6 +523,15 @@ mod tests {
         assert_eq!(vector.count(), members.len());
         assert!(members.iter().all(|member| member.len() <= vector.longest));
         members
+    }
+
+    #[test]
+    fn bus_labels() {
+        assert!(
+            ["D[0..3]", "I2C{SDA SCL}", "A{slash}B[1..2]", "D[0..99999999]"].map(is_bus_label)
+                == [true; 4]
+        );
+        assert!(["D0", "A{slash}B", "D[0]", "~{CS}", ""].map(is_bus_label) == [false; 5]);
     }
 
     #[test]

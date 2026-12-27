@@ -61,6 +61,11 @@ impl Uuid {
         bytes[8] = bytes[8] & 0x3f | 0x80;
         Self(bytes)
     }
+
+    /// Whether this has the form of those that [`derive`](Self::derive) makes up.
+    pub fn is_derived(&self) -> bool {
+        self.0[6] >> 4 == 8 && self.0[8] >> 6 == 2
+    }
 }
 
 /// Parses a UUID the way KiCad's `KIID` constructor does:
@@ -211,5 +216,17 @@ mod tests {
         assert_eq!(Uuid::from_sexpr(&parse(TEXT).unwrap(), &ctx).unwrap(), uuid);
         assert!(Uuid::from_sexpr(&parse("\"nope\"").unwrap(), &ctx).is_err());
         assert!(Uuid::NIL.is_nil());
+    }
+
+    #[test]
+    fn derived() {
+        let uuid: Uuid = TEXT.parse().unwrap();
+        let derived = uuid.derive(*b"1");
+        assert_eq!(derived, uuid.derive(*b"1"));
+        assert_ne!(derived, uuid.derive(*b"2"));
+        assert!(derived.is_derived());
+        for other in [uuid, Uuid::NIL, Uuid::from_legacy_timestamp(u32::MAX), Uuid([0xff; 16])] {
+            assert!(!other.is_derived(), "{other}");
+        }
     }
 }

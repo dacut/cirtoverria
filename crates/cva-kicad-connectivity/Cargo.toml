@@ -19,6 +19,7 @@ cva-kicad-net-name.workspace = true
 cva-kicad-project.workspace = true
 cva-kicad-schematic.workspace = true
 cva-kicad-symbol.workspace = true
+cva-point-tree.workspace = true
 
 [dev-dependencies]
 cva-kicad-sexpr.workspace = true

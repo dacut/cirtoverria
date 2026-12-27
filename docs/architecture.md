@@ -69,6 +69,7 @@ UUIDs from their caller, so that the same input always gives the same result.
 | `cva-stroke-font` | KiCad's text shapes and measurements |
 | `cva-kicad-scene-*` | Scenes from symbols, schematics, footprints, and boards |
 | `cva-image-header` | The size and resolution of images, without decoding them |
+| `cva-point-tree` | Finding the points on a line among many others |
 | `cva-scene-svg` | SVG from scenes, for export and for tests without a browser |
 | `cva-kicad-edit` | Commands, how they apply, and undo |
 | `cva-live` | Projects as viewers see them, drawn, with numbered revisions and the changes between them |
@@ -97,8 +98,9 @@ commands one at a time and numbers each resulting revision. Clients never change
 themselves; they send commands and receive changes.
 
 **Commands state intent.** A command names items by UUID and says what to do: "move these by this
-much", not "replace this sheet". It also carries the revision its sender had seen and an ID, so that
-sending it again after a dropped connection does not apply it twice.
+much", not "replace this sheet". It also carries an ID, so that sending it again after a dropped
+connection does not apply it twice. The revision its sender had seen is not needed: a command says
+what it needs to find, and is rejected if that is gone.
 
 | What two people do | Result |
 |---|---|
@@ -211,10 +213,15 @@ Electron can run the server as a separate process instead.
 4. **Footprints and boards** in the viewer. *Done:* scenes of both, compared with `kicad-cli`'s
    output, and boards in the server and the viewer, with a limit on the memory for reading them.
    Footprints are only shown on boards until there are libraries to open.
-5. **Editing.** Commands, the log, undo, saving, and conflicts, for schematics: moving, properties,
-   and wires first, then placing symbols from libraries. Tests run several simulated clients with
-   interleaved commands, undo, and dropped connections, and check that all end with the same
-   document.
+5. **Editing** of schematics, in four parts, with one pull request each. Tests run several simulated
+   clients with interleaved commands, undo, and dropped connections, and check that all end with the
+   same document.
+   1. **Commands.** *Done:* moving, deleting, wires, properties, how commands apply, and undo per
+      person, in `cva-kicad-edit`, without a server.
+   2. **Server.** Edits over the live connection, the log on local disk, saving, and conflicts.
+   3. **Web viewer.** Selecting, dragging, properties, wires, undo, and saving.
+   4. **Placing symbols** from libraries, and annotating them. Also rotating and mirroring, labels,
+      and cutting out the wire under a symbol with two pins.
 6. **S3.**
 7. **Tauri application,** with the page built in, a secret for its server, and tests with no network
    and on real graphics hardware.

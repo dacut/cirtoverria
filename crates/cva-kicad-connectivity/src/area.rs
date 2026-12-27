@@ -1,6 +1,6 @@
 //! The areas that rules apply to.
 
-use crate::geometry::Position;
+use cva_point_tree::{Position, squared_distance, turn};
 
 /// An area with straight edges.
 #[derive(Clone, Debug)]
@@ -57,32 +57,6 @@ impl Area {
 
 fn squared(distance: i64) -> i128 {
     i128::from(distance).pow(2)
-}
-
-/// Which way the path from `a` over `b` to `c` turns, by the sign: zero if it is straight.
-pub(crate) fn turn(a: Position, b: Position, c: Position) -> i128 {
-    let (ab_x, ab_y) = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
-    let (ac_x, ac_y) = (i128::from(c.0 - a.0), i128::from(c.1 - a.1));
-    ab_x * ac_y - ab_y * ac_x
-}
-
-/// The square of the distance from `point` to the segment `a`–`b`, rounded as KiCad's
-/// `SEG::SquaredDistance` does.
-pub(crate) fn squared_distance(a: Position, b: Position, point: Position) -> i128 {
-    let (ab_x, ab_y) = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
-    let (ap_x, ap_y) = (i128::from(point.0 - a.0), i128::from(point.1 - a.1));
-    let e = ap_x * ab_x + ap_y * ab_y;
-    if e <= 0 {
-        return ap_x * ap_x + ap_y * ap_y;
-    }
-
-    let f = ab_x * ab_x + ab_y * ab_y;
-    if e >= f {
-        let (bp_x, bp_y) = (i128::from(point.0 - b.0), i128::from(point.1 - b.1));
-        return bp_x * bp_x + bp_y * bp_y;
-    }
-    let cross = turn(a, b, point) as f64;
-    (cross * cross / f as f64).round() as i128
 }
 
 #[cfg(test)]

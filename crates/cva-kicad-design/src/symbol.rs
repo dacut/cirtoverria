@@ -3,7 +3,7 @@
 use {
     crate::{Attributes, Component, DesignSheet, Field, UnitNaming},
     cva_kicad_common::{Budget, Loan, OverBudget, Point, Property},
-    cva_kicad_project::{Project, strip_virtual_root},
+    cva_kicad_project::find_symbol_instance,
     cva_kicad_schematic::{
         InstancePath, PlacedPin, PlacedSymbol, Schematic, SymbolInstance, Variant,
     },
@@ -134,7 +134,6 @@ impl DesignSymbol<'_> {
 
 /// Resolves the symbols on every sheet use, in hierarchy order and, within a sheet, file order.
 pub(crate) fn resolve_symbols<'a>(
-    project: &'a Project,
     sheets: &[DesignSheet<'a>],
     variant: Option<&str>,
     naming: &UnitNaming,
@@ -146,7 +145,7 @@ pub(crate) fn resolve_symbols<'a>(
         let Some(schematic) = sheet.schematic else { continue };
 
         for symbol in schematic.symbols() {
-            let symbol = resolve_symbol(project, schematic, index, sheet, symbol, variant, budget);
+            let symbol = resolve_symbol(schematic, index, sheet, symbol, variant, budget);
             let added = symbol.and_then(|symbol| budget.push(&mut symbols, symbol));
             if let Err(OverBudget { .. }) = added {
                 break 'sheets;
@@ -167,7 +166,6 @@ pub(crate) fn resolve_symbols<'a>(
 }
 
 fn resolve_symbol<'a>(
-    project: &Project,
     schematic: &'a Schematic,
     index: usize,
     sheet: &DesignSheet<'a>,
@@ -175,7 +173,8 @@ fn resolve_symbol<'a>(
     variant: Option<&str>,
     budget: &Budget,
 ) -> Result<DesignSymbol<'a>, OverBudget> {
-    let instance = find_symbol_instance(project, symbol, &sheet.path.path);
+    let place = find_symbol_instance(symbol, &sheet.path.path);
+    let instance = place.map(|(project, index)| &symbol.instances[project].paths[index]);
     let lib_name = symbol.lib_name.as_deref().filter(|name| !name.is_empty());
     let lib_symbol = schematic.lib_symbol(lib_name.unwrap_or(&symbol.lib_id));
     let variant_data: Option<&Variant> = variant.and_then(|name| instance?.variants.get(name));
@@ -291,24 +290,6 @@ pub(crate) fn field_text<'a>(
                 .filter(|value| !value.is_empty())
         })
         .unwrap_or(&property.value)
-}
-
-/// The instance of `symbol` for the sheet use `path`, preferring the project's own.
-pub(crate) fn find_symbol_instance<'a>(
-    project: &Project,
-    symbol: &'a PlacedSymbol,
-    path: &InstancePath,
-) -> Option<&'a SymbolInstance> {
-    let matching = |name: Option<&str>| {
-        symbol
-            .instances
-            .iter()
-            .filter(move |project| name.is_none_or(|name| project.name == name))
-            .flat_map(|project| &project.paths)
-            .find(|instance| strip_virtual_root(&instance.path) == path.0)
-    };
-
-    matching(Some(&project.name)).or_else(|| matching(None))
 }
 
 /// KiCad's `refFor` without composing: the instance's reference, else the `Reference` field's,

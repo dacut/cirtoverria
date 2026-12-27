@@ -28,6 +28,17 @@ pub const SHEET_FILE_FIELD: &str = "Sheetfile";
 /// does not write it when empty.
 pub const SHEET_REF_SUFFIX_FIELD: &str = "Sheet reference suffix";
 
+/// The name of a sheet's field that KiCad knows, however it is written.
+pub(crate) fn known_field_name(name: &str) -> Option<&'static str> {
+    let is = |other: &str| name.eq_ignore_ascii_case(other);
+    match () {
+        () if is(SHEET_NAME_FIELD) || is("Sheet name") => Some(SHEET_NAME_FIELD),
+        () if is(SHEET_FILE_FIELD) || is("Sheet file") => Some(SHEET_FILE_FIELD),
+        () if is(SHEET_REF_SUFFIX_FIELD) => Some(SHEET_REF_SUFFIX_FIELD),
+        () => None,
+    }
+}
+
 /// The side of a sheet a pin is on.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum SheetSide {
@@ -323,18 +334,12 @@ impl FromSexpr for Sheet {
                 "property" => {
                     let mut property: Property = child.decode(ctx)?;
 
-                    if property.name.eq_ignore_ascii_case(SHEET_NAME_FIELD)
-                        || property.name.eq_ignore_ascii_case("Sheet name")
-                    {
-                        property.name = SHEET_NAME_FIELD.to_owned();
-                    } else if property.name.eq_ignore_ascii_case(SHEET_FILE_FIELD)
-                        || property.name.eq_ignore_ascii_case("Sheet file")
-                    {
+                    if let Some(name) = known_field_name(&property.name) {
+                        property.name = name.to_owned();
+                    }
+                    if property.name == SHEET_FILE_FIELD {
                         // File names are stored with forward slashes.
-                        property.name = SHEET_FILE_FIELD.to_owned();
                         property.value = property.value.replace('\\', "/");
-                    } else if property.name.eq_ignore_ascii_case(SHEET_REF_SUFFIX_FIELD) {
-                        property.name = SHEET_REF_SUFFIX_FIELD.to_owned();
                     }
 
                     sheet.properties.push(property);

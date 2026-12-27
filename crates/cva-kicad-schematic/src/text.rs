@@ -22,6 +22,21 @@ pub const INTERSHEET_REFS_FIELD: &str = "Intersheetrefs";
 /// The field of a label naming a net class for its net.
 pub const NET_CLASS_FIELD: &str = "Netclass";
 
+/// The name of a label's field that KiCad knows, however it is written.
+pub(crate) fn known_field_name(kind: LabelKind, name: &str) -> Option<&'static str> {
+    let is = |other: &str| name.eq_ignore_ascii_case(other);
+    match () {
+        () if kind == LabelKind::Global
+            && (is(INTERSHEET_REFS_FIELD) || is("Intersheet References")) =>
+        {
+            Some(INTERSHEET_REFS_FIELD)
+        }
+        // KiCad used to save the name as it was shown.
+        () if name == "Net Class" => Some(NET_CLASS_FIELD),
+        () => None,
+    }
+}
+
 /// The shape of a label's flag (and, for the first five, its electrical direction).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum LabelShape {
@@ -330,21 +345,15 @@ impl Label {
                 "property" => {
                     let mut property: Property = child.decode(ctx)?;
 
-                    // A global label's intersheet references field comes first, under its
-                    // canonical name.
-                    if kind == LabelKind::Global
-                        && (property.name.eq_ignore_ascii_case(INTERSHEET_REFS_FIELD)
-                            || property.name.eq_ignore_ascii_case("Intersheet References"))
-                    {
-                        property.name = INTERSHEET_REFS_FIELD.to_owned();
+                    if let Some(name) = known_field_name(kind, &property.name) {
+                        property.name = name.to_owned();
+                    }
+
+                    // A global label's intersheet references field comes first.
+                    if kind == LabelKind::Global && property.name == INTERSHEET_REFS_FIELD {
                         label.properties.retain(|p| p.name != INTERSHEET_REFS_FIELD);
                         label.properties.insert(0, property);
                     } else {
-                        // KiCad used to save the name as it was shown.
-                        if property.name == "Net Class" {
-                            property.name = NET_CLASS_FIELD.to_owned();
-                        }
-
                         label.properties.push(property);
                     }
                 }

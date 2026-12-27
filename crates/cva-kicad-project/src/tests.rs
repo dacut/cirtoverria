@@ -526,6 +526,31 @@ fn normalize_refreshes_references_and_prunes_instances() {
 }
 
 #[test]
+fn the_last_instance_for_a_path_counts() {
+    // Whichever projects they are for, and with or without KiCad's virtual root.
+    let (a, b) = (format!("/{}/{}", u(1), u(0xa)), format!("/{}/{}", u(1), u(0xb)));
+    let with_root = format!("/{}{a}", Uuid::NIL);
+    let instances = [
+        ("demo", &*a, "R1", 1),
+        ("x", &b, "R2", 2),
+        ("x", &with_root, "R3", 3),
+        ("y", &b, "R4", 4),
+    ];
+    let mut project = load(&two_uses(&resistor(0x100, "R?", &instances)));
+    let found = |project: &Project| -> Vec<(String, i32)> {
+        let [symbol] = &symbols(project, "sub/child.kicad_sch")[..] else { panic!("one symbol") };
+        let instances = symbol.instances.iter().flat_map(|project| &project.paths);
+        let mut found: Vec<_> = instances.map(|i| (i.reference.clone(), i.unit)).collect();
+        found.sort();
+        found
+    };
+    let expected = [("R3".to_owned(), 3), ("R4".to_owned(), 4)];
+    assert_eq!(found(&project), expected);
+    project.normalize();
+    assert_eq!(found(&project), expected);
+}
+
+#[test]
 fn missing_instances_are_added_on_load() {
     // An instance only for a sheet that no longer uses this file, in another project's name.
     let stale = format!("/{}/{}", u(1), u(0xc));
@@ -821,7 +846,7 @@ fn legacy_instances_migrate_in_every_root() {
     let body = format!(
         "{}(symbol_instances (path \"/{}\" (reference \"R7\") (unit 2)))
          (sheet_instances (path \"/\" (page \"4\")))",
-        resistor(0x21, "R?", &[]),
+        resistor(0x21, "R?", &[("x", &format!("/{}/{}", Uuid::NIL, u(0x50)), "R8", 1)]),
         u(0x21)
     );
 
@@ -833,7 +858,9 @@ fn legacy_instances_migrate_in_every_root() {
     assert_eq!(project.hierarchy[0].page, "4");
     let symbol = &symbols(&project, "b.kicad_sch")[0];
     assert_eq!(symbol.reference(), Some("R7"));
-    let instance = &symbol.instances.last().unwrap().paths[0];
+    // It replaces what there was for this path.
+    let instances: Vec<_> = symbol.instances.iter().flat_map(|project| &project.paths).collect();
+    let [instance] = instances[..] else { panic!("one instance: {instances:?}") };
     assert_eq!(
         (&instance.path, instance.reference.as_str(), instance.unit),
         (&path(&[0x50]), "R7", 2)

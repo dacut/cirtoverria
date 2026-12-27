@@ -46,7 +46,7 @@ pub use {
     files::{
         DirectoryFiles, FileError, FileErrorKind, FileSource, FileStore, MemoryFiles, into_text,
     },
-    hierarchy::{SheetPath, compare_page_numbers, strip_virtual_root},
+    hierarchy::{SheetPath, compare_page_numbers, find_symbol_instance, strip_virtual_root},
     loader::ProjectLoader,
     project_file::{ProjectFile, TopLevelSheet},
 };
@@ -336,8 +336,9 @@ impl Project {
     }
 
     /// Does what [`rebuild_hierarchy`](Self::rebuild_hierarchy) does, but stops if there is not
-    /// enough `memory`.
-    fn rebuild_hierarchy_within(&mut self, memory: &Budget) -> Result<(), OverBudget> {
+    /// enough `memory`, and then leaves the hierarchy as it was. Each use of a sheet has a copy of
+    /// its name, so in files with many uses, a small change can take a lot.
+    pub fn rebuild_hierarchy_within(&mut self, memory: &Budget) -> Result<(), OverBudget> {
         // KiCad keeps the top-level sheets on a virtual root and visits them as it does any
         // sheets: all are at the origin, so in UUID order.
         let mut roots = self.top_level_sheets();

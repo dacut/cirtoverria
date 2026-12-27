@@ -2,7 +2,7 @@
 
 use {
     cva_kicad_common::{Uuid, str_num_cmp},
-    cva_kicad_schematic::InstancePath,
+    cva_kicad_schematic::{InstancePath, PlacedSymbol},
     std::cmp::Ordering,
 };
 
@@ -51,6 +51,18 @@ pub fn strip_virtual_root(path: &InstancePath) -> &[Uuid] {
         Some((first, rest)) if first.is_nil() => rest,
         _ => &path.0,
     }
+}
+
+/// Finds what is recorded for a symbol in one use of its sheet: the index in
+/// [`PlacedSymbol::instances`], and the one in its
+/// [`paths`](cva_kicad_schematic::ProjectInstances::paths). The name of the project does not
+/// matter. In a project that was [repaired](crate::Project::repair), there is only one.
+pub fn find_symbol_instance(symbol: &PlacedSymbol, path: &InstancePath) -> Option<(usize, usize)> {
+    let path = strip_virtual_root(path);
+    symbol.instances.iter().enumerate().find_map(|(index, project)| {
+        let mut paths = project.paths.iter();
+        Some((index, paths.position(|i| strip_virtual_root(&i.path) == path)?))
+    })
 }
 
 /// Orders sheet paths as KiCad's `SCH_SHEET_LIST::SortByPageNumbers` does: by page number, then

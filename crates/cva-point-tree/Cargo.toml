@@ -1,0 +1,12 @@
+[package]
+name = "cva-point-tree"
+description = "A tree of points that finds those on a line without looking at all others"
+keywords = ["geometry", "spatial", "index", "points"]
+categories = ["algorithms", "data-structures"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true

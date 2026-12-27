@@ -1,0 +1,525 @@
+//! A project that several people edit.
+
+use {
+    crate::{
+        Command, Edit, NewItem, Rejection, Request,
+        editor::{Change, Editor, Known, Part},
+        geometry::{for_each_position, is_in_range},
+        stretch::move_connected,
+        tidy::tidy,
+    },
+    cva_kicad_common::{Budget, Point, Property, Uuid, unescape},
+    cva_kicad_net_name::escape_net_name,
+    cva_kicad_project::{Project, strip_virtual_root},
+    cva_kicad_schematic::{
+        INTERSHEET_REFS_FIELD, InstancePath, Item, Junction, LabelKind, Line, NoConnect,
+        SHEET_FILE_FIELD, SHEET_NAME_FIELD, SHEET_REF_SUFFIX_FIELD, SYMBOL_FIELDS, Schematic,
+    },
+    std::collections::{HashMap, HashSet, VecDeque},
+};
+
+/// How many edits each author can undo, or do again.
+const MAX_UNDO: usize = 200;
+
+/// About how much memory the edits can take that each author can undo, or do again. One can take a
+/// lot, such as when somebody moves all of a large sheet, or deletes it.
+const MAX_UNDO_BYTES: usize = 1 << 26;
+
+/// For how many commands it is known what came of them.
+const MAX_REMEMBERED: usize = 4_096;
+
+/// What a command did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Applied {
+    /// The document's revision since the command. It is the one from before if nothing changed.
+    pub revision: u64,
+
+    /// The file of the schematic that changed, if one did.
+    pub file: Option<String>,
+}
+
+/// A project that several people edit. It carries out their commands one after another.
+///
+/// The same commands on the same project always lead to the same result, so a list of them is
+/// enough to restore it.
+#[derive(Clone, Debug)]
+pub struct Document {
+    project: Project,
+    revision: u64,
+    histories: HashMap<Uuid, History>,
+
+    /// What came of the last commands, by their IDs, the oldest first in `remembered`.
+    outcomes: HashMap<Uuid, Result<Applied, Rejection>>,
+    remembered: VecDeque<Uuid>,
+
+    /// Stands for what is in each file that was edited. If it is the same, so are the items.
+    states: HashMap<String, u64>,
+    last_state: u64,
+
+    /// What is known of each file besides what is in it. This includes all IDs that something has
+    /// or had. New items cannot have them, since undo can bring back what is gone, and what others
+    /// added must not be in its way.
+    known: HashMap<String, Known>,
+
+    max_hierarchy_bytes: u64,
+}
+
+/// What an author can undo and redo, the last one at the end.
+#[derive(Clone, Debug, Default)]
+struct History {
+    undo: Entries,
+    redo: Entries,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Entries(VecDeque<Entry>);
+
+impl Entries {
+    /// Adds the last one, and drops the oldest if there are too many, or if they take too much
+    /// memory. The last one always stays.
+    fn push(&mut self, entry: Entry) {
+        self.0.push_back(entry);
+        let mut bytes: usize = self.0.iter().map(|entry| entry.bytes).sum();
+        while self.0.len() > MAX_UNDO || (bytes > MAX_UNDO_BYTES && self.0.len() > 1) {
+            bytes -= self.0.pop_front().map_or(0, |entry| entry.bytes);
+        }
+    }
+}
+
+/// What one command changed.
+#[derive(Clone, Debug)]
+struct Entry {
+    file: String,
+    changes: Vec<Change>,
+
+    /// About how much memory the changes take.
+    bytes: usize,
+
+    /// The [state](Document::states) of the file before and after.
+    before: u64,
+    after: u64,
+}
+
+impl Entry {
+    fn new(file: &str, changes: Vec<Change>, before: u64, after: u64) -> Self {
+        let bytes = changes.iter().map(Change::memory).sum();
+        Self { file: file.to_owned(), changes, bytes, before, after }
+    }
+}
+
+impl Document {
+    /// A document that nobody has edited yet, with revision 0.
+    pub fn new(mut project: Project) -> Self {
+        project.schematics.values_mut().for_each(put_in_one_group);
+        let schematics = project.schematics.iter();
+        let known = schematics.map(|(file, found)| (file.clone(), Known::new(found)));
+        let known = known.collect();
+        Self {
+            project,
+            revision: 0,
+            histories: HashMap::new(),
+            outcomes: HashMap::new(),
+            remembered: VecDeque::new(),
+            states: HashMap::new(),
+            last_state: 0,
+            known,
+            max_hierarchy_bytes: u64::MAX,
+        }
+    }
+
+    /// Limits about how much memory the project's [hierarchy](Project::hierarchy) can take. An edit
+    /// after which it would take more is [rejected](Rejection::TooLarge). Without this, there is no
+    /// limit, and a new name for a sheet in a file with many uses can take a lot.
+    ///
+    /// All others that work on the same commands need the same limit, or else they can end up with
+    /// something different. It should be enough for the project as it is.
+    pub fn with_max_hierarchy_bytes(mut self, bytes: u64) -> Self {
+        self.max_hierarchy_bytes = bytes;
+        self
+    }
+
+    /// The project as it is now.
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// How many commands have changed the project.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Carries out a command. If it is rejected, nothing has changed.
+    ///
+    /// A command that was sent before is not carried out again; this returns what came of it then.
+    /// That is known for the last 4,096 commands.
+    pub fn apply(&mut self, request: &Request) -> Result<Applied, Rejection> {
+        if let Some(outcome) = self.outcomes.get(&request.id) {
+            return outcome.clone();
+        }
+        let outcome = match &request.command {
+            Command::Edit { sheet, edit } => self.edit(request, sheet, edit),
+            Command::Undo => self.go_back(request, false),
+            Command::Redo => self.go_back(request, true),
+            Command::Forget => {
+                self.histories.remove(&request.author);
+                Ok(None)
+            }
+        };
+        let outcome = outcome.map(|file| Applied { revision: self.revision, file });
+
+        if self.remembered.len() == MAX_REMEMBERED
+            && let Some(oldest) = self.remembered.pop_front()
+        {
+            self.outcomes.remove(&oldest);
+        }
+        self.remembered.push_back(request.id);
+        self.outcomes.insert(request.id, outcome.clone());
+        outcome
+    }
+
+    /// Edits a sheet. Returns the file that changed, if one did.
+    fn edit(
+        &mut self,
+        request: &Request,
+        sheet: &InstancePath,
+        edit: &Edit,
+    ) -> Result<Option<String>, Rejection> {
+        let path = strip_virtual_root(sheet);
+        let found = self.project.hierarchy.iter().find(|found| found.path.0 == path);
+        let file = found.ok_or(Rejection::NoSuchSheet)?.file.clone();
+        let changes = self.change(&file, request.id, |editor| {
+            carry_out(editor, sheet, edit)?;
+            tidy(editor)
+        })?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+
+        self.last_state += 1;
+        let after = self.last_state;
+        let before = self.states.insert(file.clone(), after).unwrap_or(0);
+        let history = self.histories.entry(request.author).or_default();
+        history.redo.0.clear();
+        history.undo.push(Entry::new(&file, changes, before, after));
+        Ok(Some(file))
+    }
+
+    /// Reverses the last of an author's edits, or the last one that they reversed.
+    fn go_back(&mut self, request: &Request, is_redo: bool) -> Result<Option<String>, Rejection> {
+        let history = self.histories.get_mut(&request.author).ok_or(Rejection::NothingLeft)?;
+        let entries = if is_redo { &mut history.redo } else { &mut history.undo };
+        // If this one does not work, the next time is for the one before it.
+        let Entry { file, changes, before, after, .. } =
+            entries.0.pop_back().ok_or(Rejection::NothingLeft)?;
+        // Nobody sees a file that is not in use, so nothing in it is changed.
+        self.project.ordinal_path(&file).ok_or(Rejection::NoSuchSheet)?;
+        if !changes.iter().filter_map(Change::sheet).all(|s| self.project.is_path_in_hierarchy(s)) {
+            return Err(Rejection::NoSuchSheet);
+        }
+
+        // If nothing else has changed since, this leads back to exactly what was there.
+        let current = self.states.get(&file).copied().unwrap_or(0);
+        let is_exact = current == after;
+        let reversed = self.change(&file, request.id, |editor| {
+            editor.reverse_all(&changes)?;
+            if is_exact { Ok(()) } else { tidy(editor) }
+        })?;
+        if reversed.is_empty() {
+            return Ok(None);
+        }
+
+        let after = if is_exact {
+            before
+        } else {
+            self.last_state += 1;
+            self.last_state
+        };
+        self.states.insert(file.clone(), after);
+        let history = self.histories.entry(request.author).or_default();
+        let entries = if is_redo { &mut history.undo } else { &mut history.redo };
+        // This can take more than what it reverses, such as if others have changed it since.
+        entries.push(Entry::new(&file, reversed, current, after));
+        Ok(Some(file))
+    }
+
+    /// Changes a file, or leaves it as it is if `change` fails.
+    fn change(
+        &mut self,
+        file: &str,
+        command: Uuid,
+        change: impl FnOnce(&mut Editor<'_>) -> Result<(), Rejection>,
+    ) -> Result<Vec<Change>, Rejection> {
+        let sheets = self.project.hierarchy.iter().filter(|sheet| sheet.file == file);
+        let paths = sheets.map(|sheet| sheet.path.0.clone()).collect();
+        let schematic = self.project.schematics.get_mut(file).ok_or(Rejection::NoSuchSheet)?;
+        let known = self.known.get_mut(file).ok_or(Rejection::NoSuchSheet)?;
+        let mut editor = Editor::new(schematic, paths, known, command, self.revision);
+        let is_too_large = editor.is_too_large();
+        let done = if is_too_large { Err(Rejection::TooLarge) } else { change(&mut editor) };
+        if let Err(error) = done {
+            editor.roll_back();
+            return Err(error);
+        }
+        let before = editor.affects_hierarchy().then(|| editor.before());
+        let changes = editor.finish();
+        if let Some(before) = before {
+            let memory = Budget::new(self.max_hierarchy_bytes);
+            if self.project.rebuild_hierarchy_within(&memory).is_err() {
+                if let Some(schematic) = self.project.schematics.get_mut(file) {
+                    schematic.items = known.go_back(before);
+                }
+                return Err(Rejection::TooLarge);
+            }
+        }
+        self.revision += u64::from(!changes.is_empty());
+        Ok(changes)
+    }
+}
+
+/// Leaves each item in only one group, and once. KiCad does the same when it reads a file: the last
+/// group with an item has it.
+fn put_in_one_group(schematic: &mut Schematic) {
+    let mut seen = HashSet::new();
+    for item in schematic.items.iter_mut().rev() {
+        if let Item::Group(group) = item {
+            group.members.retain(|&member| seen.insert(member));
+        }
+    }
+}
+
+fn carry_out(editor: &mut Editor<'_>, sheet: &InstancePath, edit: &Edit) -> Result<(), Rejection> {
+    match edit {
+        Edit::Move { items, by, keep_connected } => {
+            let items = editor.with_members(items)?;
+            if *by == Point::ORIGIN {
+                return Ok(());
+            }
+            if *keep_connected {
+                return move_connected(editor, &items, *by);
+            }
+            items.into_iter().try_for_each(|id| editor.shift(id, Part::Whole, *by))
+        }
+        Edit::Delete { items } => {
+            let items = editor.with_members(items)?;
+            items.into_iter().try_for_each(|id| editor.remove(id))
+        }
+        Edit::Add { items } => items.iter().try_for_each(|item| {
+            let mut item = new_item(item);
+            let id = item.uuid().copied().unwrap_or(Uuid::NIL);
+            if id.is_derived() || !editor.is_free(id) {
+                return Err(Rejection::IdTaken(id));
+            }
+            let mut is_too_far = false;
+            for_each_position(&mut item, &mut |point| is_too_far |= !is_in_range(*point));
+            if is_too_far {
+                return Err(Rejection::TooFar);
+            }
+            // Nobody could see a line without a length, or select it.
+            let is_empty = matches!(&item, Item::Line(line) if line.start == line.end);
+            if is_empty { Ok(()) } else { editor.add(item) }
+        }),
+        Edit::SetField { item, name, value } => set_field(editor, sheet, *item, name, value),
+        Edit::SetText { item, text } => {
+            check_text(text)?;
+            // Cells of tables are not found here.
+            let is_label = matches!(editor.item(*item), Ok(Item::Label(_)));
+            if is_label && text.trim().is_empty() {
+                return Err(Rejection::NotAllowed("a label needs a name"));
+            }
+            if is_label && text.contains(['\r', '\n']) {
+                return Err(Rejection::NotAllowed("a label has only one line"));
+            }
+            // KiCad writes them like this as well.
+            let text = if is_label {
+                escape_net_name(text)
+            } else {
+                text.replace("\r\n", "\n").replace('\r', "\n")
+            };
+            editor.set_text(*item, text)
+        }
+    }
+}
+
+fn new_item(item: &NewItem) -> Item {
+    match *item {
+        NewItem::Line { id: uuid, kind, start, end } => {
+            Item::Line(Line { kind, start, end, uuid, ..Line::default() })
+        }
+        NewItem::Junction { id: uuid, position } => {
+            Item::Junction(Junction { position, uuid, ..Junction::default() })
+        }
+        NewItem::NoConnect { id: uuid, position } => {
+            Item::NoConnect(NoConnect { position, uuid, ..NoConnect::default() })
+        }
+    }
+}
+
+/// Whether KiCad can read a text from a file. It would leave out what comes after this character,
+/// so a label could get the name of another.
+fn check_text(text: &str) -> Result<(), Rejection> {
+    if text.contains('\0') {
+        return Err(Rejection::NotAllowed("a text cannot have a character with the code zero"));
+    }
+    Ok(())
+}
+
+/// Whether a text has any of these characters, or escapes that stand for them. What escapes stand
+/// for can make up others. Nobody needs many of those, so if there are, this says that it has.
+fn has_any(text: &str, characters: &[char]) -> bool {
+    let mut text = text.to_owned();
+    for _ in 0..8 {
+        if text.contains(characters) {
+            return true;
+        }
+        let next = unescape(&text);
+        if next == text {
+            return false;
+        }
+        text = next;
+    }
+    true
+}
+
+/// Whether a field can have a value, by the rules of KiCad's `FIELD_VALIDATOR`.
+fn check_characters(item: &Item, name: &str, value: &str) -> Result<(), Rejection> {
+    check_text(value)?;
+    if value.contains(['\r', '\n', '\t']) {
+        return Err(Rejection::NotAllowed("a field has only one line, without tabs"));
+    }
+    match item {
+        // Around a reference, they do not matter.
+        Item::Symbol(_) if name == SYMBOL_FIELDS[0] && value.trim().contains(' ') => {
+            Err(Rejection::NotAllowed("a reference cannot have spaces"))
+        }
+        Item::Sheet(_) if name == SHEET_NAME_FIELD && value.contains('/') => {
+            Err(Rejection::NotAllowed("the name of a sheet cannot have a slash"))
+        }
+        Item::Sheet(_)
+            if name == SHEET_REF_SUFFIX_FIELD
+                && has_any(value, &[' ', '?', ',', '\r', '\n', '\t']) =>
+        {
+            Err(Rejection::NotAllowed("this suffix cannot have spaces, question marks, or commas"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn set_field(
+    editor: &mut Editor<'_>,
+    sheet: &InstancePath,
+    id: Uuid,
+    name: &str,
+    value: &Option<String>,
+) -> Result<(), Rejection> {
+    let item = editor.item(id)?;
+    let (own_fields, fields): (&[&str], _) = match item {
+        Item::Symbol(symbol) => (&SYMBOL_FIELDS, &symbol.properties),
+        Item::Sheet(sheet) => (&[SHEET_NAME_FIELD, SHEET_FILE_FIELD], &sheet.properties),
+        Item::Label(label) if label.kind == LabelKind::Global => {
+            (&[INTERSHEET_REFS_FIELD], &label.properties)
+        }
+        Item::Label(label) => (&[], &label.properties),
+        _ => return Err(Rejection::NotAllowed("this has no fields")),
+    };
+    if name.trim().is_empty() {
+        return Err(Rejection::NotAllowed("a field needs a name"));
+    }
+    check_text(name)?;
+    let is_there = fields.iter().any(|field| field.name == name);
+    // Otherwise, a field that is there would be lost once the file is read again.
+    let known = if is_there { Some(name) } else { item.field_name(name) };
+    let name = known.ok_or(Rejection::NotAllowed("KiCad does not read this as a field"))?;
+    if matches!(item, Item::Sheet(_)) && name == SHEET_FILE_FIELD {
+        return Err(Rejection::NotAllowed("the file of a sheet cannot be changed here"));
+    }
+    let Some(value) = value else {
+        if own_fields.contains(&name) {
+            return Err(Rejection::NotAllowed("this field cannot be removed"));
+        }
+        return editor.set_field(id, name, None);
+    };
+    check_characters(item, name, value)?;
+    if matches!(item, Item::Symbol(_)) && name == SYMBOL_FIELDS[0] {
+        if value.trim().is_empty() {
+            return Err(Rejection::NotAllowed("a symbol needs a reference"));
+        }
+        // Each use of the sheet has its own. The field is set from the first when saving.
+        return editor.set_reference(id, sheet, value.trim().to_owned());
+    }
+    if matches!(item, Item::Sheet(_)) && name == SHEET_NAME_FIELD && value.trim().is_empty() {
+        return Err(Rejection::NotAllowed("a sheet needs a name"));
+    }
+    let field = match fields.iter().find(|field| field.name == name) {
+        Some(field) => Property { value: value.clone(), ..field.clone() },
+        None => {
+            // Somebody can still show it, and place it where there is room.
+            let mut position = None;
+            for_each_position(&mut item.clone(), &mut |point| {
+                position = position.or(Some(*point));
+            });
+            let position = position.unwrap_or_default();
+            Property { position, hidden: true, ..Property::new(name, value.clone()) }
+        }
+    };
+    editor.set_field(id, name, Some(field))
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        cva_kicad_project::{LoadOptions, MemoryFiles},
+        cva_kicad_schematic::LineKind,
+    };
+
+    /// Each time, a dot appears and wires are split, and then it is undone.
+    #[test]
+    fn what_commands_make_up_is_not_kept() {
+        let mut files = MemoryFiles::new();
+        files.insert("demo.kicad_pro", "{}");
+        let sheet = r#"(kicad_sch (version 20261123) (generator "eeschema")
+            (uuid "5c0f6ac6-5e0c-4c8c-9a6b-2f8d3b3f6a7e") (paper "A4") (lib_symbols)
+            (wire (pts (xy 0 0) (xy 20 0)) (uuid "00000000-0000-0000-0000-000000000001"))
+            (sheet_instances (path "/" (page "1"))))"#;
+        files.insert("demo.kicad_sch", sheet);
+        let project = Project::load(&files, "demo.kicad_pro", &LoadOptions::default()).unwrap();
+        let mut document = Document::new(project);
+        let sheet = document.project().hierarchy[0].path.clone();
+        let id = |number: u128| Uuid(number.to_be_bytes());
+        let mut made_up: HashSet<Uuid> = HashSet::new();
+        for number in 0..10 {
+            let (start, end) = (Point::from_mm(5.0, 0.0), Point::from_mm(5.0, 5.0));
+            let wire = NewItem::Line { id: id(100 + number), kind: LineKind::Wire, start, end };
+            let edit = Edit::Add { items: vec![wire] };
+            // Even if somebody gives a command the ID of another.
+            document.outcomes.clear();
+            let edit = Command::Edit { sheet: sheet.clone(), edit };
+            document.apply(&Request { id: id(50), author: id(1), command: edit }).unwrap();
+            let items = document.project().schematics["demo.kicad_sch"].items.iter();
+            made_up.extend(items.filter_map(Item::uuid).copied().filter(|id| id.is_derived()));
+            let undo = Request { id: id(200 + number), author: id(1), command: Command::Undo };
+            document.apply(&undo).unwrap();
+        }
+        // A dot, and the other part of the wire.
+        assert_eq!(made_up.len(), 2 * 10);
+        // The file, its wire, and what was added.
+        assert_eq!(document.known["demo.kicad_sch"].count_ids(), 2 + 10);
+    }
+
+    /// This is for what can be undone, and also for what was.
+    #[test]
+    fn the_oldest_are_dropped() {
+        let mut entries = Entries::default();
+        let entry = |bytes, after| Entry { bytes, ..Entry::new("", Vec::new(), 0, after) };
+        let numbers =
+            |entries: &Entries| -> Vec<u64> { entries.0.iter().map(|entry| entry.after).collect() };
+        (0..210).for_each(|number| entries.push(entry(0, number)));
+        assert_eq!(numbers(&entries), Vec::from_iter(10..210));
+        entries.push(entry(MAX_UNDO_BYTES, 210));
+        assert_eq!(numbers(&entries), Vec::from_iter(11..=210));
+        entries.push(entry(1, 211));
+        assert_eq!(numbers(&entries), [211]);
+        entries.push(entry(MAX_UNDO_BYTES + 1, 212));
+        assert_eq!(numbers(&entries), [212]);
+    }
+}

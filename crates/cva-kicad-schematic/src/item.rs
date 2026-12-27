@@ -3,7 +3,8 @@
 use {
     crate::{
         BusEntry, Group, Image, Junction, Label, LabelKind, Line, LineKind, NoConnect,
-        PlacedSymbol, RuleArea, Shape, ShapeKind, Sheet, Table, Text, TextBox,
+        PlacedSymbol, RuleArea, SYMBOL_FIELDS, Shape, ShapeKind, Sheet, Table, Text, TextBox,
+        sheet, symbol::LEGACY_SIM_FIELDS, text,
     },
     cva_kicad_common::{InvalidItem, Uuid},
     cva_kicad_sexpr::{Context, DecodeError, EncodeError, FromSexpr, ListDecoder, ToSexpr, Value},
@@ -78,6 +79,20 @@ impl Item {
                 | "group"
         ) || Shape::HEADS.contains(&head)
             || LabelKind::from_head(head).is_some()
+    }
+
+    /// The name that a field of this item has once it is read from a file, or `None` if it is not
+    /// read as a field. KiCad knows some fields however their names are written, such as
+    /// `Sheet name` for `Sheetname`.
+    pub fn field_name<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let known = match self {
+            Self::Symbol(_) if LEGACY_SIM_FIELDS.contains(&name) => return None,
+            Self::Symbol(_) => SYMBOL_FIELDS.into_iter().find(|n| n.eq_ignore_ascii_case(name)),
+            Self::Sheet(_) => sheet::known_field_name(name),
+            Self::Label(label) => text::known_field_name(label.kind, name),
+            _ => None,
+        };
+        Some(known.unwrap_or(name))
     }
 
     /// The item's UUID, if it has one.

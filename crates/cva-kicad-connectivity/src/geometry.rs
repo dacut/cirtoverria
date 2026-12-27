@@ -2,10 +2,7 @@
 //! (KiCad's `ExtractScreenFacts` and `BuildScreenIslands`).
 
 use {
-    crate::{
-        area::{Area, squared_distance},
-        points::PointTree,
-    },
+    crate::area::Area,
     cva_kicad_common::{Budget, OverBudget, Point, Property, Uuid},
     cva_kicad_design::Design,
     cva_kicad_net_class::ClassNames,
@@ -14,11 +11,9 @@ use {
         PlacedSymbol, RuleArea,
     },
     cva_kicad_symbol::{Pin, PinType, Symbol},
+    cva_point_tree::{PointTree, Position, squared_distance},
     std::collections::{BTreeMap, BTreeSet, HashMap},
 };
-
-/// A position in KiCad's internal units.
-pub(crate) type Position = (i64, i64);
 
 /// What kind of item something is, for connectivity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -496,7 +491,8 @@ fn add_points_inside(
         Some(((a.min(b), a.max(b)), index))
     }));
     segments.sort_unstable();
-    let tree = PointTree::new(points.keys().copied(), budget)?;
+    let _tree_loan = budget.lend(PointTree::max_size(points.len()))?;
+    let tree = PointTree::new(points.keys().copied());
     let mut points: Vec<&mut Vec<Port>> = points.values_mut().collect();
     let mut inside = Vec::new();
 
