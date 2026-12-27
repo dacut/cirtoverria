@@ -4,15 +4,18 @@ mod common;
 
 use {
     common::{
-        Desk, Random, Touching, are_joined, assert_same, at, blank, dot, entry, id, is_unclear,
-        label, line, load, locked, marker, nets, resistor, saved, torn, wire,
+        Desk, FILE, Random, Touching, are_joined, assert_same, at, blank, dot, entry, id,
+        is_unclear, label, line, load, locked, marker, nets, resistor, saved, torn, wire,
     },
     cva_kicad_common::{Point, Uuid},
-    cva_kicad_edit::{Command, Edit, NewItem, Rejection},
-    cva_kicad_schematic::{Item, LineKind},
+    cva_kicad_edit::{Command, Edit, NewItem, Rejection, Turn},
+    cva_kicad_schematic::{Item, LabelKind, LineKind, Mirror},
     std::{
         env,
-        sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicU64, AtomicUsize, Ordering},
+        },
         thread,
     },
 };
@@ -63,7 +66,7 @@ fn random_edit(desk: &Desk, random: &mut Random, number: u32) -> Edit {
     let mut place = || at(random.within(0, SIZE), random.within(0, SIZE));
     let (a, b) = (place(), place());
     let new = id((1 << 90) + u128::from(number));
-    match random.within(0, 11) {
+    match random.within(0, 15) {
         0..4 => {
             // Mostly horizontal or vertical.
             let end = match random.within(0, 4) {
@@ -81,6 +84,31 @@ fn random_edit(desk: &Desk, random: &mut Random, number: u32) -> Edit {
             let value = (random.within(0, 2) > 0).then(|| number.to_string());
             let name = if random.within(0, 1) == 0 { "Value" } else { "Note" }.to_owned();
             Edit::SetField { item: id(random.within(1, 3) as u128), name, value }
+        }
+        8 => {
+            let turns = [Turn::Left, Turn::Right, Turn::Sideways, Turn::UpsideDown];
+            let turn = turns[random.within(0, 3) as usize];
+            Edit::Turn { items: some_items(desk, random), turn }
+        }
+        9 => {
+            let kinds = [LabelKind::Local, LabelKind::Global, LabelKind::Hierarchical];
+            let kind = kinds[random.within(0, 2) as usize];
+            let rotation = random.within(0, 3) * 90;
+            let label =
+                NewItem::Label { id: new, kind, text: "A".to_owned(), position: a, rotation };
+            Edit::Add { items: vec![label] }
+        }
+        10 => {
+            // Some have the same name, but are different.
+            let mut definition = desk.document.project().schematics[FILE].lib_symbols[0].clone();
+            definition.name = format!("Lib:{}", random.within(0, 1));
+            definition.in_bom = random.within(0, 1) == 0;
+            let (definition, unit) = (Arc::new(definition), 1);
+            let mirror = [Mirror::None, Mirror::X, Mirror::Y][random.within(0, 2) as usize];
+            let rotation = random.within(0, 3) * 90;
+            let symbol =
+                NewItem::Symbol { id: new, definition, unit, position: a, rotation, mirror };
+            Edit::Add { items: vec![symbol] }
         }
         _ => {
             let by = at(random.within(-3, 3), random.within(-3, 3));
@@ -140,7 +168,7 @@ fn all_edits_of_one_person_can_be_undone() {
             let edit = random_edit(&desk, &mut random, number);
             let before = desk.saved();
             match desk.try_edit(edit) {
-                Ok(applied) if applied.file.is_some() => states.push(desk.saved()),
+                Ok(applied) if !applied.files.is_empty() => states.push(desk.saved()),
                 _ => assert_same(&desk.saved(), &before),
             }
             check_tidy(&desk, seed);
@@ -164,10 +192,11 @@ fn the_same_commands_lead_to_the_same_document() {
         let mut desk = Desk::new(&start_with_groups(seed));
         for number in 0..80 {
             let author = random.within(1, 3) as u128;
-            let command = match random.within(0, 30) {
+            let command = match random.within(0, 32) {
                 0..10 => Command::Undo,
                 10..15 => Command::Redo,
                 15 => Command::Forget,
+                16 | 17 => Command::Annotate { sheet: None, reset: random.within(0, 2) == 0 },
                 _ => {
                     let edit = random_edit(&desk, &mut random, number);
                     Command::Edit { sheet: desk.sheet.clone(), edit }

@@ -104,7 +104,7 @@ impl Batch {
         let mut apply = |request: &Request| {
             check_writable(document.project(), &request.command, is_whole)?;
             let applied = document.apply(request).map_err(|rejection| rejection.to_string())?;
-            changed.extend(applied.file);
+            changed.extend(applied.files);
             Ok(())
         };
         let outcomes = requests.iter().map(&mut apply).collect();
@@ -163,7 +163,10 @@ fn check_writable(project: &Project, command: &Command, is_whole: bool) -> Resul
     };
     let mut changes: Vec<_> = match command {
         _ if is_whole => project.schematics.iter().collect(),
-        Command::Edit { sheet, .. } => of_sheet(sheet).into_iter().collect(),
+        Command::Edit { sheet, .. } | Command::Annotate { sheet: Some(sheet), .. } => {
+            of_sheet(sheet).into_iter().collect()
+        }
+        Command::Annotate { sheet: None, .. } => project.schematics.iter().collect(),
         // Those were possible before.
         _ => Vec::new(),
     };

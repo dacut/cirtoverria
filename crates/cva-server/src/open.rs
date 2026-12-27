@@ -17,7 +17,7 @@ use {
     },
     tokio::{
         sync::{
-            Semaphore,
+            Semaphore, SemaphorePermit,
             mpsc::{UnboundedSender, unbounded_channel},
             watch,
         },
@@ -102,6 +102,11 @@ impl Projects {
             return Err(error.clone());
         }
         Ok(project)
+    }
+
+    /// Waits for a turn to work on something that takes as much as an edit.
+    pub(crate) async fn turn(&self) -> Option<SemaphorePermit<'_>> {
+        self.0.editing.acquire().await.ok()
     }
 
     /// Gives a project, which may still be loading, after starting its task if there is none.

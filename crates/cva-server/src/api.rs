@@ -1,7 +1,15 @@
 //! Ordinary requests.
 
 use {
-    crate::{Server, error::ApiError, item::item_info, open::OpenProject},
+    crate::{
+        Server,
+        commands::{read_item, wanted_symbol},
+        error::ApiError,
+        item::item_info,
+        load::{compute, design_options},
+        open::OpenProject,
+        preview::preview as draw_preview,
+    },
     axum::{
         Json,
         body::Bytes,
@@ -12,7 +20,7 @@ use {
     },
     cva_live::LiveProject,
     cva_protocol::{
-        DrawingInfo, DrawingKind, INSTANCE_HEADER, ItemInfo, PROTOCOL_VERSION, Permission,
+        DrawingInfo, DrawingKind, INSTANCE_HEADER, ItemInfo, NewItem, PROTOCOL_VERSION, Permission,
         Position, ProjectEntry, ProjectInfo, REVISION_HEADER, SessionInfo,
     },
     serde::{Deserialize, Serialize},
@@ -21,7 +29,7 @@ use {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProjectQuery {
-    project: String,
+    pub(crate) project: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -34,6 +42,18 @@ pub(crate) struct SceneQuery {
 pub(crate) struct ItemQuery {
     project: String,
     drawing: String,
+    item: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SymbolsQuery {
+    project: String,
+    search: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PreviewQuery {
+    project: String,
     item: String,
 }
 
@@ -155,10 +175,41 @@ pub(crate) async fn item(
 ) -> Result<Json<ItemInfo>, ApiError> {
     let ItemQuery { project, drawing, item } = parameters(query)?;
     let (latest, document) = server.projects.open(&project).await?.latest_with_document();
-    let Some(document) = document else {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "nothing can be edited here"));
-    };
+    let document = document.ok_or_else(cannot_edit)?;
     item_info(document.project(), &latest.live, &drawing, &item).map(Json)
+}
+
+fn cannot_edit() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "nothing can be edited here")
+}
+
+pub(crate) async fn symbols(
+    State(server): State<Server>,
+    query: Parameters<SymbolsQuery>,
+) -> Result<Response, ApiError> {
+    let SymbolsQuery { project, search } = parameters(query)?;
+    let (_, document) = server.projects.open(&project).await?.latest_with_document();
+    document.ok_or_else(cannot_edit)?;
+    Ok(json_response(json(&server.symbols.search(&project, search).await?)))
+}
+
+pub(crate) async fn preview(
+    State(server): State<Server>,
+    query: Parameters<PreviewQuery>,
+) -> Result<Response, ApiError> {
+    let PreviewQuery { project, item } = parameters(query)?;
+    let bad = |error: String| ApiError::new(StatusCode::BAD_REQUEST, error);
+    let item: NewItem = serde_json::from_str(&item).map_err(|error| bad(error.to_string()))?;
+    let (_, document) = server.projects.open(&project).await?.latest_with_document();
+    let settings = document.ok_or_else(cannot_edit)?.project().file.clone();
+    let wanted = wanted_symbol(&item).into_iter().collect();
+    let definitions = server.symbols.definitions(&project, wanted).await?;
+    let item = read_item(item, &definitions).map_err(bad)?;
+    let options = design_options(&server.limits);
+    let _turn = server.projects.turn().await;
+    let scene = compute(move || draw_preview(settings, item, &options)).await??;
+    let headers = [(header::CONTENT_TYPE, "application/octet-stream")];
+    Ok((headers, Bytes::from_owner(scene)).into_response())
 }
 
 pub(crate) fn position(position: cva_live::Position) -> Position {

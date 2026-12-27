@@ -104,6 +104,27 @@ fn without_pins(desk: &Desk, file: &str) -> Vec<Item> {
     items.filter(|item| !matches!(item, Item::Symbol(_))).cloned().collect()
 }
 
+/// Whether the middle of a symbol is on a wire.
+fn is_on_wire(items: &[Item], symbol: Uuid) -> bool {
+    let middle = items.iter().find_map(|item| match item {
+        Item::Symbol(found) if found.uuid == symbol => Some(found.position),
+        _ => None,
+    });
+    let Some(middle) = middle else { return false };
+    items.iter().any(|item| match item {
+        Item::Line(Line { kind: LineKind::Wire, start, end, .. }) => {
+            let is_within = |from: SchCoord, to: SchCoord, at: SchCoord| {
+                (from.min(to)..=from.max(to)).contains(&at)
+            };
+            // Slanted wires are rare, and not cut in KiCad's files.
+            (start.x == end.x || start.y == end.y)
+                && is_within(start.x, end.x, middle.x)
+                && is_within(start.y, end.y, middle.y)
+        }
+        _ => false,
+    })
+}
+
 /// Wires, buses, and dots, as they would be without a move.
 fn connections(schematic: &Schematic, by: Point) -> BTreeSet<(String, Point, Point)> {
     let back = |p: Point| Point::new(p.x - by.x, p.y - by.y);
@@ -160,6 +181,7 @@ fn sheets_that_kicad_saved_are_tidy() {
 fn what_is_dragged_stays_connected() {
     let failures = Mutex::new(Vec::new());
     let (count, joined, rejected) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    let cut = AtomicUsize::new(0);
     for_each_project(|shown, project| {
         let mut random = Random(shown.bytes().map(u64::from).sum());
         let sheets = sheets(&project);
@@ -175,13 +197,14 @@ fn what_is_dragged_stays_connected() {
             let items = items.filter(|item| !matches!(item, Item::Label(_)));
             let ids: Vec<Uuid> = items.filter_map(|item| item.uuid().copied()).collect();
             let Some(&item) = random.pick(&ids) else { continue };
+            let old_items = desk.document.project().schematics[&file].items.clone();
             let touching = Touching::new(&without_pins(&desk, &file));
             // In steps of KiCad's usual grid.
             let by = at(random.within(-20, 20) * 127, random.within(-20, 20) * 127);
             let by = Point::new(SchCoord(by.x.0 / 100), SchCoord(by.y.0 / 100));
             let edit = Edit::Move { items: vec![item], by, keep_connected: true };
             match desk.try_edit(edit) {
-                Ok(applied) if applied.file.is_none() => continue,
+                Ok(applied) if applied.files.is_empty() => continue,
                 Ok(_) => done += 1,
                 Err(_) => {
                     rejected.fetch_add(1, Ordering::Relaxed);
@@ -189,6 +212,18 @@ fn what_is_dragged_stays_connected() {
                 }
             }
             let after = nets(desk.document.project());
+            // A symbol with two pins on a wire is put into it, which is meant to separate things.
+            let new_items = &desk.document.project().schematics[&file].items;
+            let moved = new_items.iter().find(|new| new.uuid() == Some(&item)).cloned();
+            let with_moved = old_items.into_iter().map(|old| match &moved {
+                Some(moved) if old.uuid() == Some(&item) => moved.clone(),
+                _ => old,
+            });
+            if is_on_wire(&with_moved.collect::<Vec<_>>(), item) && !is_on_wire(new_items, item) {
+                cut.fetch_add(1, Ordering::Relaxed);
+                before = after;
+                continue;
+            }
             // The netlist leaves out what has no pin, such as most buses.
             let torn = touching.torn(&Touching::new(&without_pins(&desk, &file)));
             if !torn.is_empty() {
@@ -216,7 +251,9 @@ fn what_is_dragged_stays_connected() {
     let (count, joined, rejected) =
         (count.into_inner(), joined.into_inner(), rejected.into_inner());
     println!(
-        "dragged {count} things on sheets of KiCad, {joined} to others; {rejected} are locked"
+        "dragged {count} things on sheets of KiCad, {joined} to others, {} into wires; {rejected} \
+         are locked",
+        cut.into_inner()
     );
     let shown = failures.iter().take(MAX_SHOWN).cloned().collect::<Vec<_>>().join("\n");
     assert!(failures.is_empty(), "{} tore something:\n{shown}", failures.len());

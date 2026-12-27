@@ -632,6 +632,7 @@ dependencies = [
 name = "cva-kicad-edit"
 version = "0.1.0"
 dependencies = [
+ "cva-kicad-annotate",
  "cva-kicad-common",
  "cva-kicad-connectivity",
  "cva-kicad-design",
@@ -844,6 +845,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-kicad-symbol-search"
+version = "0.1.0"
+dependencies = [
+ "cva-kicad-symbol",
+]
+
+[[package]]
 name = "cva-kicad-text-vars"
 version = "0.1.0"
 dependencies = [
@@ -905,9 +913,12 @@ dependencies = [
  "cva-kicad-common",
  "cva-kicad-design",
  "cva-kicad-edit",
+ "cva-kicad-lib-table",
  "cva-kicad-project",
  "cva-kicad-scene-board",
  "cva-kicad-schematic",
+ "cva-kicad-symbol",
+ "cva-kicad-symbol-search",
  "cva-live",
  "cva-protocol",
  "cva-scene",

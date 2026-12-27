@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { Editor, type Mode } from "../src/editor.ts";
 import type { Overlay } from "../src/overlay.ts";
 import { ownersOf, pick, pickBox } from "../src/pick.ts";
-import type { Edit } from "../src/protocol.ts";
+import { type Placeable, UPRIGHT, itemAt, turned } from "../src/place.ts";
+import type { Edit, NewItem, Turn } from "../src/protocol.ts";
 import type { Geometry, Item, Scene, Shape } from "../src/scene.ts";
 import { anchorsOf, route, snap, toGrid } from "../src/snap.ts";
 import type { PointerInfo } from "../src/viewer.ts";
@@ -105,7 +106,10 @@ function start(sheet = SHEET) {
     overlays: [] as readonly Overlay[],
     selection: [] as readonly string[],
     mode: "select" as Mode,
+    chosen: [] as string[],
+    previews: [] as NewItem[],
   };
+  const drawn: ((scene: Scene) => void)[] = [];
   const answers: { done: () => void; refuse: () => void }[] = [];
   const editor = new Editor({
     edit(edit) {
@@ -117,9 +121,14 @@ function start(sheet = SHEET) {
     overlays: (overlays) => (seen.overlays = overlays),
     selection: (ids) => (seen.selection = ids),
     mode: (mode) => (seen.mode = mode),
+    choose: (type) => seen.chosen.push(type),
+    preview(item) {
+      seen.previews.push(item);
+      return new Promise((resolve) => drawn.push(resolve));
+    },
   });
   editor.show(sheet, true);
-  return { editor, seen, answers };
+  return { editor, seen, answers, drawn };
 }
 
 /** A pointer at a place on the grid. */
@@ -261,4 +270,128 @@ test("wires are drawn from one pin to a wire", () => {
   assert.equal(seen.mode, "wire");
   editor.key(press("Escape"));
   assert.deepEqual([seen.mode, seen.edits.length], ["select", 2]);
+});
+
+/** Where a corner of something goes when it is turned like this. */
+function after(turns: readonly Turn[], [x, y]: [number, number]): [number, number] {
+  for (const turn of turns) {
+    if (turn === "left") [x, y] = [y, -x];
+    else if (turn === "right") [x, y] = [-y, x];
+    else if (turn === "sideways") x = -x;
+    else y = -y;
+  }
+  return [x, y];
+}
+
+test("turning twice is the same as doing one after the other", () => {
+  const all = ["left", "right", "sideways", "upsideDown"] as const;
+  const label: Placeable = { type: "label", kind: "local", text: "A" };
+  for (const first of all) {
+    for (const second of all) {
+      for (const third of all) {
+        const turns = [first, second, third];
+        const { rotation, mirror } = turns.reduce(turned, UPRIGHT);
+        const steps: Turn[] = Array(rotation / 90).fill("left");
+        if (mirror) steps.push(mirror === "y" ? "sideways" : "upsideDown");
+        assert.deepEqual(after(steps, [1, 2]), after(turns, [1, 2]), turns.join(" "));
+
+        // The text of a label goes where its right side went.
+        const placed = itemAt(label, "", [0, 0], { rotation, mirror });
+        const [x, y] = after(turns, [1, 0]);
+        const angle = (Math.round((Math.atan2(-y, x) * 180) / Math.PI) + 360) % 360;
+        assert.equal(placed.type === "label" && placed.rotation, angle, turns.join(" "));
+      }
+    }
+  }
+});
+
+test("symbols are placed on the grid until the user stops", async () => {
+  const { editor, seen, answers, drawn } = start();
+  editor.key(press("a"));
+  editor.key(press("L"));
+  assert.deepEqual(seen.chosen, ["symbol", "label"]);
+
+  editor.select([id(2)]);
+  editor.move(at(58.3, 10.2));
+  const symbol = { type: "symbol", library: "Device", name: "R", unit: 1 } as const;
+  editor.place(symbol);
+  assert.deepEqual([seen.mode, editor.placed, seen.selection], ["place", "symbol", []]);
+  assert.equal(seen.overlays.length, 0);
+  // It is turned again before the first answer is there, which is of no use then.
+  editor.key(press("r"));
+  const [upright, left] = [scene(), scene()];
+  drawn[1]!(left);
+  await settle();
+  drawn[0]!(upright);
+  await settle();
+  assert.deepEqual(
+    seen.previews.map((item) => item.type === "symbol" && [item.position, item.rotation]),
+    [
+      [[0, 0], 0],
+      [[0, 0], 90],
+    ],
+  );
+  const shift = [58 * G, 10 * G];
+  assert.deepEqual(seen.overlays, [{ scene: left, shift }]);
+  assert.equal(seen.overlays[0]!.scene, left);
+
+  for (const place of [at(58.3, 10.2), at(70, 10)]) {
+    editor.move(place);
+    editor.down(place);
+    editor.up(place);
+  }
+  const placed = seen.edits.map((edit) => (edit.type === "add" ? edit.items[0]! : null));
+  assert.deepEqual(
+    placed.map((item) => ({ ...item, id: "" })),
+    [58, 70].map((x) => ({
+      ...symbol,
+      id: "",
+      position: [x * G, 10 * G],
+      rotation: 90,
+      mirror: null,
+    })),
+  );
+  assert.notEqual(placed[0]!.id, placed[1]!.id);
+  // Both are shown until they are there, and one more at the pointer.
+  assert.equal(seen.overlays.length, 3);
+  answers.forEach(({ done }) => done());
+  await settle();
+  assert.equal(seen.overlays.length, 1);
+  editor.key(press("Escape"));
+  assert.deepEqual([seen.mode, editor.placed, seen.overlays], ["select", null, []]);
+});
+
+test("labels are placed at the ends of pins", () => {
+  const { editor, seen } = start();
+  // Off the grid.
+  const pin = item(4, [line(60 * G, 10 * G, 58 * G + 1000, 10 * G)], 3);
+  editor.show(scene(pin, BODY), true);
+  editor.place({ type: "label", kind: "global", text: "A" });
+  editor.key(press("x"));
+  editor.click(at(58, 10));
+  const [edit] = seen.edits;
+  assert.ok(edit?.type === "add" && edit.items[0]?.type === "label");
+  const { position, rotation, kind, text } = edit.items[0];
+  assert.deepEqual([position, rotation, kind, text], [[58 * G + 1000, 10 * G], 180, "global", "A"]);
+});
+
+test("what is selected is turned", () => {
+  const { editor, seen } = start();
+  editor.key(press("r"));
+  assert.equal(seen.edits.length, 0);
+  editor.select([id(3)]);
+  editor.key(press("r"));
+  editor.key({ key: "R", shiftKey: true } as KeyboardEvent);
+  editor.key(press("x"));
+  editor.key(press("y"));
+  const items = [id(3)];
+  assert.deepEqual(
+    seen.edits,
+    ["left", "right", "sideways", "upsideDown"].map((turn) => ({ type: "turn", items, turn })),
+  );
+  // Not while it is dragged.
+  editor.down(at(61, 10));
+  editor.move(at(65, 10));
+  editor.key(press("r"));
+  assert.equal(seen.edits.length, 4);
 });

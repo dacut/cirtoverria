@@ -3,7 +3,8 @@
 import { randomId } from "./client.ts";
 import { type Overlay, boxScene, highlight, wireScene } from "./overlay.ts";
 import { type Owner, ownersOf, pick, pickBox } from "./pick.ts";
-import type { Edit } from "./protocol.ts";
+import { type Orientation, type Placeable, UPRIGHT, itemAt, turned } from "./place.ts";
+import type { Edit, NewItem, Turn } from "./protocol.ts";
 import type { Scene } from "./scene.ts";
 import { type Place, anchorsOf, isSamePlace, route, snap, toGrid } from "./snap.ts";
 import type { PointerInfo, Tool } from "./viewer.ts";
@@ -15,7 +16,7 @@ const ANCHOR_REACH = 10;
 /** How far the pointer has to move before that is more than a click, in pixels. */
 const DRAG_START = 4;
 
-export type Mode = "select" | "wire";
+export type Mode = "select" | "wire" | "place";
 
 /** What an {@link Editor} needs. */
 export interface EditorEvents {
@@ -25,6 +26,18 @@ export interface EditorEvents {
   overlays(overlays: readonly Overlay[]): void;
   selection(ids: readonly string[]): void;
   mode(mode: Mode): void;
+  /** The user wants to choose what to {@link Editor.place}. */
+  choose(type: Placeable["type"]): void;
+  /** What an item would look like. */
+  preview(item: NewItem): Promise<Scene>;
+}
+
+/** What is at the pointer until the user clicks. */
+interface Placing {
+  readonly item: Placeable;
+  orientation: Orientation;
+  /** It is only there once the server has drawn it. */
+  preview: Scene | null;
 }
 
 type Gesture =
@@ -51,11 +64,15 @@ export class Editor implements Tool {
   private currentMode: Mode = "select";
   private gesture: Gesture | null = null;
 
-  /** The corners of the wire that is being drawn, and where it would go on. */
+  /** The corners of the wire that is being drawn. */
   private wire: Place[] = [];
+  private placing: Placing | null = null;
+  /** Where the next corner, or what is being placed, would be. */
   private next: Place | null = null;
+  /** Where the pointer was last. */
+  private pointer: PointerInfo | null = null;
 
-  /** What the server has not shown yet: moved items and new wires. */
+  /** What the server has not shown yet: moved and new items. */
   private readonly expected = new Set<Overlay>();
 
   constructor(events: EditorEvents) {
@@ -70,11 +87,27 @@ export class Editor implements Tool {
     return this.currentMode;
   }
 
-  set mode(mode: Mode) {
-    if (mode === this.currentMode) return;
+  set mode(mode: Exclude<Mode, "place">) {
+    if (mode !== this.currentMode) this.start(mode, null);
+  }
+
+  /** The kind of thing that is being placed. */
+  get placed(): Placeable["type"] | null {
+    return this.placing?.item.type ?? null;
+  }
+
+  /** Adds one of these with each click, until the user stops that. */
+  place(item: Placeable) {
+    this.start("place", { item, orientation: UPRIGHT, preview: null });
+    if (this.pointer && this.scene) this.next = this.target(this.pointer);
+    void this.loadPreview();
+  }
+
+  private start(mode: Mode, placing: Placing | null) {
     this.cancel();
     this.currentMode = mode;
-    if (mode === "wire") this.select([]);
+    this.placing = placing;
+    if (mode !== "select") this.select([]);
     this.events.mode(mode);
   }
 
@@ -108,6 +141,17 @@ export class Editor implements Tool {
     void this.edit({ type: "delete", items });
   }
 
+  /** Turns what is being placed, or else what is selected. */
+  turn(turn: Turn) {
+    const { placing, selected } = this;
+    if (placing) {
+      placing.orientation = turned(placing.orientation, turn);
+      void this.loadPreview();
+    } else if (selected.length > 0 && !this.gesture) {
+      void this.edit({ type: "turn", items: selected, turn });
+    }
+  }
+
   /** Drops what is only half done. */
   cancel() {
     this.gesture = null;
@@ -118,7 +162,7 @@ export class Editor implements Tool {
 
   down(pointer: PointerInfo): boolean {
     if (!this.scene) return false;
-    if (this.currentMode === "wire") return true;
+    if (this.currentMode !== "select") return true;
     const id = this.find(pointer);
     if (id === null) {
       const before = pointer.isAdding ? this.selected : [];
@@ -136,10 +180,11 @@ export class Editor implements Tool {
   }
 
   move(pointer: PointerInfo) {
+    this.pointer = pointer;
     const { gesture, scene } = this;
     if (!scene) return;
-    if (this.currentMode === "wire") {
-      this.next = this.snapped(pointer).place;
+    if (this.currentMode !== "select") {
+      this.next = this.target(pointer);
       return this.draw();
     }
     if (!gesture) return;
@@ -152,7 +197,7 @@ export class Editor implements Tool {
   }
 
   up(pointer: PointerInfo) {
-    if (this.currentMode === "wire") return this.click(pointer);
+    if (this.currentMode !== "select") return this.click(pointer);
     this.move(pointer);
     const { gesture } = this;
     this.gesture = null;
@@ -170,6 +215,7 @@ export class Editor implements Tool {
   /** A click, or a tap with a finger, which moves the drawing otherwise. */
   click(pointer: PointerInfo) {
     if (!this.scene) return;
+    if (this.placing) return this.add(this.placing, this.target(pointer));
     if (this.currentMode === "wire") {
       const { place, isAnchor } = this.snapped(pointer);
       const last = this.wire.at(-1);
@@ -200,10 +246,11 @@ export class Editor implements Tool {
       this.moveSelected(direction);
       return true;
     }
-    switch (event.key) {
+    // The same with caps lock.
+    switch (event.key.length === 1 ? event.key.toLowerCase() : event.key) {
       case "Escape":
         if (this.gesture || this.wire.length > 0) this.cancel();
-        else if (this.currentMode === "wire") this.mode = "select";
+        else if (this.currentMode !== "select") this.mode = "select";
         else this.select([]);
         return true;
       case "Enter":
@@ -219,6 +266,21 @@ export class Editor implements Tool {
       case "w":
         this.mode = "wire";
         return true;
+      case "a":
+        this.events.choose("symbol");
+        return true;
+      case "l":
+        this.events.choose("label");
+        return true;
+      case "r":
+        this.turn(event.shiftKey ? "right" : "left");
+        return true;
+      case "x":
+        this.turn("sideways");
+        return true;
+      case "y":
+        this.turn("upsideDown");
+        return true;
       default:
         return false;
     }
@@ -233,6 +295,14 @@ export class Editor implements Tool {
     return snap([x, y], this.anchors, ANCHOR_REACH / scale, this.scene!.unitsPerMm);
   }
 
+  /** Where a click would put something. */
+  private target(pointer: PointerInfo): Place {
+    // The grid is what brings all pins of a symbol to those of others, and not just its middle.
+    if (this.placing?.item.type !== "symbol") return this.snapped(pointer).place;
+    const { unitsPerMm } = this.scene!;
+    return [toGrid(pointer.x, unitsPerMm), toGrid(pointer.y, unitsPerMm)];
+  }
+
   /** Whether there is a wire, or another line, at a place. */
   private isOnLine([x, y]: Place): boolean {
     const id = pick(this.owners, x, y, 1);
@@ -245,6 +315,28 @@ export class Editor implements Tool {
     const items = this.selected;
     const overlay = { scene: this.highlighted(), shift: by };
     void this.edit({ type: "move", items, by, keepConnected: true }, overlay);
+  }
+
+  private add({ item, orientation, preview }: Placing, place: Place) {
+    this.next = place;
+    const items = [itemAt(item, randomId(), place, orientation)];
+    const overlay = preview ? { scene: preview, shift: place } : undefined;
+    void this.edit({ type: "add", items }, overlay);
+  }
+
+  private async loadPreview() {
+    const { placing } = this;
+    if (!placing) return;
+    const { item, orientation } = placing;
+    try {
+      const preview = await this.events.preview(itemAt(item, randomId(), NOWHERE, orientation));
+      // It can have been turned again since, or be another item.
+      if (placing !== this.placing || orientation !== placing.orientation) return;
+      placing.preview = preview;
+      this.draw();
+    } catch {
+      // Placing it still works, or else says why not.
+    }
   }
 
   private finishWire() {
@@ -293,6 +385,9 @@ export class Editor implements Tool {
       // Before it starts, there is a dot where it would.
       const places = last ? [...wire, ...route(last, next)] : [next];
       overlays.push({ scene: wireScene(places, scene.unitsPerMm), shift: NOWHERE });
+    }
+    if (this.placing?.preview && next) {
+      overlays.push({ scene: this.placing.preview, shift: next });
     }
     this.events.overlays(overlays);
   }

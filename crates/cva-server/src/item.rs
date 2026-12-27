@@ -79,7 +79,9 @@ fn of_item(item: &Item) -> ItemInfo {
         Item::Symbol(symbol) => ItemInfo { fields: fields(&symbol.properties), ..named("symbol") },
         Item::Sheet(sheet) => ItemInfo { fields: fields(&sheet.properties), ..named("sheet") },
         Item::Label(label) => {
-            ItemInfo { fields: fields(&label.properties), ..with_text("label", &label.text) }
+            // As people write it, and as it is drawn. Changing it turns it back.
+            let text = label.text.replace("{slash}", "/");
+            ItemInfo { fields: fields(&label.properties), ..with_text("label", &text) }
         }
         Item::Text(text) => with_text("text", &text.text),
         Item::TextBox(text) => with_text("textBox", &text.text),

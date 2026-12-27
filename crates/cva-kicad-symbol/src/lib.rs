@@ -237,6 +237,45 @@ impl SymbolLib {
         None
     }
 
+    /// A symbol as it is placed in schematics, on its own (KiCad's `LIB_SYMBOL::Flatten`): one that
+    /// is derived has the drawings and settings of its [root](Self::root). Its fields, keywords,
+    /// and footprint filters replace those of its parents, unless they are empty. `None` if a
+    /// parent is missing from the library or is its own ancestor.
+    pub fn flatten(&self, symbol: &Symbol) -> Option<Symbol> {
+        let mut line = vec![symbol];
+        while let Some(parent) = &line[line.len() - 1].extends {
+            line.push(self.symbol(parent)?);
+            if line.len() > self.symbols.len() + 1 {
+                return None;
+            }
+        }
+        let mut flat = line[line.len() - 1].clone();
+        flat.name.clone_from(&symbol.name);
+        for derived in line.iter().rev().skip(1) {
+            for field in &derived.properties {
+                let is_mandatory = MANDATORY_FIELDS.contains(&field.name.as_str());
+                match flat.property_mut(&field.name) {
+                    Some(_) if is_mandatory && field.value.is_empty() => {}
+                    Some(inherited) => inherited.clone_from(field),
+                    None => flat.properties.push(field.clone()),
+                }
+            }
+            if !derived.keywords.is_empty() {
+                flat.keywords.clone_from(&derived.keywords);
+            }
+            if !derived.footprint_filters.is_empty() {
+                flat.footprint_filters.clone_from(&derived.footprint_filters);
+            }
+            if !derived.associated_footprints.is_empty() {
+                flat.associated_footprints.clone_from(&derived.associated_footprints);
+            }
+            let inherited = std::mem::take(&mut flat.embedded_files);
+            flat.embedded_files = derived.embedded_files.clone();
+            flat.embedded_files.merge(&inherited);
+        }
+        Some(flat)
+    }
+
     /// Sorts the symbols as KiCad does when saving: parents before the symbols derived from
     /// them (by inheritance depth), then by name.
     pub fn sort_like_kicad(&mut self) {
@@ -852,5 +891,36 @@ mod tests {
         let root = |name: &str| lib.root(lib.symbol(name).unwrap()).map(|root| &root.name[..]);
         assert_eq!(["A", "B", "C"].map(root), [Some("A"); 3]);
         assert_eq!(["Lost", "X", "Y"].map(root), [None; 3]);
+    }
+
+    #[test]
+    fn flat() {
+        let source = r#"(kicad_symbol_lib (version 20251024) (generator "test")
+            (symbol "A" (property "Reference" "R") (property "Value" "A") (property "Datasheet" "a")
+                (property "Mine" "a") (property "ki_keywords" "a") (in_bom no) (symbol "A_1_1"))
+            (symbol "B" (extends "A") (property "Value" "B") (property "Datasheet" "")
+                (property "Mine" "") (property "Other" "b"))
+            (symbol "C" (extends "B") (property "Reference" "C") (property "ki_keywords" "c"))
+            (symbol "Lost" (extends "Nothing")) (symbol "X" (extends "X")))"#;
+        let lib = SymbolLib::parse(source).unwrap();
+        let flat = |name: &str| lib.flatten(lib.symbol(name).unwrap());
+        assert_eq!(flat("A").as_ref(), lib.symbol("A"));
+        let c = flat("C").unwrap();
+        let fields = c.properties.iter().map(|field| (field.name.as_str(), field.value.as_str()));
+        assert_eq!(
+            fields.collect::<Vec<_>>(),
+            [
+                ("Reference", "C"),
+                ("Value", "B"),
+                ("Footprint", ""),
+                ("Datasheet", "a"),
+                ("Description", ""),
+                ("Mine", ""),
+                ("Other", "b"),
+            ]
+        );
+        assert_eq!((c.name.as_str(), c.extends.as_deref(), c.units.len()), ("C", None, 1));
+        assert_eq!((c.keywords.as_str(), c.in_bom), ("c", false));
+        assert_eq!(["Lost", "X"].map(flat), [None, None]);
     }
 }

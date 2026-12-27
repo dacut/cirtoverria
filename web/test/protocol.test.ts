@@ -12,6 +12,7 @@ import {
   type ProjectInfo,
   type ServerMessage,
   type SessionInfo,
+  type SymbolInfo,
   decodeUpdate,
 } from "../src/protocol.ts";
 
@@ -65,6 +66,10 @@ test("responses are as the types say", () => {
   const fields = [{ name: "Netclass", value: "Slow" }];
   const item: ItemInfo = { ...position, kind: "label", text: "RESET", fields };
   assert.deepEqual(example("item"), item);
+  const symbols: SymbolInfo[] = [
+    { library: "Device", name: "R", description: "Resistor", units: 1 },
+  ];
+  assert.deepEqual(example("symbols"), symbols);
   const error: ErrorInfo = { error: "there is no such project" };
   assert.deepEqual(example("error"), error);
 });
@@ -101,11 +106,30 @@ test("commands are as the types say", () => {
         { type: "line", id: uuid(33), start, end },
         { type: "junction", id: uuid(34), position: end },
         { type: "noConnect", id: uuid(35), position: end },
+        {
+          type: "label",
+          id: uuid(36),
+          kind: "hierarchical",
+          text: "RESET",
+          position: end,
+          rotation: 180,
+        },
+        {
+          type: "symbol",
+          id: uuid(37),
+          library: "Device",
+          name: "R",
+          unit: 1,
+          position: end,
+          rotation: 90,
+          mirror: "x",
+        },
       ],
     },
     { type: "setField", item, name: "Value", value: "10k" },
     { type: "setField", item, name: "Value", value: null },
     { type: "setText", item, text: "Two\nlines" },
+    { type: "turn", items: [item], turn: "upsideDown" },
   ];
   const commands: Command[] = [
     ...edits.map((edit): Command => ({ type: "edit", drawing: sheet, edit })),
@@ -113,6 +137,8 @@ test("commands are as the types say", () => {
     { type: "redo" },
     { type: "save", overwrite: [sheet] },
     { type: "discard" },
+    { type: "annotate", drawing: sheet, reset: true },
+    { type: "annotate", drawing: null, reset: false },
   ];
   const author = "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01";
   const messages = commands.map((command, index): ClientMessage => ({

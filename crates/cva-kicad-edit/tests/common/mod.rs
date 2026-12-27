@@ -176,7 +176,7 @@ impl Desk {
         let mut found: Vec<[i32; 4]> = lines
             .map(|line| {
                 let (start, end) = (line.start.min(line.end), line.start.max(line.end));
-                [start.x, start.y, end.x, end.y].map(|c| c.0 / 10_000)
+                [start.x, start.y, end.x, end.y].map(|c| c.0.div_euclid(10_000))
             })
             .collect();
         found.sort();
@@ -193,7 +193,9 @@ impl Desk {
             .items()
             .iter()
             .filter_map(|item| match item {
-                Item::Junction(dot) => Some([dot.position.x, dot.position.y].map(|c| c.0 / 10_000)),
+                Item::Junction(dot) => {
+                    Some([dot.position.x, dot.position.y].map(|c| c.0.div_euclid(10_000)))
+                }
                 _ => None,
             })
             .collect();
@@ -203,7 +205,7 @@ impl Desk {
 
     /// What is where, for messages.
     pub fn shown(&self) -> Vec<String> {
-        let place = |point: Point| [point.x, point.y].map(|c| c.0 / 10_000);
+        let place = |point: Point| [point.x, point.y].map(|c| c.0.div_euclid(10_000));
         let show = |item: &Item| match item {
             Item::Line(l) => format!("{:?} {:?} {:?}", l.kind, place(l.start), place(l.end)),
             Item::Junction(dot) => format!("dot {:?}", place(dot.position)),

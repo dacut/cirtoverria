@@ -2,12 +2,16 @@
 
 use {
     crate::{
-        Rejection,
+        Rejection, Turn,
         geometry::{Definitions, distance, for_each_position, is_connectable, moved, moved_along},
+        place::Added,
+        turn::turn_item,
     },
     cva_kicad_common::{Point, Property, SCHEMATIC_VERSION, SchCoord, Uuid},
-    cva_kicad_project::find_symbol_instance,
-    cva_kicad_schematic::{Group, InstancePath, Item, Line, SHEET_NAME_FIELD, Schematic, Table},
+    cva_kicad_project::{find_symbol_instance, strip_virtual_root},
+    cva_kicad_schematic::{
+        Group, InstancePath, Item, Line, Mirror, SHEET_NAME_FIELD, SYMBOL_FIELDS, Schematic, Table,
+    },
     cva_kicad_sexpr::{Context, FileFormat, ToSexpr},
     std::collections::{BTreeSet, HashMap, HashSet},
 };
@@ -67,6 +71,19 @@ enum ChangeKind {
         /// Where that part is since.
         to: Anchor,
     },
+    Turned {
+        id: Uuid,
+        turn: Turn,
+
+        /// The point that stayed where it was.
+        about: Point,
+
+        /// How it was turned before, if it is a symbol. That can be said in two ways.
+        before: Option<(i32, Mirror)>,
+
+        /// Where it is since, and how it is turned.
+        to: Pose,
+    },
     Field {
         id: Uuid,
         name: String,
@@ -89,6 +106,9 @@ enum ChangeKind {
         path: InstancePath,
         before: String,
         after: String,
+
+        /// What was in the field, if that was changed as well.
+        field: Option<String>,
     },
     /// An item was put into a group, or taken out of it.
     Member {
@@ -118,8 +138,29 @@ impl Anchor {
     }
 }
 
+/// Where an item is, and how it is turned: the rotation of symbols, labels, and texts in degrees,
+/// and how symbols are mirrored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pose(Option<Anchor>, f64, Mirror);
+
+impl Pose {
+    fn new(item: &mut Item) -> Self {
+        let anchor = Anchor::new(item, Part::Whole);
+        match item {
+            Item::Symbol(symbol) => Self(anchor, symbol.rotation.into(), symbol.mirror),
+            Item::Label(label) => Self(anchor, label.angle.degrees(), Mirror::None),
+            Item::Text(text) => Self(anchor, text.angle.degrees(), Mirror::None),
+            _ => Self(anchor, 0.0, Mirror::None),
+        }
+    }
+}
+
 /// A sheet while a command changes it.
 pub(crate) struct Editor<'a> {
+    /// The first use of the sheet, without the virtual root. In files, symbols have their
+    /// references there as a field as well, as KiCad saves them.
+    pub first_use: Option<Vec<Uuid>>,
+
     /// Where the items are from, and go to again.
     source: &'a mut Vec<Item>,
     pub definitions: Definitions<'a>,
@@ -203,6 +244,7 @@ impl<'a> Editor<'a> {
         let in_locked_groups = in_locked_groups(&items, &places);
         Self {
             source,
+            first_use: None,
             definitions: Definitions::new(&schematic.lib_symbols, uses),
             ranks: std::mem::take(&mut known.ranks),
             items,
@@ -329,6 +371,11 @@ impl<'a> Editor<'a> {
             Ok(Item::Line(line)) if is_connectable(line) => Some(line),
             _ => None,
         }
+    }
+
+    /// Whether an item is new, or was changed by the command.
+    pub fn has_changed(&self, id: Uuid) -> bool {
+        self.originals.contains_key(&id)
     }
 
     /// Whether an item is locked, or a group that it is in, as in KiCad.
@@ -511,6 +558,41 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
+    /// Turns an item around a point.
+    pub fn turn(&mut self, id: Uuid, turn: Turn, about: Point) -> Result<(), Rejection> {
+        let mut item = self.item(id)?.clone();
+        let before = match &item {
+            Item::Symbol(symbol) => Some((symbol.rotation, symbol.mirror)),
+            _ => None,
+        };
+        turn_item(&mut item, turn, about)?;
+        self.put_turned(id, item, turn, about, before)
+    }
+
+    /// Puts an item in the place of what it was before it was turned.
+    fn put_turned(
+        &mut self,
+        id: Uuid,
+        mut item: Item,
+        turn: Turn,
+        about: Point,
+        before: Option<(i32, Mirror)>,
+    ) -> Result<(), Rejection> {
+        if !self.definitions.can_be_moved(&item, Point::ORIGIN) {
+            return Err(Rejection::TooFar);
+        }
+        let to = Pose::new(&mut item);
+        self.touch(id);
+        self.loosen(id);
+        *self.item_mut(id)? = item;
+        // Groups have nothing to turn.
+        if to.0.is_some() {
+            self.record(ChangeKind::Turned { id, turn, about, before, to });
+        }
+        self.touch(id);
+        Ok(())
+    }
+
     /// Gives a field a value, adds it with `field`, or removes it without.
     pub fn set_field(
         &mut self,
@@ -610,11 +692,33 @@ impl<'a> Editor<'a> {
         path: &InstancePath,
         after: String,
     ) -> Result<(), Rejection> {
+        let is_first = self.first_use.as_deref() == Some(strip_virtual_root(path));
+        let field = is_first.then(|| after.clone());
+        self.put_reference(id, path, after, field)
+    }
+
+    /// Gives a symbol a reference in one use of the sheet, and its field a value if `field` is one.
+    fn put_reference(
+        &mut self,
+        id: Uuid,
+        path: &InstancePath,
+        after: String,
+        field: Option<String>,
+    ) -> Result<(), Rejection> {
         let reference = self.reference_mut(id, path)?;
-        if *reference != after {
-            let before = std::mem::replace(reference, after.clone());
-            self.record(ChangeKind::Reference { id, path: path.clone(), before, after });
+        if *reference == after {
+            return Ok(());
         }
+        let before = std::mem::replace(reference, after.clone());
+        let field = match (self.item_mut(id)?, field) {
+            (Item::Symbol(symbol), Some(value)) => symbol
+                .properties
+                .iter_mut()
+                .find(|field| field.name == SYMBOL_FIELDS[0])
+                .map(|field| std::mem::replace(&mut field.value, value)),
+            _ => None,
+        };
+        self.record(ChangeKind::Reference { id, path: path.clone(), before, after, field });
         Ok(())
     }
 
@@ -703,6 +807,21 @@ impl<'a> Editor<'a> {
                 let back = distance(*by, Point::ORIGIN).ok_or(Rejection::TooFar)?;
                 self.shift(*id, *part, back)
             }
+            ChangeKind::Turned { id, turn, about, before, to } => {
+                let mut item = self.item(*id)?.clone();
+                if Pose::new(&mut item) != *to {
+                    return Err(Rejection::ChangedSince(*id));
+                }
+                let mut own = None;
+                if let Item::Symbol(symbol) = &item {
+                    own = Some((symbol.rotation, symbol.mirror));
+                }
+                turn_item(&mut item, turn.back(), *about)?;
+                if let (Item::Symbol(symbol), Some(before)) = (&mut item, before) {
+                    (symbol.rotation, symbol.mirror) = *before;
+                }
+                self.put_turned(*id, item, turn.back(), *about, own)
+            }
             ChangeKind::Field { id, name, before, after, place, owner } => {
                 let position = self.position(*id)?;
                 let current = self.fields(*id)?.iter().find(|field| field.name == *name);
@@ -731,11 +850,11 @@ impl<'a> Editor<'a> {
                 }
                 self.set_text(*id, before.clone())
             }
-            ChangeKind::Reference { id, path, before, after } => {
+            ChangeKind::Reference { id, path, before, after, field } => {
                 if self.reference_mut(*id, path)? != after {
                     return Err(Rejection::ChangedSince(*id));
                 }
-                self.set_reference(*id, path, before.clone())
+                self.put_reference(*id, path, before.clone(), field.clone())
             }
             ChangeKind::Member { group, id, is_in } => self.set_member(*group, *id, !is_in),
         }
@@ -748,7 +867,9 @@ impl<'a> Editor<'a> {
             ChangeKind::Added(item) | ChangeKind::Removed(item, _) => {
                 matches!(**item, Item::Sheet(_))
             }
-            ChangeKind::Shifted { id, .. } => matches!(self.item(*id), Ok(Item::Sheet(_))),
+            ChangeKind::Shifted { id, .. } | ChangeKind::Turned { id, .. } => {
+                matches!(self.item(*id), Ok(Item::Sheet(_)))
+            }
             ChangeKind::Field { id, name, .. } => {
                 name == SHEET_NAME_FIELD && matches!(self.item(*id), Ok(Item::Sheet(_)))
             }
@@ -846,6 +967,9 @@ pub(crate) struct Known {
     /// has its number, so that it can come back to the same place.
     ranks: Vec<u64>,
     next_rank: u64,
+
+    /// The definitions that new symbols came with.
+    pub definitions: Added,
 }
 
 impl Known {
@@ -855,7 +979,7 @@ impl Known {
         ids.extend(items.iter().filter_map(Item::uuid));
         ids.extend(items.iter().flat_map(parts_of));
         let next_rank = items.len() as u64;
-        Self { ids, ranks: (0..next_rank).collect(), next_rank }
+        Self { ids, ranks: (0..next_rank).collect(), next_rank, definitions: Added::default() }
     }
 
     #[cfg(test)]
@@ -900,6 +1024,14 @@ fn parts_of(item: &Item) -> Vec<Uuid> {
 }
 
 impl Change {
+    /// The item that this added or removed, if so.
+    pub fn own_item(&self) -> Option<&Item> {
+        match &self.kind {
+            ChangeKind::Added(item) | ChangeKind::Removed(item, _) => Some(item),
+            _ => None,
+        }
+    }
+
     /// About how much memory this takes. It decides on what can be undone, so it has to be the same
     /// everywhere, whatever the size of things is there.
     pub fn memory(&self) -> usize {
@@ -912,10 +1044,11 @@ impl Change {
                 name.len() + fields.map(|field| FIELD + written_length(&**field)).sum::<usize>()
             }
             ChangeKind::Text { before, after, .. } => before.len() + after.len(),
-            ChangeKind::Reference { path, before, after, .. } => {
-                path.0.len() * size_of::<Uuid>() + before.len() + after.len()
+            ChangeKind::Reference { path, before, after, field, .. } => {
+                let texts = before.len() + after.len() + field.as_ref().map_or(0, String::len);
+                path.0.len() * size_of::<Uuid>() + texts
             }
-            ChangeKind::Shifted { .. } | ChangeKind::Member { .. } => 0,
+            ChangeKind::Shifted { .. } | ChangeKind::Turned { .. } | ChangeKind::Member { .. } => 0,
         };
         CHANGE + contents
     }
@@ -935,6 +1068,7 @@ impl Change {
                 item.uuid().copied().unwrap_or(Uuid::NIL)
             }
             ChangeKind::Shifted { id, .. }
+            | ChangeKind::Turned { id, .. }
             | ChangeKind::Field { id, .. }
             | ChangeKind::Text { id, .. }
             | ChangeKind::Reference { id, .. }

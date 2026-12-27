@@ -205,7 +205,7 @@ fn is_absolute(path: &str) -> bool {
 /// Resolves `path` relative to directory `dir`, as KiCad resolves a subsheet's file name relative
 /// to the sheet that contains it. Backslashes become slashes, and `.` and `..` steps are removed
 /// where possible.
-pub(crate) fn resolve(dir: &str, path: &str) -> String {
+pub fn resolve(dir: &str, path: &str) -> String {
     let path = path.replace('\\', "/");
 
     let joined = if is_absolute(&path) || dir.is_empty() {

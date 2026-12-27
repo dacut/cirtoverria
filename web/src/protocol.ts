@@ -70,6 +70,15 @@ export interface ItemInfo extends Position {
   readonly fields: readonly { readonly name: string; readonly value: string }[];
 }
 
+/** A symbol in a library. */
+export interface SymbolInfo {
+  readonly library: string;
+  readonly name: string;
+  readonly description: string;
+  /** How many units it has. Each is placed on its own. */
+  readonly units: number;
+}
+
 export type ClientMessage =
   | ({ readonly type: "watch"; readonly drawing: string } & Position)
   | { readonly type: "unwatch"; readonly drawing: string }
@@ -84,6 +93,8 @@ export type ClientMessage =
 
 export type Command =
   | { readonly type: "edit"; readonly drawing: string; readonly edit: Edit }
+  /** Gives symbols references, on all sheets if `drawing` is null. */
+  | { readonly type: "annotate"; readonly drawing: string | null; readonly reset: boolean }
   | { readonly type: "undo" }
   | { readonly type: "redo" }
   /** Overwrites what others changed in these files, but not in others. */
@@ -103,6 +114,7 @@ export type Edit =
     }
   | { readonly type: "delete"; readonly items: readonly string[] }
   | { readonly type: "add"; readonly items: readonly NewItem[] }
+  | { readonly type: "turn"; readonly items: readonly string[]; readonly turn: Turn }
   | {
       readonly type: "setField";
       readonly item: string;
@@ -112,6 +124,17 @@ export type Edit =
     }
   | { readonly type: "setText"; readonly item: string; readonly text: string };
 
+/**
+ * By 90 degrees, or mirrored: `sideways` swaps left and right, and `upsideDown` top and bottom.
+ */
+export type Turn = "left" | "right" | "sideways" | "upsideDown";
+
+/** For its sheet only, for all sheets, or a pin of its sheet. */
+export type LabelKind = "local" | "global" | "hierarchical";
+
+/** `x` swaps top and bottom, and `y` left and right. */
+export type Mirror = "x" | "y";
+
 export type NewItem =
   | {
       readonly type: "wire" | "bus" | "line";
@@ -119,7 +142,29 @@ export type NewItem =
       readonly start: XY;
       readonly end: XY;
     }
-  | { readonly type: "junction" | "noConnect"; readonly id: string; readonly position: XY };
+  | { readonly type: "junction" | "noConnect"; readonly id: string; readonly position: XY }
+  | {
+      readonly type: "label";
+      readonly id: string;
+      readonly kind: LabelKind;
+      readonly text: string;
+      readonly position: XY;
+      /** Where its text goes from there: 0 is to the right, 90 up, 180 to the left, 270 down. */
+      readonly rotation: number;
+    }
+  | {
+      readonly type: "symbol";
+      readonly id: string;
+      readonly library: string;
+      readonly name: string;
+      /** From 1. */
+      readonly unit: number;
+      readonly position: XY;
+      /** By how many degrees it is turned counterclockwise. */
+      readonly rotation: number;
+      /** How it is mirrored after that. */
+      readonly mirror: Mirror | null;
+    };
 
 export type ServerMessage =
   /** Something about the project, other than its scenes, last changed in this revision. */

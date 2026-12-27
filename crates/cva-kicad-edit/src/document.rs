@@ -3,19 +3,24 @@
 use {
     crate::{
         Command, Edit, NewItem, Rejection, Request,
+        cut::cut_under,
         editor::{Change, Editor, Known, Part},
         geometry::{for_each_position, is_in_range},
+        place::{Place, Placing, check_name, check_symbol, new_label, new_symbol},
         stretch::move_connected,
         tidy::tidy,
+        turn::center,
     },
+    cva_kicad_annotate::{AnnotateError, AnnotateOptions, Scope, annotate},
     cva_kicad_common::{Budget, Point, Property, Uuid, unescape},
+    cva_kicad_design::{Design, DesignOptions},
     cva_kicad_net_name::escape_net_name,
     cva_kicad_project::{Project, strip_virtual_root},
     cva_kicad_schematic::{
         INTERSHEET_REFS_FIELD, InstancePath, Item, Junction, LabelKind, Line, NoConnect,
         SHEET_FILE_FIELD, SHEET_NAME_FIELD, SHEET_REF_SUFFIX_FIELD, SYMBOL_FIELDS, Schematic,
     },
-    std::collections::{HashMap, HashSet, VecDeque},
+    std::collections::{BTreeMap, HashMap, HashSet, VecDeque},
 };
 
 /// How many edits each author can undo, or do again.
@@ -37,8 +42,8 @@ pub struct Applied {
     /// The document's revision since the command. It is the one from before if nothing changed.
     pub revision: u64,
 
-    /// The file of the schematic that changed, if one did.
-    pub file: Option<String>,
+    /// The files of the schematics that changed.
+    pub files: Vec<String>,
 }
 
 /// A project that several people edit. It carries out their commands one after another.
@@ -119,14 +124,20 @@ fn drop_oldest(histories: &mut HashMap<Uuid, History>, max_bytes: usize) {
 /// What one command changed.
 #[derive(Clone, Debug)]
 struct Entry {
-    file: String,
-    changes: Vec<Change>,
+    files: Vec<ChangedFile>,
 
     /// The document's revision since the command.
     revision: u64,
 
     /// About how much memory the changes take.
     bytes: usize,
+}
+
+/// What a command changed in one file.
+#[derive(Clone, Debug)]
+struct ChangedFile {
+    file: String,
+    changes: Vec<Change>,
 
     /// The [state](Document::states) of the file before and after.
     before: u64,
@@ -134,9 +145,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(file: &str, changes: Vec<Change>, revision: u64, before: u64, after: u64) -> Self {
-        let bytes = changes.iter().map(Change::memory).sum();
-        Self { file: file.to_owned(), changes, revision, bytes, before, after }
+    fn new(files: Vec<ChangedFile>, revision: u64) -> Self {
+        let changes = files.iter().flat_map(|file| &file.changes);
+        Self { bytes: changes.map(Change::memory).sum(), files, revision }
     }
 }
 
@@ -198,14 +209,15 @@ impl Document {
         }
         let outcome = match &request.command {
             Command::Edit { sheet, edit } => self.edit(request, sheet, edit),
+            Command::Annotate { sheet, reset } => self.annotate(request, sheet.as_ref(), *reset),
             Command::Undo => self.go_back(request, false),
             Command::Redo => self.go_back(request, true),
             Command::Forget => {
                 self.histories.remove(&request.author);
-                Ok(None)
+                Ok(Vec::new())
             }
         };
-        let outcome = outcome.map(|file| Applied { revision: self.revision, file });
+        let outcome = outcome.map(|files| Applied { revision: self.revision, files });
 
         if self.remembered.len() == MAX_REMEMBERED
             && let Some(oldest) = self.remembered.pop_front()
@@ -217,71 +229,204 @@ impl Document {
         outcome
     }
 
-    /// Edits a sheet. Returns the file that changed, if one did.
+    /// Edits a sheet. Returns the files that changed.
     fn edit(
         &mut self,
         request: &Request,
         sheet: &InstancePath,
         edit: &Edit,
-    ) -> Result<Option<String>, Rejection> {
+    ) -> Result<Vec<String>, Rejection> {
         let path = strip_virtual_root(sheet);
         let found = self.project.hierarchy.iter().find(|found| found.path.0 == path);
         let file = found.ok_or(Rejection::NoSuchSheet)?.file.clone();
+        let placing = self.prepare(&file, edit)?;
         let changes = self.change(&file, request.id, |editor| {
-            carry_out(editor, sheet, edit)?;
+            carry_out(editor, sheet, edit, &placing)?;
             tidy(editor)
-        })?;
-        if changes.is_empty() {
-            return Ok(None);
+        });
+        let is_unchanged = changes.as_ref().map_or(true, Vec::is_empty);
+        if is_unchanged
+            && !placing.names.is_empty()
+            && let Some(known) = self.known.get_mut(&file)
+            && let Some(schematic) = self.project.schematics.get_mut(&file)
+        {
+            known.definitions.go_back(schematic, placing.known);
         }
-
-        self.last_state += 1;
-        let after = self.last_state;
-        let before = self.states.insert(file.clone(), after).unwrap_or(0);
-        let history = self.histories.entry(request.author).or_default();
-        history.redo.0.clear();
-        history.undo.push(Entry::new(&file, changes, self.revision, before, after));
-        drop_oldest(&mut self.histories, MAX_ALL_UNDO_BYTES);
-        Ok(Some(file))
+        let changes = changes?;
+        if is_unchanged {
+            return Ok(Vec::new());
+        }
+        Ok(self.remember(request.author, vec![(file, changes)]))
     }
 
-    /// Reverses the last of an author's edits, or the last one that they reversed.
-    fn go_back(&mut self, request: &Request, is_redo: bool) -> Result<Option<String>, Rejection> {
+    /// Gets the definitions of new symbols into the schematic.
+    fn prepare(&mut self, file: &str, edit: &Edit) -> Result<Placing, Rejection> {
+        let mut placing = Placing::default();
+        let Edit::Add { items } = edit else { return Ok(placing) };
+        let symbols = items.iter().filter_map(|item| match item {
+            NewItem::Symbol { id, definition, .. } => {
+                Some((*id, definition, check_symbol(definition, &place_of(item)?)))
+            }
+            _ => None,
+        });
+        let symbols: Vec<_> = symbols.collect();
+        if symbols.is_empty() {
+            return Ok(placing);
+        }
+        symbols.iter().try_for_each(|(_, _, check)| check.clone())?;
+        placing.project.clone_from(&self.project.name);
+        let uses = self.project.hierarchy.iter().filter(|sheet| sheet.file == file);
+        placing.uses = uses.map(|sheet| sheet.path.clone()).collect();
+        let schematic = self.project.schematics.get_mut(file).ok_or(Rejection::NoSuchSheet)?;
+        let known = self.known.get_mut(file).ok_or(Rejection::NoSuchSheet)?;
+        let histories = self.histories.values();
+        let entries = histories.flat_map(|history| history.undo.0.iter().chain(&history.redo.0));
+        let files = entries.flat_map(|entry| &entry.files).filter(|changed| changed.file == file);
+        let could_come_back = files.flat_map(|file| &file.changes).filter_map(Change::own_item);
+        known.definitions.forget(schematic, could_come_back);
+        known.definitions.put_in(schematic);
+        placing.known = known.definitions.count();
+        for (id, definition, _) in symbols {
+            placing.names.insert(id, known.definitions.name_for(schematic, definition));
+        }
+        Ok(placing)
+    }
+
+    /// Takes note of what an author has changed, so that they can undo it. Returns the files.
+    fn remember(&mut self, author: Uuid, changed: Vec<(String, Vec<Change>)>) -> Vec<String> {
+        let names = changed.iter().map(|(file, _)| file.clone()).collect();
+        let mut files = Vec::new();
+        for (file, changes) in changed {
+            self.last_state += 1;
+            let after = self.last_state;
+            let before = self.states.insert(file.clone(), after).unwrap_or(0);
+            files.push(ChangedFile { file, changes, before, after });
+        }
+        let history = self.histories.entry(author).or_default();
+        history.redo.0.clear();
+        history.undo.push(Entry::new(files, self.revision));
+        drop_oldest(&mut self.histories, MAX_ALL_UNDO_BYTES);
+        names
+    }
+
+    /// Gives symbols references. Returns the files that changed.
+    fn annotate(
+        &mut self,
+        request: &Request,
+        sheet: Option<&InstancePath>,
+        reset: bool,
+    ) -> Result<Vec<String>, Rejection> {
+        let design = Design::new(&self.project, &DesignOptions::default());
+        let mut options = AnnotateOptions::from_project_file(&self.project.file).reset(reset);
+        if let Some(sheet) = sheet {
+            let path = strip_virtual_root(sheet);
+            let found = self.project.hierarchy.iter().position(|found| found.path.0 == path);
+            let sheet = found.ok_or(Rejection::NoSuchSheet)?;
+            options = options.scope(Scope::Sheet { sheet, recursive: false });
+        }
+        let annotation = annotate(&design, &options).map_err(|error| match error {
+            AnnotateError::ReusedSheetSuffixes => Rejection::NotAllowed(
+                "this project gives reused sheets suffixes, which cannot be annotated here yet",
+            ),
+            _ => Rejection::NotAllowed("the symbols of this project cannot be annotated"),
+        })?;
+        let mut by_file: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        let sheets = self.project.hierarchy.iter().map(|sheet| (&sheet.path, &sheet.file));
+        let files: HashMap<_, _> = sheets.collect();
+        for change in annotation.changes {
+            let file = *files.get(&change.sheet_path).ok_or(Rejection::NoSuchSheet)?;
+            by_file.entry(file.clone()).or_default().push(change);
+        }
+        let changed = self.change_all(by_file, |document, file, changes| {
+            document.change(file, request.id, |editor| {
+                changes.into_iter().try_for_each(|change| {
+                    editor.set_reference(change.uuid, &change.sheet_path, change.reference)
+                })
+            })
+        })?;
+        if changed.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self.remember(request.author, changed))
+    }
+
+    /// Changes several files, or none of them if that fails for one. This is one revision.
+    fn change_all<T>(
+        &mut self,
+        files: impl IntoIterator<Item = (String, T)>,
+        mut change: impl FnMut(&mut Self, &str, T) -> Result<Vec<Change>, Rejection>,
+    ) -> Result<Vec<(String, Vec<Change>)>, Rejection> {
+        let revision = self.revision;
+        let mut done: Vec<(String, Vec<Change>)> = Vec::new();
+        for (file, what) in files {
+            // What this makes up is for one file, so several can have the same IDs.
+            self.revision = revision;
+            match change(self, &file, what) {
+                Ok(changes) if changes.is_empty() => {}
+                Ok(changes) => done.push((file, changes)),
+                Err(error) => {
+                    for (file, changes) in done.iter().rev() {
+                        let back = self.change(file, Uuid::NIL, |e| e.reverse_all(changes));
+                        debug_assert!(back.is_ok(), "{file}: {back:?}");
+                    }
+                    self.revision = revision;
+                    return Err(error);
+                }
+            }
+        }
+        self.revision = revision + u64::from(!done.is_empty());
+        Ok(done)
+    }
+
+    /// Reverses the last of an author's edits, or the last one that they reversed. Returns the
+    /// files that changed.
+    fn go_back(&mut self, request: &Request, is_redo: bool) -> Result<Vec<String>, Rejection> {
         let history = self.histories.get_mut(&request.author).ok_or(Rejection::NothingLeft)?;
         let entries = if is_redo { &mut history.redo } else { &mut history.undo };
         // If this one does not work, the next time is for the one before it.
-        let Entry { file, changes, before, after, .. } =
-            entries.0.pop_back().ok_or(Rejection::NothingLeft)?;
-        // Nobody sees a file that is not in use, so nothing in it is changed.
-        self.project.ordinal_path(&file).ok_or(Rejection::NoSuchSheet)?;
-        if !changes.iter().filter_map(Change::sheet).all(|s| self.project.is_path_in_hierarchy(s)) {
-            return Err(Rejection::NoSuchSheet);
+        let Entry { files, .. } = entries.0.pop_back().ok_or(Rejection::NothingLeft)?;
+        for ChangedFile { file, changes, .. } in &files {
+            // Nobody sees a file that is not in use, so nothing in it is changed.
+            self.project.ordinal_path(file).ok_or(Rejection::NoSuchSheet)?;
+            let mut sheets = changes.iter().filter_map(Change::sheet);
+            if !sheets.all(|sheet| self.project.is_path_in_hierarchy(sheet)) {
+                return Err(Rejection::NoSuchSheet);
+            }
         }
 
-        // If nothing else has changed since, this leads back to exactly what was there.
-        let current = self.file_state(&file);
-        let is_exact = current == after;
-        let reversed = self.change(&file, request.id, |editor| {
-            editor.reverse_all(&changes)?;
-            if is_exact { Ok(()) } else { tidy(editor) }
+        let mut states = HashMap::new();
+        let files = files.into_iter().map(|changed| (changed.file.clone(), changed));
+        let reversed = self.change_all(files, |document, file, changed| {
+            // If nothing else has changed since, this leads back to exactly what was there.
+            let current = document.file_state(file);
+            let is_exact = current == changed.after;
+            states.insert(file.to_owned(), (current, is_exact.then_some(changed.before)));
+            document.change(file, request.id, |editor| {
+                editor.reverse_all(&changed.changes)?;
+                if is_exact { Ok(()) } else { tidy(editor) }
+            })
         })?;
         if reversed.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
 
-        let after = if is_exact {
-            before
-        } else {
-            self.last_state += 1;
-            self.last_state
-        };
-        self.states.insert(file.clone(), after);
+        let names = reversed.iter().map(|(file, _)| file.clone()).collect();
+        let mut files = Vec::new();
+        for (file, changes) in reversed {
+            let (before, exact) = states[&file];
+            let after = exact.unwrap_or_else(|| {
+                self.last_state += 1;
+                self.last_state
+            });
+            self.states.insert(file.clone(), after);
+            files.push(ChangedFile { file, changes, before, after });
+        }
         let history = self.histories.entry(request.author).or_default();
         let entries = if is_redo { &mut history.undo } else { &mut history.redo };
         // This can take more than what it reverses, such as if others have changed it since.
-        entries.push(Entry::new(&file, reversed, self.revision, current, after));
+        entries.push(Entry::new(files, self.revision));
         drop_oldest(&mut self.histories, MAX_ALL_UNDO_BYTES);
-        Ok(Some(file))
+        Ok(names)
     }
 
     /// Changes a file, or leaves it as it is if `change` fails.
@@ -293,22 +438,29 @@ impl Document {
     ) -> Result<Vec<Change>, Rejection> {
         let sheets = self.project.hierarchy.iter().filter(|sheet| sheet.file == file);
         let paths = sheets.map(|sheet| sheet.path.0.clone()).collect();
+        let first_use = self.project.ordinal_path(file).map(|sheet| sheet.path.clone());
         let schematic = self.project.schematics.get_mut(file).ok_or(Rejection::NoSuchSheet)?;
         let known = self.known.get_mut(file).ok_or(Rejection::NoSuchSheet)?;
+        known.definitions.put_in(schematic);
         let mut editor = Editor::new(schematic, paths, known, command, self.revision);
+        editor.first_use = first_use.map(|path| strip_virtual_root(&path).to_vec());
         let is_too_large = editor.is_too_large();
         let done = if is_too_large { Err(Rejection::TooLarge) } else { change(&mut editor) };
         if let Err(error) = done {
             editor.roll_back();
+            known.definitions.take_out(schematic);
             return Err(error);
         }
         let before = editor.affects_hierarchy().then(|| editor.before());
         let changes = editor.finish();
+        known.definitions.take_out(schematic);
         if let Some(before) = before {
             let memory = Budget::new(self.max_hierarchy_bytes);
             if self.project.rebuild_hierarchy_within(&memory).is_err() {
                 if let Some(schematic) = self.project.schematics.get_mut(file) {
                     schematic.items = known.go_back(before);
+                    known.definitions.put_in(schematic);
+                    known.definitions.take_out(schematic);
                 }
                 return Err(Rejection::TooLarge);
             }
@@ -329,7 +481,12 @@ fn put_in_one_group(schematic: &mut Schematic) {
     }
 }
 
-fn carry_out(editor: &mut Editor<'_>, sheet: &InstancePath, edit: &Edit) -> Result<(), Rejection> {
+fn carry_out(
+    editor: &mut Editor<'_>,
+    sheet: &InstancePath,
+    edit: &Edit,
+    placing: &Placing,
+) -> Result<(), Rejection> {
     match edit {
         Edit::Move { items, by, keep_connected } => {
             let items = editor.with_members(items)?;
@@ -337,39 +494,39 @@ fn carry_out(editor: &mut Editor<'_>, sheet: &InstancePath, edit: &Edit) -> Resu
                 return Ok(());
             }
             if *keep_connected {
-                return move_connected(editor, &items, *by);
+                move_connected(editor, &items, *by)?;
+            } else {
+                items.iter().try_for_each(|&id| editor.shift(id, Part::Whole, *by))?;
             }
-            items.into_iter().try_for_each(|id| editor.shift(id, Part::Whole, *by))
+            cut_under(editor, &items)
+        }
+        Edit::Turn { items, turn } => {
+            let items = editor.with_members(items)?;
+            let about = center(items.iter().filter_map(|&id| editor.item(id).ok()));
+            let Some(about) = about else { return Ok(()) };
+            items.iter().try_for_each(|&id| editor.turn(id, *turn, about))?;
+            cut_under(editor, &items)
         }
         Edit::Delete { items } => {
             let items = editor.with_members(items)?;
             items.into_iter().try_for_each(|id| editor.remove(id))
         }
-        Edit::Add { items } => items.iter().try_for_each(|item| {
-            let mut item = new_item(item);
-            let id = item.uuid().copied().unwrap_or(Uuid::NIL);
-            if id.is_derived() || !editor.is_free(id) {
-                return Err(Rejection::IdTaken(id));
+        Edit::Add { items } => {
+            items.iter().try_for_each(|item| add(editor, item, placing))?;
+            if editor.is_too_large() {
+                return Err(Rejection::TooLarge);
             }
-            let mut is_too_far = false;
-            for_each_position(&mut item, &mut |point| is_too_far |= !is_in_range(*point));
-            if is_too_far {
-                return Err(Rejection::TooFar);
-            }
-            // Nobody could see a line without a length, or select it.
-            let is_empty = matches!(&item, Item::Line(line) if line.start == line.end);
-            if is_empty { Ok(()) } else { editor.add(item) }
-        }),
+            let mut symbols: Vec<Uuid> = placing.names.keys().copied().collect();
+            symbols.sort_unstable();
+            cut_under(editor, &symbols)
+        }
         Edit::SetField { item, name, value } => set_field(editor, sheet, *item, name, value),
         Edit::SetText { item, text } => {
             check_text(text)?;
             // Cells of tables are not found here.
             let is_label = matches!(editor.item(*item), Ok(Item::Label(_)));
-            if is_label && text.trim().is_empty() {
-                return Err(Rejection::NotAllowed("a label needs a name"));
-            }
-            if is_label && text.contains(['\r', '\n']) {
-                return Err(Rejection::NotAllowed("a label has only one line"));
+            if is_label {
+                check_name(text)?;
             }
             // KiCad writes them like this as well.
             let text = if is_label {
@@ -382,23 +539,57 @@ fn carry_out(editor: &mut Editor<'_>, sheet: &InstancePath, edit: &Edit) -> Resu
     }
 }
 
-fn new_item(item: &NewItem) -> Item {
+fn add(editor: &mut Editor<'_>, item: &NewItem, placing: &Placing) -> Result<(), Rejection> {
+    let mut item = new_item(item, placing)?;
+    let id = item.uuid().copied().unwrap_or(Uuid::NIL);
+    if id.is_derived() || !editor.is_free(id) {
+        return Err(Rejection::IdTaken(id));
+    }
+    let mut is_too_far = false;
+    for_each_position(&mut item, &mut |point| is_too_far |= !is_in_range(*point));
+    if is_too_far || !editor.definitions.can_be_moved(&item, Point::ORIGIN) {
+        return Err(Rejection::TooFar);
+    }
+    // Nobody could see a line without a length, or select it.
+    let is_empty = matches!(&item, Item::Line(line) if line.start == line.end);
+    if is_empty { Ok(()) } else { editor.add(item) }
+}
+
+/// Where a new symbol goes, if it is one.
+fn place_of(item: &NewItem) -> Option<Place> {
     match *item {
-        NewItem::Line { id: uuid, kind, start, end } => {
+        NewItem::Symbol { id, unit, position, rotation, mirror, .. } => {
+            Some(Place { id, unit, position, rotation, mirror })
+        }
+        _ => None,
+    }
+}
+
+fn new_item(item: &NewItem, placing: &Placing) -> Result<Item, Rejection> {
+    Ok(match item {
+        &NewItem::Line { id: uuid, kind, start, end } => {
             Item::Line(Line { kind, start, end, uuid, ..Line::default() })
         }
-        NewItem::Junction { id: uuid, position } => {
+        &NewItem::Junction { id: uuid, position } => {
             Item::Junction(Junction { position, uuid, ..Junction::default() })
         }
-        NewItem::NoConnect { id: uuid, position } => {
+        &NewItem::NoConnect { id: uuid, position } => {
             Item::NoConnect(NoConnect { position, uuid, ..NoConnect::default() })
         }
-    }
+        NewItem::Label { id, kind, text, position, rotation } => {
+            new_label(*id, *kind, text, *position, *rotation)?
+        }
+        NewItem::Symbol { id, definition, unit, position, rotation, mirror } => {
+            let (unit, position) = (*unit, *position);
+            let place = Place { id: *id, unit, position, rotation: *rotation, mirror: *mirror };
+            new_symbol(definition, &place, placing)?
+        }
+    })
 }
 
 /// Whether KiCad can read a text from a file. It would leave out what comes after this character,
 /// so a label could get the name of another.
-fn check_text(text: &str) -> Result<(), Rejection> {
+pub(crate) fn check_text(text: &str) -> Result<(), Rejection> {
     if text.contains('\0') {
         return Err(Rejection::NotAllowed("a text cannot have a character with the code zero"));
     }
@@ -485,7 +676,7 @@ fn set_field(
         if value.trim().is_empty() {
             return Err(Rejection::NotAllowed("a symbol needs a reference"));
         }
-        // Each use of the sheet has its own. The field is set from the first when saving.
+        // Each use of the sheet has its own.
         return editor.set_reference(id, sheet, value.trim().to_owned());
     }
     if matches!(item, Item::Sheet(_)) && name == SHEET_NAME_FIELD && value.trim().is_empty() {
@@ -510,8 +701,10 @@ fn set_field(
 mod tests {
     use {
         super::*,
+        cva_kicad_common::SchCoord,
         cva_kicad_project::{LoadOptions, MemoryFiles},
-        cva_kicad_schematic::LineKind,
+        cva_kicad_schematic::{LineKind, Mirror},
+        cva_kicad_symbol::Symbol,
     };
 
     /// Each time, a dot appears and wires are split, and then it is undone.
@@ -548,13 +741,60 @@ mod tests {
         assert_eq!(document.known["demo.kicad_sch"].count_ids(), 2 + 10);
     }
 
+    /// Somebody tries one symbol after another.
+    #[test]
+    fn definitions_that_nobody_needs_are_forgotten() {
+        let mut files = MemoryFiles::new();
+        files.insert("demo.kicad_pro", "{}");
+        let sheet = r#"(kicad_sch (version 20261123) (generator "eeschema")
+            (uuid "5c0f6ac6-5e0c-4c8c-9a6b-2f8d3b3f6a7e") (paper "A4") (lib_symbols)
+            (sheet_instances (path "/" (page "1"))))"#;
+        files.insert("demo.kicad_sch", sheet);
+        let project = Project::load(&files, "demo.kicad_pro", &LoadOptions::default()).unwrap();
+        let mut document = Document::new(project);
+        let sheet = document.project().hierarchy[0].path.clone();
+        let id = |number: u128| Uuid(number.to_be_bytes());
+        let mut last = 0;
+        let mut give = |document: &mut Document, command| {
+            last += 1;
+            document.apply(&Request { id: id(last), author: id(1), command }).unwrap();
+        };
+        let edit = |edit| Command::Edit { sheet: sheet.clone(), edit };
+        for number in 0..1_000 {
+            let definition = Symbol::new(format!("Lib:{number}")).into();
+            let (id, position) = (id(10_000 + number), Point::ORIGIN);
+            let (unit, rotation, mirror) = (1, 0, Mirror::None);
+            let symbol = NewItem::Symbol { id, definition, unit, position, rotation, mirror };
+            // One that is refused leaves nothing behind.
+            let definition = Symbol::new(format!("Lib:refused{number}")).into();
+            let position = Point::new(SchCoord(i32::MAX), SchCoord(0));
+            let refused = NewItem::Symbol { id, definition, unit, position, rotation, mirror };
+            let command = edit(Edit::Add { items: vec![refused] });
+            let request_id = Uuid((20_000 + number).to_be_bytes());
+            let request = Request { id: request_id, author: Uuid::NIL, command };
+            assert_eq!(document.apply(&request), Err(Rejection::TooFar));
+            give(&mut document, edit(Edit::Add { items: vec![symbol] }));
+            give(&mut document, edit(Edit::Delete { items: vec![id] }));
+        }
+        assert!(document.known["demo.kicad_sch"].definitions.count() < 300);
+        // Those that can come back do.
+        for _ in 0..MAX_UNDO {
+            give(&mut document, Command::Undo);
+        }
+        for _ in 0..MAX_UNDO - 1 {
+            give(&mut document, Command::Redo);
+        }
+        let symbols = &document.project().schematics["demo.kicad_sch"].lib_symbols;
+        assert_eq!(symbols.iter().map(|symbol| &symbol.name).collect::<Vec<_>>(), ["Lib:999"]);
+    }
+
     /// This is for what can be undone, and also for what was.
     #[test]
     fn the_oldest_are_dropped() {
         let mut entries = Entries::default();
-        let entry = |bytes, after| Entry { bytes, ..Entry::new("", Vec::new(), after, 0, after) };
+        let entry = |bytes, after| Entry { bytes, ..Entry::new(Vec::new(), after) };
         let numbers =
-            |entries: &Entries| -> Vec<u64> { entries.0.iter().map(|entry| entry.after).collect() };
+            |entries: &Entries| -> Vec<u64> { entries.0.iter().map(|e| e.revision).collect() };
         (0..210).for_each(|number| entries.push(entry(0, number)));
         assert_eq!(numbers(&entries), Vec::from_iter(10..210));
         entries.push(entry(MAX_UNDO_BYTES, 210));

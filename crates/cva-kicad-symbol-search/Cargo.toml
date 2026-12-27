@@ -1,0 +1,15 @@
+[package]
+name = "cva-kicad-symbol-search"
+description = "Finds symbols in KiCad libraries by what somebody types"
+keywords = ["kicad", "eda", "symbol", "library", "search"]
+categories = ["text-processing"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-kicad-symbol.workspace = true

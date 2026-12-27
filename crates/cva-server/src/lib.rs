@@ -48,11 +48,13 @@ mod listing;
 mod live_socket;
 mod load;
 mod open;
+mod preview;
 mod recovery;
+mod symbols;
 mod task;
 
 use {
-    crate::{connection::serve_connections, listing::Listing, open::Projects},
+    crate::{connection::serve_connections, listing::Listing, open::Projects, symbols::Symbols},
     axum::{
         Router,
         http::{HeaderName, HeaderValue, header},
@@ -94,6 +96,11 @@ pub struct ServerOptions {
     /// server can edit and save projects. Without, they can only look at them.
     pub editing: Option<RecoveryStore>,
 
+    /// The directory with the symbol libraries (`.kicad_sym`) for all projects, such as those that
+    /// come with KiCad. Projects can also have their own next to them. As long as nobody can edit,
+    /// nobody needs them.
+    pub symbols: Option<PathBuf>,
+
     /// How much projects can use.
     pub limits: Limits,
 
@@ -128,6 +135,10 @@ pub struct Limits {
     /// The most bytes of memory that drawing the schematics of a project can take, roughly, and
     /// then drawing its board. This is only needed while the project is loaded.
     pub drawing_bytes: u64,
+
+    /// The most bytes in the symbol libraries of a project, and in each of those that all projects
+    /// have. It takes several times as much memory to read them, one after another.
+    pub symbol_bytes: usize,
 
     /// The most bytes in the description of a project, which has the names of all drawings and what
     /// is wrong with the project.
@@ -165,6 +176,7 @@ impl Default for ServerOptions {
             poll_interval: Duration::from_millis(500),
             idle_time: Duration::from_secs(60),
             editing: None,
+            symbols: None,
             limits: Limits::default(),
             web: None,
         }
@@ -179,6 +191,7 @@ impl Default for Limits {
             design: DesignLimits { bytes: 512 << 20, sheets: 2_000, depth: 100, memory: 1 << 30 },
             board_memory: 2 << 30,
             drawing_bytes: 1 << 30,
+            symbol_bytes: 64 << 20,
             info_bytes: 16 << 20,
             open_projects: 64,
             loading_projects: 2,
@@ -195,6 +208,8 @@ impl Default for Limits {
 struct Server {
     listing: Listing,
     projects: Projects,
+    symbols: Symbols,
+    limits: Limits,
     hosts: Arc<[String]>,
     https: bool,
 
@@ -230,8 +245,24 @@ pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
     let command_room = Arc::new(Semaphore::new(options.limits.command_bytes));
     let (https, can_edit) = (options.https, options.editing.is_some());
     let listing = Listing::new(storage.clone());
+    let limits = options.limits;
+    let symbols = Symbols::new(storage.clone(), options.symbols.clone(), limits.symbol_bytes);
+    if can_edit && options.symbols.is_some() {
+        let symbols = symbols.clone();
+        tokio::spawn(async move { symbols.prepare().await });
+    }
     let projects = Projects::new(storage, options);
-    let server = Server { listing, projects, hosts, https, can_edit, viewers, command_room };
+    let server = Server {
+        listing,
+        projects,
+        symbols,
+        limits,
+        hosts,
+        https,
+        can_edit,
+        viewers,
+        command_room,
+    };
     let same_origin = HeaderName::from_static("cross-origin-resource-policy");
     let header =
         |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));
@@ -241,6 +272,8 @@ pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
         .route("/api/project", get(api::project))
         .route("/api/scene", get(api::scene))
         .route("/api/item", get(api::item))
+        .route("/api/symbols", get(api::symbols))
+        .route("/api/preview", get(api::preview))
         .route("/api/live", get(live_socket::live))
         .route("/api/{*path}", any(api::not_found))
         .method_not_allowed_fallback(api::method_not_allowed);

@@ -72,9 +72,25 @@
 //! something at both places where it can bend, it does connect to that, as nothing looks for a way
 //! around it.
 //!
+//! If a symbol is put on a wire so that two of its pins are on it, the part between them is cut
+//! out, so that the symbol is in the wire. What was attached to that part no longer is.
+//!
+//! # Symbols
+//!
+//! A new symbol comes with its definition from a library, which gets into the schematic, as in
+//! KiCad. If there is another one with the same name already, such as from an older version of the
+//! library, that stays as it is, and the new one gets a name such as `R_1`. New symbols have
+//! references without a number, such as `R?`, until somebody [annotates](Command::Annotate) them.
+//!
 //! # Limits
 //!
-//! - Symbols, labels, and sheets can be changed, moved, and deleted, but not added yet.
+//! - Sheets can be changed, moved, and deleted, but not added yet.
+//! - Sheets, text boxes, tables, images, and ellipses cannot be turned yet.
+//! - Wires do not follow what is turned.
+//! - Fields of symbols are where the library has them, and turn with the symbol. KiCad can also
+//!   look for a better place for them.
+//! - If a project does not allow references that were in use before, those that are given here are
+//!   not added to the list of these in the project file.
 //! - Each author can undo their last 200 edits, or fewer if these take a lot of memory, or those of
 //!   all authors together.
 //! - A sheet can only be edited if its symbols have no more than 200,000 pins.
@@ -82,7 +98,6 @@
 //!   theirs.
 //! - References to other symbols in fields and texts, such as `${R1:VALUE}`, stay as they are.
 //!   KiCad's dialogs turn `R1` into the ID of the symbol, and only this shows the value.
-//! - Wires under a symbol with two pins are not cut out when it is put on them.
 //! - Things connect where they are in exactly the same place. KiCad's editor also accepts dots that
 //!   are 0.1 µm off a wire, which mostly matters for wires at odd angles, whose points are rounded.
 //!
@@ -93,14 +108,17 @@
 //! makes up something random.
 
 mod command;
+mod cut;
 mod document;
 mod editor;
 mod geometry;
+mod place;
 mod stretch;
 mod tidy;
+mod turn;
 mod wires;
 
 pub use {
-    command::{Command, Edit, NewItem, Rejection, Request},
+    command::{Command, Edit, NewItem, Rejection, Request, Turn},
     document::{Applied, Document},
 };

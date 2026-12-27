@@ -17,8 +17,10 @@ import {
   BOARD,
   DARK,
   FRONT,
+  LIBRARY,
   PAGE,
   RED,
+  SYMBOL,
   area,
   board,
   isNear,
@@ -69,7 +71,8 @@ async function expectDrawings(expected: string) {
 /** Starts the server, on the same port as before if there was one. */
 async function serve(isEditable = false) {
   const listen = address ? new URL(address).host : "127.0.0.1:0";
-  const edit = isEditable ? ["--edit", join(directory, ".unsaved")] : [];
+  const symbols = join(directory, ".symbols");
+  const edit = isEditable ? ["--edit", join(directory, ".unsaved"), "--symbols", symbols] : [];
   server = spawn(program, ["--listen", listen, "--web", join(web, "dist"), ...edit, directory], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -92,6 +95,8 @@ async function stop() {
 
 before(async () => {
   directory = mkdtempSync(join(tmpdir(), "kanga-web-"));
+  mkdirSync(join(directory, ".symbols"));
+  writeFileSync(join(directory, ".symbols/Test.kicad_sym"), LIBRARY);
   await serve();
   browser = await kind.launch();
 });
@@ -580,6 +585,115 @@ test("properties are changed", () =>
       const [input] = document.querySelectorAll<HTMLInputElement>(".properties input");
       return input?.value === "Power";
     });
+    expectNoErrors();
+  }));
+
+/** Moves the pointer to a place, and clicks there once a color is there. */
+async function clickOnce(x: number, y: number, color: number[]) {
+  await page.mouse.move(...(await placeOf(x, y)));
+  await expectColor(x, y, color);
+  await click(x, y);
+}
+
+/** The `at` and `mirror` of each symbol in the file. */
+const symbolsIn = (text: string) =>
+  [...text.matchAll(/\(lib_id "Test:Bar"\)\s*(\(at [^)]*\)(?:\s*\(mirror [xy]\))?)/g)].map(
+    ([, place]) => place!.replace(/\s+/g, " "),
+  );
+
+test("symbols are found, placed in a wire, turned, and annotated", () =>
+  withEditing(async () => {
+    write("demo.kicad_sch", schematic(1, 50.8));
+    await expectDrawings("sheet");
+    await open();
+    await page.getByRole("button", { name: "Place symbols (A)" }).click();
+    const dialog = page.getByRole("dialog", { name: "Place a symbol" });
+    const options = dialog.getByRole("option");
+    await page.waitForFunction(() => document.querySelectorAll("dialog li").length === 2);
+    await page.keyboard.type("gat");
+    await options.filter({ hasText: "Bar" }).waitFor({ state: "detached" });
+    await dialog.getByLabel("Unit").selectOption({ label: "B" });
+    await dialog.getByRole("searchbox").or(dialog.getByRole("combobox").first()).fill("blue bar");
+    await options.filter({ hasText: "A blue bar" }).waitFor();
+    await dialog.getByRole("img", { name: "Symbol Bar" }).waitFor();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+
+    // It follows the pointer. In the wire, it takes the place of what is between its pins.
+    await clickOnce(101.6, 50.8, BLUE);
+    // Turned, it is higher than wide. Its texts are nearer than this.
+    await page.keyboard.press("r");
+    const beyond = SYMBOL.height / 2 + 4;
+    await page.mouse.move(...(await placeOf(101.6, 101.6)));
+    await expectColor(101.6 + beyond, 101.6, PAGE);
+    await expectColor(101.6, 101.6 + beyond, BLUE);
+    await page.keyboard.press("x");
+    await click(101.6, 101.6);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+
+    // To place it upright and then turn it is the same.
+    await page.keyboard.press("a");
+    await dialog.waitFor();
+    await page.waitForFunction(() => document.querySelector("dialog [aria-selected=true]"));
+    await page.keyboard.press("Enter");
+    await clickOnce(152.4, 101.6, BLUE);
+    await page.keyboard.press("Escape");
+    await expectColor(152.4 - beyond, 101.6, BLUE);
+    await click(152.4 - beyond, 101.6);
+    await page.locator(".properties").getByRole("heading", { name: "Symbol" }).waitFor();
+    await page.keyboard.press("r");
+    await expectColor(152.4, 101.6 + beyond, BLUE);
+    await page.keyboard.press("x");
+
+    await page.getByRole("button", { name: "Give symbols numbers" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Annotate" }).click();
+    await page.locator(".properties").getByText("Reference").waitFor();
+    await page.waitForFunction(() => {
+      const [input] = document.querySelectorAll<HTMLInputElement>(".properties input");
+      return /^R[123]$/.test(input?.value ?? "");
+    });
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(() => !document.querySelector(".unsaved"));
+    const text = read();
+    assert.match(text, /\(xy 20 50\.8\)\s*\(xy 88\.9 50\.8\)/);
+    assert.match(text, /\(xy 114\.3 50\.8\)\s*\(xy 180 50\.8\)/);
+    // The last two are turned the same, which can be written in two ways.
+    assert.deepEqual(symbolsIn(text), [
+      "(at 101.6 50.8 0)",
+      "(at 101.6 101.6 90) (mirror y)",
+      "(at 152.4 101.6 270) (mirror x)",
+    ]);
+    assert.deepEqual([...text.matchAll(/\(reference "(R\d)"\)/g)].map(([, name]) => name).sort(), [
+      "R1",
+      "R2",
+      "R3",
+    ]);
+    expectNoErrors();
+  }));
+
+test("labels are placed", () =>
+  withEditing(async () => {
+    await open();
+    await click(100, 150);
+    await page.keyboard.press("l");
+    const dialog = page.getByRole("dialog", { name: "Place a label" });
+    await dialog.getByLabel("Name").fill("RESET");
+    await dialog.getByLabel("Kind").selectOption("global");
+    await dialog.getByRole("button", { name: "Place" }).click();
+    await click(101.6, 101.6);
+    await page.waitForFunction(() => document.querySelector(".unsaved"));
+    await page.keyboard.press("Escape");
+    // Nothing is placed if the dialog is closed.
+    await page.keyboard.press("l");
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await click(50.8, 101.6);
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(() => !document.querySelector(".unsaved"));
+    assert.deepEqual(read().match(/\(global_label "RESET"/g)?.length, 1);
+    assert.match(read(), /\(at 101\.6 101\.6 0\)/);
     expectNoErrors();
   }));
 

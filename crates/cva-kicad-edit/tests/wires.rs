@@ -127,7 +127,7 @@ fn pins_count_for_dots() {
     assert!(desk.dots().is_empty());
 
     let mut desk = Desk::new(&[resistor(1, 0, 0), resistor(2, 20, 0)]);
-    desk.add_wire(3, [5, 0, 15, 0]);
+    desk.add_wire(3, [5, 0, 5, 10]);
     assert!(desk.dots().is_empty());
     // Here, three things meet: two pins and a wire.
     desk.edit(shift(&[2], -10, 0, false));
@@ -849,8 +849,10 @@ fn only_what_is_for_buses_joins_them() {
 fn many_pins_can_be_put_on_many_wires() {
     // All wires cover each other, and are split at each pin once they are one.
     const WIRES: u32 = 330;
-    const SYMBOLS: u32 = 160;
-    let symbols = (0..SYMBOLS).map(|n| resistor(1 + n, 20 * n as i32, 50));
+    const SYMBOLS: u32 = 320;
+    // Upright, so that only one pin of each gets there.
+    let upright = |symbol: String| symbol.replacen(" 0) (unit", " 90) (unit", 1);
+    let symbols = (0..SYMBOLS).map(|n| upright(resistor(1 + n, 12 * n as i32, 55)));
     let wires = |width: fn(u32) -> u32| {
         (0..WIRES).map(move |n| {
             let stroke = format!("(stroke (width 0.{:03}) (type default)) (uuid", width(n));
@@ -860,7 +862,7 @@ fn many_pins_can_be_put_on_many_wires() {
     let onto = shift(&(1..=SYMBOLS).collect::<Vec<_>>(), 0, -50, false);
     let mut desk = Desk::new(&symbols.clone().chain(wires(|_| 100)).collect::<Vec<_>>());
     desk.edit(onto.clone());
-    assert_eq!(desk.wires().len(), 2 * SYMBOLS as usize + 1);
+    assert_eq!(desk.wires().len(), SYMBOLS as usize + 1);
 
     // If they all look different, none of them become one.
     let mut desk = Desk::new(&symbols.chain(wires(|n| 100 + n)).collect::<Vec<_>>());
@@ -929,4 +931,54 @@ fn a_corner_does_not_move_into_something() {
     assert_eq!(drag_alone(&items, 8, 0), [[13, -20, 13, 0], [13, -20, 40, -20]]);
     items.push(resistor(5, 18, -10));
     assert_eq!(drag_alone(&items, 8, 0), [[5, -20, 5, 0], [5, -20, 40, -20], [5, 0, 13, 0]]);
+}
+
+#[test]
+fn symbols_are_put_into_wires() {
+    // Two pins are on the wire, and a label is between them.
+    let items = [wire(1, [0, 0, 30, 0]), label(2, "A", 0, 0), label(3, "B", 30, 0)];
+    let mut desk = Desk::new(&[&items[..], &[resistor(4, 15, 20)]].concat());
+    let before = desk.saved();
+    for keep_connected in [false, true] {
+        desk.edit(shift(&[4], 0, -20, keep_connected));
+        assert_eq!(desk.wires(), [[0, 0, 10, 0], [20, 0, 30, 0]]);
+        assert!(desk.dots().is_empty());
+        desk.undo();
+        assert_same(&desk.saved(), &before);
+        desk.redo();
+        assert_eq!(desk.wires(), [[0, 0, 10, 0], [20, 0, 30, 0]]);
+        desk.undo();
+    }
+
+    // At one end, and just as long as the symbol.
+    desk.edit(shift(&[4], -10, -20, false));
+    assert_eq!(desk.wires(), [[10, 0, 30, 0]]);
+    let mut desk = Desk::new(&[wire(1, [10, 0, 0, 0]), resistor(4, 5, 20)]);
+    desk.edit(shift(&[4], 0, -20, false));
+    assert!(desk.wires().is_empty());
+
+    // Several at once, on wires that go in either direction, and one that is only half on it.
+    let items = [wire(1, [60, 0, 0, 0]), resistor(4, 15, 20), resistor(5, 35, 20)];
+    let mut desk = Desk::new(&[&items[..], &[resistor(6, 60, 20)]].concat());
+    desk.edit(shift(&[6, 5, 4], 0, -20, false));
+    assert_eq!(desk.wires(), [[0, 0, 10, 0], [20, 0, 30, 0], [40, 0, 55, 0], [55, 0, 60, 0]]);
+    assert_eq!(desk.dots(), [[55, 0]]);
+}
+
+#[test]
+fn wires_stay_under_what_they_are_moved_with() {
+    // Somebody connected the pins of this one.
+    let shorted = [wire(1, [0, 0, 10, 0]), resistor(2, 5, 0)];
+    let mut desk = Desk::new(&shorted);
+    desk.edit(shift(&[1, 2], 0, 10, false));
+    assert_eq!(desk.wires(), [[0, 10, 10, 10]]);
+    // Those that are drawn over a symbol stay as well.
+    let mut desk = Desk::new(&[resistor(2, 5, 0)]);
+    desk.add_wire(1, [0, 0, 10, 0]);
+    assert_eq!(desk.wires(), [[0, 0, 10, 0]]);
+
+    // Locked ones cannot change.
+    let mut desk = Desk::new(&[locked(wire(1, [0, 0, 30, 0])), resistor(2, 15, 20)]);
+    desk.edit(shift(&[2], 0, -20, false));
+    assert_eq!(desk.wires(), [[0, 0, 30, 0]]);
 }

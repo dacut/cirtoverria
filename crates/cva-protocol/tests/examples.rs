@@ -3,8 +3,8 @@
 use {
     cva_protocol::{
         ClientMessage, Command, DrawingInfo, DrawingKind, Edit, ErrorInfo, FieldInfo, ItemInfo,
-        NewItem, Permission, Position, ProjectEntry, ProjectInfo, SceneUpdate, ServerMessage,
-        SessionInfo, UpdateHeader,
+        LabelKind, Mirror, NewItem, Permission, Position, ProjectEntry, ProjectInfo, SceneUpdate,
+        ServerMessage, SessionInfo, SymbolInfo, Turn, UpdateHeader,
     },
     serde::{Serialize, de::DeserializeOwned},
     serde_json::Value,
@@ -66,6 +66,13 @@ fn responses() {
         fields: vec![FieldInfo { name: "Netclass".to_owned(), value: "Slow".to_owned() }],
     };
     check(&item, include_str!("examples/item.json"));
+    let symbol = SymbolInfo {
+        library: "Device".to_owned(),
+        name: "R".to_owned(),
+        description: "Resistor".to_owned(),
+        units: 1,
+    };
+    check(&vec![symbol], include_str!("examples/symbols.json"));
     let error = ErrorInfo { error: "there is no such project".to_owned() };
     check(&error, include_str!("examples/error.json"));
 }
@@ -83,6 +90,22 @@ fn commands(drawing: &str) -> Vec<ClientMessage> {
         NewItem::Line { id: uuid(33), start, end },
         NewItem::Junction { id: uuid(34), position: end },
         NewItem::NoConnect { id: uuid(35), position: end },
+        NewItem::Label {
+            id: uuid(36),
+            kind: LabelKind::Hierarchical,
+            text: "RESET".to_owned(),
+            position: end,
+            rotation: 180,
+        },
+        NewItem::Symbol {
+            id: uuid(37),
+            library: "Device".to_owned(),
+            name: "R".to_owned(),
+            unit: 1,
+            position: end,
+            rotation: 90,
+            mirror: Some(Mirror::X),
+        },
     ];
     let edits = [
         Edit::Move { items: vec![item.clone(), uuid(21)], by: end, keep_connected: true },
@@ -90,11 +113,19 @@ fn commands(drawing: &str) -> Vec<ClientMessage> {
         Edit::Add { items: new_items },
         Edit::SetField { item: item.clone(), name: name.clone(), value: Some("10k".to_owned()) },
         Edit::SetField { item: item.clone(), name, value: None },
-        Edit::SetText { item, text: "Two\nlines".to_owned() },
+        Edit::SetText { item: item.clone(), text: "Two\nlines".to_owned() },
+        Edit::Turn { items: vec![item], turn: Turn::UpsideDown },
     ];
     let edits = edits.map(|edit| Command::Edit { drawing: drawing.to_owned(), edit });
     let overwrite = vec![drawing.to_owned()];
-    let others = [Command::Undo, Command::Redo, Command::Save { overwrite }, Command::Discard];
+    let others = [
+        Command::Undo,
+        Command::Redo,
+        Command::Save { overwrite },
+        Command::Discard,
+        Command::Annotate { drawing: Some(drawing.to_owned()), reset: true },
+        Command::Annotate { drawing: None, reset: false },
+    ];
     let command = |(number, command)| ClientMessage::Command {
         id: uuid(number),
         author: "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01".to_owned(),

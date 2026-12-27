@@ -15,7 +15,7 @@ use {
 
 const USAGE: &str = "\
 Usage: cva-server [--listen ADDRESS:PORT] [--host NAME]... [--https] [--web DIRECTORY]
-                    [--edit DIRECTORY] DIRECTORY
+                    [--edit DIRECTORY] [--symbols DIRECTORY] DIRECTORY
 
 Serves the KiCad projects in DIRECTORY to web viewers. Without --edit, files are only read.
 
@@ -32,6 +32,8 @@ Serves the KiCad projects in DIRECTORY to web viewers. Without --edit, files are
                          until they are saved, so that they are not lost if the server stops. It
                          is made if there is none, and should not be among the projects. The next
                          time, use the same one.
+  --symbols DIRECTORY    The symbol libraries (.kicad_sym) that can be used in all projects, such as
+                         those that come with KiCad. Projects can also have their own next to them.
 ";
 
 struct Arguments {
@@ -40,6 +42,7 @@ struct Arguments {
     https: bool,
     web: Option<PathBuf>,
     edit: Option<PathBuf>,
+    symbols: Option<PathBuf>,
     directory: String,
 }
 
@@ -47,7 +50,7 @@ struct Arguments {
 fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Arguments>, String> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8017));
     let (mut hosts, mut https) = (Vec::new(), false);
-    let (mut web, mut edit, mut directory) = (None, None, None);
+    let (mut web, mut edit, mut symbols, mut directory) = (None, None, None, None);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
         match argument.as_str() {
@@ -67,13 +70,14 @@ fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Argum
             "--https" => https = true,
             "--web" => web = Some(value()?.into()),
             "--edit" => edit = Some(value()?.into()),
+            "--symbols" => symbols = Some(value()?.into()),
             option if option.starts_with('-') => return Err(format!("unknown option: {option}")),
             _ if directory.is_some() => return Err("only one directory can be served".to_owned()),
             _ => directory = Some(argument),
         }
     }
     let directory = directory.ok_or("no directory given")?;
-    Ok(Some(Arguments { listen, hosts, https, web, edit, directory }))
+    Ok(Some(Arguments { listen, hosts, https, web, edit, symbols, directory }))
 }
 
 /// An address as it is in the URLs that lead to it.
@@ -109,7 +113,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(arguments: Arguments) -> Result<(), String> {
-    let Arguments { listen, hosts, https, web, edit, directory } = arguments;
+    let Arguments { listen, hosts, https, web, edit, symbols, directory } = arguments;
     let storage = DiskStorage::new(&directory).map_err(|e| format!("{directory}: {e}"))?;
     let root = storage.root().display().to_string();
     // Otherwise every page would just be missing.
@@ -118,11 +122,16 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     {
         return Err(format!("{} does not have the web viewer; build it first", web.display()));
     }
+    if let Some(symbols) = &symbols
+        && !symbols.is_dir()
+    {
+        return Err(format!("{} is not a directory with symbol libraries", symbols.display()));
+    }
     let open = |edit: PathBuf| {
         RecoveryStore::open(&edit, &root).map_err(|error| format!("{}: {error}", edit.display()))
     };
     let editing = edit.map(open).transpose()?;
-    let mut options = ServerOptions { https, web, editing, ..ServerOptions::default() };
+    let mut options = ServerOptions { https, web, editing, symbols, ..ServerOptions::default() };
     options.hosts.push(host(listen.ip()));
     options.hosts.extend(hosts);
 
@@ -147,10 +156,12 @@ mod tests {
         let read_all = |line| read(line).unwrap().unwrap();
         let plain = read_all("designs");
         assert_eq!((plain.listen.to_string(), plain.hosts.len()), ("127.0.0.1:8017".into(), 0));
-        let all = read_all("--host a --listen [::]:80 designs --host b --web c --edit d");
+        let all =
+            read_all("--host a --listen [::]:80 designs --host b --web c --edit d --symbols e");
         assert_eq!((all.listen.to_string(), all.directory), ("[::]:80".into(), "designs".into()));
         assert_eq!((all.hosts, all.web), (vec!["a".into(), "b".into()], Some("c".into())));
         assert_eq!((all.edit, plain.edit), (Some("d".into()), None));
+        assert_eq!((all.symbols, plain.symbols), (Some("e".into()), None));
         assert!(!all.https && read_all("--https a").https);
         assert_eq!(read_all("--host [::2] a").hosts, ["[::2]"]);
         assert_eq!(host(all.listen.ip()), "[::]");
@@ -161,6 +172,7 @@ mod tests {
             "--listen",
             "designs --web",
             "designs --edit",
+            "designs --symbols",
             "--listen x designs",
             "--port 1 designs",
             "a b",

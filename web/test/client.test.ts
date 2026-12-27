@@ -79,6 +79,9 @@ class FakeServer implements Network {
       if (!path.endsWith("item=x")) return Response.json({ error: "none" }, { status: 404 });
       return Response.json({ instance: "i", revision: 1, kind: "wire", text: null, fields: [] });
     }
+    if (path.startsWith("/api/symbols")) {
+      return Response.json([{ library: "L", name: "R", description: "", units: 1 }]);
+    }
     if (path.startsWith("/api/projects")) return Response.json([{ path: PROJECT, name: "demo" }]);
     if (path.startsWith("/api/project?")) return Response.json(this.project);
     if (this.sceneError) return Response.json({ error: this.sceneError }, { status: 503 });
@@ -469,6 +472,22 @@ test("details of items are there, or not", async (context) => {
   const { client } = start(context, new FakeServer());
   assert.equal((await client.item("a", "x"))?.kind, "wire");
   assert.equal(await client.item("a", "y"), null);
+  client.close();
+});
+
+test("symbols are found, and drawn before they are placed", async (context) => {
+  const server = new FakeServer();
+  const { client } = start(context, server);
+  await settle();
+  const [found] = await client.symbols("a b&c");
+  assert.equal(found?.name, "R");
+  assert.match(server.requests.at(-1)!, /search=a\+b%26c$/);
+  const item = { type: "junction", id: "x", position: [0, 0] } as const;
+  assert.ok((await client.preview(item)).items.length > 0);
+  const query = new URLSearchParams(server.requests.at(-1)!.split("?")[1]);
+  assert.deepEqual(JSON.parse(query.get("item")!), item);
+  server.sceneError = "there is no such symbol";
+  await assert.rejects(client.preview(item), /there is no such symbol/);
   client.close();
 });
 

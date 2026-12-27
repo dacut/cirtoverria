@@ -6,7 +6,9 @@ The page that `cva-server` serves: a list of projects, and a viewer that follows
 | ------------------------------ | ----------------------------------------------------------------------- |
 | `src/app.ts`                   | The page                                                                |
 | `src/properties.ts`            | The fields and the text of what is selected                             |
-| `src/editor.ts`                | Selecting, dragging, and drawing wires                                  |
+| `src/dialogs.ts`               | Finding symbols in libraries, and what labels and annotating need       |
+| `src/editor.ts`                | Selecting, dragging, placing, and drawing wires                         |
+| `src/place.ts`                 | What is about to be placed, and how it is turned                        |
 | `src/pick.ts`, `src/snap.ts`   | Find what is at a place, and where wires can start and end              |
 | `src/overlay.ts`               | What is selected or half done, as drawings in front of the sheet        |
 | `src/dom.ts`                   | Makes parts of the page                                                 |
@@ -29,7 +31,12 @@ commands, and shows what it expects of them until the answer is there.
 | Select            | Click, or drag a box. To the left, the box also selects what it only touches   |
 | Add to that       | Hold Shift or Ctrl                                                             |
 | Move              | Drag, or press the arrow keys. Wires stay connected                            |
+| Turn              | R to the left, and Shift+R to the right. Wires stay where they are             |
+| Mirror            | X swaps left and right, and Y top and bottom                                   |
 | Delete            | Delete                                                                         |
+| Place symbols     | A, choose one, and click where it goes, as often as needed. R, X, and Y turn   |
+|                   | it before that. In a wire, one with two pins replaces what is between them     |
+| Place labels      | L, then the same                                                               |
 | Draw a wire       | W, then click at each corner. It ends at a pin or wire, or with a second click |
 | Stop or go back   | Escape                                                                         |
 | Undo and do again | Ctrl+Z and Ctrl+Shift+Z                                                        |
@@ -37,6 +44,9 @@ commands, and shows what it expects of them until the answer is there.
 | Look around       | Drag with the middle button or a finger, or turn the wheel                     |
 
 On a Mac, the command key does the same as Ctrl.
+
+Symbols come from the project's own libraries and from the directory that the server was given with
+`--symbols`. They are placed without numbers, as `R?`, until somebody uses Annotate.
 
 ## Working on it
 
@@ -67,6 +77,8 @@ Tests of the formats read the same example files as the tests in Rust, so the tw
 - While something is dragged, the wires at it are only drawn where they were.
 - Fields and pins cannot be selected on their own, so a field moves with its symbol, and cells of
   tables cannot be changed.
+- Sheets, text boxes, tables, images, and ellipses cannot be turned, and new sheets cannot be added.
+- Libraries that the server cannot read are left out of what it finds, without a word.
 - If somebody else changes a field that the drawing does not show, the properties only have that
   after something else changes.
 - Boards are always seen from the front, and all layers are shown at first.

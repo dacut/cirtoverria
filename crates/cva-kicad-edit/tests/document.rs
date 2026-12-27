@@ -48,7 +48,7 @@ const NOT_ALLOWED: fn(&'static str) -> Rejection = Rejection::NotAllowed;
 fn commands_tell_what_they_changed() {
     let mut desk = Desk::new(&[resistor(1, 0, 0)]);
     let applied = desk.try_edit(shift(&[1], 1, 0, false)).unwrap();
-    assert_eq!((applied.revision, applied.file.as_deref()), (1, Some(FILE)));
+    assert_eq!((applied.revision, applied.files), (1, vec![FILE.to_owned()]));
     assert_eq!(undo(&mut desk, 1), Ok(2));
     // These change nothing, so there is still the same to redo.
     let lone_dot = NewItem::Junction { id: id(8), position: at(50, 50) };
@@ -60,7 +60,7 @@ fn commands_tell_what_they_changed() {
         set_field(1, "Value", Some("10k")),
     ] {
         let applied = desk.try_edit(edit).unwrap();
-        assert_eq!((applied.revision, applied.file), (2, None));
+        assert_eq!((applied.revision, applied.files), (2, Vec::new()));
     }
     assert_eq!(redo(&mut desk, 1), Ok(3));
     assert_eq!(undo(&mut desk, 1), Ok(4));
@@ -178,6 +178,22 @@ fn each_use_of_a_sheet_has_its_references() {
     desk.sheet.0 = uses[2].0.clone();
     desk.edit(set_field(1, "Reference", Some("R7")));
     assert_eq!(references(&desk), ["R1", "R7"]);
+    // Files have the one in the first use as a field, too, as KiCad writes it.
+    let written = |desk: &Desk| {
+        let Item::Symbol(symbol) = &desk.document.project().schematics["part.kicad_sch"].items[0]
+        else {
+            panic!("no symbol")
+        };
+        symbol.properties[0].value.clone()
+    };
+    let before = written(&desk);
+    desk.sheet.0 = uses[1].0.clone();
+    desk.edit(set_field(1, "Reference", Some("R8")));
+    assert_eq!(references(&desk), ["R8", "R7"]);
+    assert_eq!(written(&desk), "R8");
+    desk.undo();
+    assert_eq!(references(&desk), ["R1", "R7"]);
+    assert_eq!(written(&desk), before);
     // All else is the same in both.
     desk.edit(set_field(1, "Value", Some("1k")));
     desk.undo().undo();

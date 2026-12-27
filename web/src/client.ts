@@ -6,6 +6,7 @@ import {
   type ErrorInfo,
   INSTANCE_HEADER,
   type ItemInfo,
+  type NewItem,
   PROTOCOL_VERSION,
   type Position,
   type ProjectEntry,
@@ -13,6 +14,7 @@ import {
   REVISION_HEADER,
   type ServerMessage,
   type SessionInfo,
+  type SymbolInfo,
   decodeUpdate,
 } from "./protocol.ts";
 import { type Scene, SceneError, changeScene, decodeScene } from "./scene.ts";
@@ -215,6 +217,19 @@ export class ProjectClient {
       if (error instanceof ServerError && error.status === 404) return null;
       throw error;
     }
+  }
+
+  /** The symbols that fit best to what the user typed. */
+  async symbols(search: string): Promise<SymbolInfo[]> {
+    const parameters = { project: this.path, search };
+    return (await (await request(this.network, "/api/symbols", parameters)).json()) as SymbolInfo[];
+  }
+
+  /** What an item would look like. */
+  async preview(item: NewItem): Promise<Scene> {
+    const parameters = { project: this.path, item: JSON.stringify(item) };
+    const response = await request(this.network, "/api/preview", parameters);
+    return decodeScene(new Uint8Array(await response.arrayBuffer()));
   }
 
   close() {

@@ -15,6 +15,24 @@ export function schematic(id: number, y: number, more = ""): string {
       (uuid "00000000-0000-0000-0000-000000000002")) ${more})`;
 }
 
+/** The size of the symbol in {@link LIBRARY} without its pins, and where those are, along x. */
+export const SYMBOL = { width: 20.32, height: 10.16, pin: 12.7 };
+
+/** A library with a blue symbol that has two pins, and one that has two units. */
+export const LIBRARY = `(kicad_symbol_lib (version 20251024) (generator "test")
+  (symbol "Bar" (property "Reference" "R" (at 0 7 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "Bar" (at 0 -7 0) (effects (font (size 1.27 1.27))))
+    (property "Description" "A blue bar" (at 0 0 0) (effects (hide yes)))
+    (symbol "Bar_1_1"
+      (rectangle (start -10.16 5.08) (end 10.16 -5.08)
+        (stroke (width 0) (type solid)) (fill (type color) (color 0 0 255 1)))
+      (pin passive line (at -12.7 0 0) (length 2.54) (name "") (number "1"))
+      (pin passive line (at 12.7 0 180) (length 2.54) (name "") (number "2"))))
+  (symbol "Gates" (property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "Gates" (at 0 0 0) (effects (font (size 1.27 1.27))))
+    (symbol "Gates_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "") (number "1")))
+    (symbol "Gates_2_1" (pin passive line (at 0 0 0) (length 2.54) (name "") (number "2")))))`;
+
 /** What a board's drawing has: the size of its outline, and the colors of the tracks and around. */
 export const BOARD = { width: 120, height: 80 };
 export const FRONT = [208, 69, 62];

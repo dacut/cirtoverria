@@ -1,10 +1,12 @@
 /** The page: a list of projects, or one of them. */
 
 import { ProjectClient, fetchProjects, messageOf, randomId } from "./client.ts";
+import { AnnotateDialog, LabelDialog, SymbolChooser } from "./dialogs.ts";
 import { button, element } from "./dom.ts";
 import { Editor } from "./editor.ts";
+import type { Placeable } from "./place.ts";
 import { Properties } from "./properties.ts";
-import type { Command, DrawingInfo, Edit, ProjectInfo, SheetInfo } from "./protocol.ts";
+import type { Command, DrawingInfo, Edit, ProjectInfo, SheetInfo, Turn } from "./protocol.ts";
 import type { Layer, Scene } from "./scene.ts";
 import { DARK, LIGHT, Viewer } from "./viewer.ts";
 
@@ -95,6 +97,10 @@ class ProjectPage {
     }),
     button("Discard mine", "Lose all changes here that are not saved", () => this.discard()),
   );
+  private readonly symbolButton = button("Symbol", "Place symbols (A)", () =>
+    this.choose("symbol"),
+  );
+  private readonly labelButton = button("Label", "Place labels (L)", () => this.choose("label"));
   private readonly wireButton = button("Wire", "Draw wires (W)", () => {
     this.editor.mode = this.editor.mode === "wire" ? "select" : "wire";
     this.viewer.focus();
@@ -106,8 +112,13 @@ class ProjectPage {
   private readonly sheetTools = element(
     "span",
     { className: "tools", hidden: true },
+    this.symbolButton,
     this.wireButton,
+    this.labelButton,
+    button("Turn", "Turn left (R), or right (Shift+R)", () => this.turn("left")),
+    button("Mirror", "Swap left and right (X), or top and bottom (Y)", () => this.turn("sideways")),
     button("Delete", "Delete what is selected (Delete)", () => this.editor.deleteSelected()),
+    button("Annotate", "Give symbols numbers", () => void this.annotate()),
   );
   private readonly projectTools = element(
     "span",
@@ -122,6 +133,14 @@ class ProjectPage {
     edit: (edit) => this.runEdit(edit),
     problem: (error) => this.showEditProblem(messageOf(error)),
   });
+  private readonly choosers = {
+    symbol: new SymbolChooser({
+      symbols: (search) => this.client.symbols(search),
+      preview: (item) => this.client.preview(item),
+    }),
+    label: new LabelDialog(),
+  };
+  private readonly annotateDialog = new AnnotateDialog();
   private readonly problemCount = element("summary");
   private readonly problemList = element("ul");
   private readonly problems = element(
@@ -181,9 +200,13 @@ class ProjectPage {
         this.connection,
         this.sheetTools,
         this.projectTools,
-        button("−", "Zoom out", () => this.viewer.zoom(1 / 1.25)),
-        button("+", "Zoom in", () => this.viewer.zoom(1.25)),
-        button("Fit", "Show all of the drawing", () => this.viewer.fit()),
+        element(
+          "span",
+          { className: "tools" },
+          button("−", "Zoom out", () => this.viewer.zoom(1 / 1.25)),
+          button("+", "Zoom in", () => this.viewer.zoom(1.25)),
+          button("Fit", "Show all of the drawing", () => this.viewer.fit()),
+        ),
       ),
       element(
         "div",
@@ -212,7 +235,9 @@ class ProjectPage {
       edit: (edit) => this.runEdit(edit),
       overlays: (overlays) => this.viewer.setOverlays(overlays),
       selection: (ids) => this.properties.select(ids),
-      mode: (mode) => this.wireButton.setAttribute("aria-pressed", String(mode === "wire")),
+      mode: () => this.showMode(),
+      choose: (type) => void this.choose(type),
+      preview: (item) => this.client.preview(item),
     });
     addEventListener("keydown", (event) => this.onKey(event));
     const events = {
@@ -248,6 +273,36 @@ class ProjectPage {
     if (drawing === undefined || !(await this.run({ type: "edit", drawing, edit }))) {
       throw new Error("The sheet was not changed.");
     }
+  }
+
+  /** Asks what to place, and then places it wherever the user clicks. */
+  private async choose(type: Placeable["type"]) {
+    const item = await this.choosers[type].ask();
+    // Somebody else can have deleted the sheet since.
+    if (item && !this.sheetTools.hidden) this.editor.place(item);
+    this.viewer.focus();
+  }
+
+  private turn(turn: Turn) {
+    this.editor.turn(turn);
+    this.viewer.focus();
+  }
+
+  private async annotate() {
+    const answer = await this.annotateDialog.ask();
+    this.viewer.focus();
+    if (!answer) return;
+    const drawing = answer.isOnlyHere ? (this.shown?.id ?? null) : null;
+    await this.run({ type: "annotate", drawing, reset: answer.reset });
+  }
+
+  private showMode() {
+    const { mode, placed } = this.editor;
+    const show = (button: HTMLButtonElement, isOn: boolean) =>
+      button.setAttribute("aria-pressed", String(isOn));
+    show(this.wireButton, mode === "wire");
+    show(this.symbolButton, placed === "symbol");
+    show(this.labelButton, placed === "label");
   }
 
   private showEditProblem(problem: string | null) {

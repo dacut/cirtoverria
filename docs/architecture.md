@@ -72,6 +72,7 @@ UUIDs from their caller, so that the same input always gives the same result.
 | `cva-point-tree` | Finding the points on a line among many others |
 | `cva-scene-svg` | SVG from scenes, for export and for tests without a browser |
 | `cva-kicad-edit` | Commands, how they apply, and undo |
+| `cva-kicad-symbol-search` | Finding symbols in libraries |
 | `cva-live` | Projects as viewers see them, drawn, with numbered revisions and the changes between them |
 | `cva-storage` | The async storage interface, with local disk (`cva-storage-disk`) and S3 in crates of their own |
 | `cva-protocol` | What the server and its viewers send each other, with examples that both sides are tested with |
@@ -236,8 +237,9 @@ Electron can run the server as a separate process instead.
    3. **Web viewer.** *Done:* selecting, dragging, properties, wires, undo, and saving. The page
       asks the server for the fields of an item when it is selected, as scenes only have what is
       drawn.
-   4. **Placing symbols** from libraries, and annotating them. Also rotating and mirroring, labels,
-      and cutting out the wire under a symbol with two pins.
+   4. **Placing symbols.** *Done:* symbols from the libraries of the project and of the server
+      (`--symbols`), annotating them, rotating and mirroring, labels, and cutting out the wire under
+      a symbol with two pins. The server draws what something will look like before it is placed.
 6. **S3.**
 7. **Tauri application,** with the page built in, a secret for its server, and tests with no network
    and on real graphics hardware.

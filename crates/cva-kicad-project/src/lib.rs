@@ -45,6 +45,7 @@ use {
 pub use {
     files::{
         DirectoryFiles, FileError, FileErrorKind, FileSource, FileStore, MemoryFiles, into_text,
+        resolve as resolve_path,
     },
     hierarchy::{SheetPath, compare_page_numbers, find_symbol_instance, strip_virtual_root},
     loader::ProjectLoader,

@@ -10,12 +10,18 @@
 //! | `GET /api/project` | `project` | [`ProjectInfo`] |
 //! | `GET /api/scene` | `project`, `drawing` | A scene |
 //! | `GET /api/item` | `project`, `drawing`, `item` | [`ItemInfo`] |
+//! | `GET /api/symbols` | `project`, `search` | A list of [`SymbolInfo`] |
+//! | `GET /api/preview` | `project`, `item` | A scene |
 //! | `GET /api/live` | `project` | A WebSocket |
 //!
 //! `project` is a [`ProjectEntry::path`], `drawing` a [`DrawingInfo::id`], and `item` the UUID of
-//! something on a sheet. Items can only be requested where they can be edited. The [`Position`] of
-//! a scene is in the headers [`INSTANCE_HEADER`] and [`REVISION_HEADER`]. Errors have a status
-//! other than 200 and an [`ErrorInfo`].
+//! something on a sheet. The [`Position`] of a scene is in the headers [`INSTANCE_HEADER`] and
+//! [`REVISION_HEADER`]. Errors have a status other than 200 and an [`ErrorInfo`].
+//!
+//! Items, symbols, and previews can only be requested where projects can be edited. `search` is
+//! what somebody typed to find a symbol in the libraries of the project and of the server: words
+//! that all have to be in its name, keywords, or description. The best 100 come first in the list.
+//! The `item` for a preview is a [`NewItem`] as JSON. The scene shows a sheet that only has this.
 //!
 //! # Following a project
 //!
@@ -283,6 +289,15 @@ pub enum Command {
         edit: Edit,
     },
 
+    /// Give symbols references, such as `R1` instead of `R?`.
+    Annotate {
+        /// The [`DrawingInfo::id`] of a sheet whose symbols these are, or `null` for all sheets.
+        drawing: Option<String>,
+
+        /// Whether symbols that have references already get new ones.
+        reset: bool,
+    },
+
     /// Take back the last edit of the same author that was not taken back yet. If somebody has
     /// changed the same thing since, this is rejected, and the next one is for the edit before
     /// that. This cannot go back to before the project was loaded, which also happens when others
@@ -339,6 +354,16 @@ pub enum Edit {
         items: Vec<NewItem>,
     },
 
+    /// Turn items around the middle of all of them, or a single one around its own position. Wires
+    /// at them stay where they are.
+    Turn {
+        /// The items.
+        items: Vec<String>,
+
+        /// How to turn them.
+        turn: Turn,
+    },
+
     /// Change a field of a symbol, sheet, or label.
     SetField {
         /// The item.
@@ -359,6 +384,65 @@ pub enum Edit {
         /// The new text.
         text: String,
     },
+}
+
+/// A way to turn something.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Turn {
+    /// By 90 degrees, counterclockwise.
+    Left,
+
+    /// By 90 degrees, clockwise.
+    Right,
+
+    /// Mirrored, so that left and right change places.
+    Sideways,
+
+    /// Mirrored, so that top and bottom change places.
+    UpsideDown,
+}
+
+/// What a label is.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LabelKind {
+    /// One for its sheet only.
+    Local,
+
+    /// One that is the same on all sheets.
+    Global,
+
+    /// One that is a pin of its sheet, where that is used.
+    Hierarchical,
+}
+
+/// How a symbol is mirrored.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mirror {
+    /// Top and bottom have changed places.
+    X,
+
+    /// Left and right have changed places.
+    Y,
+}
+
+/// A symbol in a library.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolInfo {
+    /// The name of the library.
+    pub library: String,
+
+    /// The name of the symbol in the library.
+    pub name: String,
+
+    /// What it is, in one line.
+    pub description: String,
+
+    /// How many units it has. Each is placed on its own.
+    pub units: u32,
 }
 
 /// Something to add to a sheet, with a random UUID as its ID.
@@ -417,6 +501,49 @@ pub enum NewItem {
 
         /// Where it is.
         position: [i32; 2],
+    },
+
+    /// A label for a wire or bus, or a hierarchical one for a pin of the sheet.
+    Label {
+        /// Its ID.
+        id: String,
+
+        /// What it is.
+        kind: LabelKind,
+
+        /// The name.
+        text: String,
+
+        /// What it is attached to.
+        position: [i32; 2],
+
+        /// In which direction from there its text is: 0 is to the right, 90 up, 180 to the left,
+        /// and 270 down.
+        rotation: i32,
+    },
+
+    /// A symbol, without a number in its reference.
+    Symbol {
+        /// Its ID.
+        id: String,
+
+        /// The [library](SymbolInfo::library) that it is from.
+        library: String,
+
+        /// Its [name](SymbolInfo::name) there.
+        name: String,
+
+        /// Which of its units, from 1.
+        unit: u32,
+
+        /// Where it is.
+        position: [i32; 2],
+
+        /// By how many degrees it is turned counterclockwise: 0, 90, 180, or 270.
+        rotation: i32,
+
+        /// How it is mirrored after that, if it is.
+        mirror: Option<Mirror>,
     },
 }
 

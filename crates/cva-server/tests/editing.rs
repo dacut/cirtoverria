@@ -1121,13 +1121,13 @@ async fn details_of_items() {
     };
     let info: ItemInfo = get(&server, &path(&child, &label)).await;
     assert_eq!((info.kind.as_str(), info.text.as_deref()), ("label", Some("A")));
-    let set_text = Edit::SetText { item: label.clone(), text: "B".to_owned() };
+    let set_text = Edit::SetText { item: label.clone(), text: "B/C".to_owned() };
     client.run(edit(&child, set_text)).await.unwrap();
     let value = Some("x".to_owned());
     let set_field = Edit::SetField { item: label.clone(), name: "Note".to_owned(), value };
     let revision = client.run(edit(&child, set_field)).await.unwrap();
     let info: ItemInfo = get(&server, &path(&child, &label)).await;
-    assert_eq!((info.position.revision, info.text.as_deref()), (revision, Some("B")));
+    assert_eq!((info.position.revision, info.text.as_deref()), (revision, Some("B/C")));
     let has_note = info.fields.iter().any(|f| (&*f.name, &*f.value) == ("Note", "x"));
     assert!(has_note, "{:?}", info.fields);
 

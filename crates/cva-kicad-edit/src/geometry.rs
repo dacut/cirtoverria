@@ -1,6 +1,7 @@
 //! Where items are, and where they connect.
 
 use {
+    crate::place::definition_name,
     cva_kicad_common::{Point, Property, SchCoord, Uuid},
     cva_kicad_project::strip_virtual_root,
     cva_kicad_schematic::{Item, Line, LineKind, PlacedSymbol, ShapeKind},
@@ -52,8 +53,7 @@ impl<'a> Definitions<'a> {
     /// The pins of the units of a symbol that are shown, in lists. Without its definition, it has
     /// none.
     fn pins(&self, symbol: &PlacedSymbol) -> impl Iterator<Item = &[(&'a Unit, &'a Pin)]> {
-        let name = symbol.lib_name.as_deref().filter(|name| !name.is_empty());
-        let by_unit = self.symbols.get(name.unwrap_or(&symbol.lib_id));
+        let by_unit = self.symbols.get(definition_name(symbol));
         let mut units = self.units(symbol);
         // What is part of unit 0 is in all others, and unit 0 of a symbol stands for all.
         if !units.insert(0) {

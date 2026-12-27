@@ -12,7 +12,9 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+cva-kicad-annotate.workspace = true
 cva-kicad-common.workspace = true
+cva-kicad-design.workspace = true
 cva-kicad-net-name.workspace = true
 cva-kicad-project.workspace = true
 cva-kicad-schematic.workspace = true
@@ -22,4 +24,3 @@ cva-point-tree.workspace = true
 
 [dev-dependencies]
 cva-kicad-connectivity.workspace = true
-cva-kicad-design.workspace = true
