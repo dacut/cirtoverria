@@ -56,15 +56,16 @@ const PRIMITIVE_VERTEX = `#version 300 es
     // What is thinner than a pixel is drawn that wide, but lighter. Lines without a width are not.
     float strength = width > 0.0 ? clamp(width, 0.4, 1.0) : 1.0;
     paint = vec4(color.rgb, 1) * color.a * strength;
-    vec2 start = toPixels(a, 0), end = toPixels(b, 1);
-    int corner = gl_VertexID;
+    int corner = min(gl_VertexID, 2);
     if (radius < 0.0) {
       edge = -1.0;
       len = 0.0;
       along = vec2(0);
-      gl_Position = toClip(corner == 0 ? start : corner == 1 ? end : toPixels(c, 2));
+      // Always in the same way, so that there is nothing between triangles that share corners.
+      gl_Position = toClip(toPixels(corner == 0 ? a : corner == 1 ? b : c, corner));
       return;
     }
+    vec2 start = toPixels(a, 0), end = toPixels(b, 1);
     edge = max(width, 1.0) / 2.0;
     // There is room for a smooth edge.
     float reach = edge + 1.0;
@@ -72,7 +73,10 @@ const PRIMITIVE_VERTEX = `#version 300 es
     len = length(line);
     vec2 direction = len > 0.0 ? line / len : vec2(1, 0);
     vec2 side = vec2(-direction.y, direction.x);
-    along = vec2((corner & 1) == 0 ? -reach : len + reach, (corner & 2) == 0 ? -reach : reach);
+    along = vec2(
+      (gl_VertexID & 1) == 0 ? -reach : len + reach,
+      (gl_VertexID & 2) == 0 ? -reach : reach
+    );
     gl_Position = toClip(start + direction * along.x + side * along.y);
   }
 `;
@@ -159,8 +163,16 @@ export class Renderer {
 
   /** `redraw` is called when something can be drawn that could not be before. */
   constructor(canvas: HTMLCanvasElement, theme: Theme, redraw: () => void) {
-    const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: false });
-    if (!gl) throw new Error("This browser cannot draw with WebGL2.");
+    const gl = canvas.getContext("webgl2", {
+      alpha: false,
+      antialias: true,
+      depth: false,
+      stencil: true,
+    });
+    // Browsers do not have to give all that they are asked for.
+    if (!gl || gl.getContextAttributes()?.stencil === false) {
+      throw new Error("This browser cannot draw with WebGL2.");
+    }
     this.gl = gl;
     this.theme = theme;
     this.redraw = redraw;
@@ -195,7 +207,7 @@ export class Renderer {
     gl.viewport(0, 0, width, height);
     const [r, g, b] = this.theme.background;
     gl.clearColor(r / 255, g / 255, b / 255, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
     if (!scene || !drawing) return;
 
     gl.enable(gl.BLEND);
@@ -239,12 +251,12 @@ export class Renderer {
     toPixels: (points: Points) => number[],
   ) {
     const { gl } = this;
-    if (batch.type === "primitives") {
+    if (batch.type !== "image") {
       gl.useProgram(primitives.program);
       gl.bindVertexArray(arrays.primitiveArray);
       gl.bindBuffer(gl.ARRAY_BUFFER, arrays.buffer);
-      setAttributes(gl, batch.start);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count);
+      if (batch.type === "primitives") drawPrimitives(gl, batch.start, batch.count);
+      else drawPolygon(gl, batch.start, batch.count);
       return;
     }
     const texture = this.textures.get(scene.images[batch.image]!);
@@ -347,6 +359,30 @@ function createResources(gl: WebGL2RenderingContext): Resources {
     primitiveArray,
     emptyArray: gl.createVertexArray(),
   };
+}
+
+function drawPrimitives(gl: WebGL2RenderingContext, start: number, count: number) {
+  setAttributes(gl, start);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+}
+
+/** Draws a polygon as {@link Batch} describes it. */
+function drawPolygon(gl: WebGL2RenderingContext, start: number, count: number) {
+  // Count how often the triangles go around each pixel, one way or the other.
+  gl.enable(gl.STENCIL_TEST);
+  gl.colorMask(false, false, false, false);
+  gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+  gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
+  gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
+  drawPrimitives(gl, start, count);
+
+  // Color those where it is not zero, and set them back to that for the next polygon. The same
+  // triangles cover just those pixels, and each is only colored once, since it is zero after that.
+  gl.colorMask(true, true, true, true);
+  gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
+  drawPrimitives(gl, start, count);
+  gl.disable(gl.STENCIL_TEST);
 }
 
 /** WebGL2 cannot start at another instance than the first, so the attributes do. */

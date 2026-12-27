@@ -100,6 +100,54 @@ test("fills are below their outlines", () => {
   ]);
 });
 
+/** How often a polygon goes around a point, which is on none of its sides. */
+function turns(points: readonly number[], x: number, y: number): number {
+  let count = 0;
+  for (let at = 0; at < points.length; at += 2) {
+    const next = (at + 2) % points.length;
+    const [x1, y1, x2, y2] = [points[at]!, points[at + 1]!, points[next]!, points[next + 1]!];
+    if (y1 > y !== y2 > y && x < x1 + ((y - y1) * (x2 - x1)) / (y2 - y1)) count += y2 > y1 ? 1 : -1;
+  }
+  return count;
+}
+
+test("triangles of large polygons go around each point as often as the polygon", () => {
+  // It goes around the middle two times, and has a hole that a slit leads to.
+  const star = Array.from({ length: 600 }, (_, index) => {
+    const [angle, radius] = [(4 * Math.PI * index) / 600, index % 2 === 0 ? 900 : 500 + index / 3];
+    return [Math.round(radius * Math.cos(angle)), Math.round(radius * Math.sin(angle))];
+  }).flat();
+  const [x, y] = star as [number, number];
+  const large = [...star, x, y, 1000, -40, 1040, -40, 1040, 40, 1000, 40, 1000, -40, x, y];
+  const hole = [-2000, -2000, 2000, -2000, 2000, 2000, -2000, 2000, -2000, -2000, ...large];
+  for (const points of [
+    large,
+    large.toReversed().flatMap((_, at, all) => (at % 2 ? [all[at]!, all[at - 1]!] : [])),
+    hole,
+  ]) {
+    const polygon = shape({ type: "polyline", points, closed: true }, { fill: RED });
+    const small = shape({ type: "polyline", points: square, closed: true }, { fill: null });
+    const drawing = buildDrawing(scene([small, polygon, small]), NO_PAGE);
+    const count = points.length / 2 - 2;
+    assert.deepEqual(drawing.layers[0], [
+      { type: "primitives", start: 0, count: 2 },
+      { type: "polygon", start: 2, count },
+      { type: "primitives", start: 2 + count, count: 2 },
+    ]);
+    const triangles = read(drawing).slice(2, -2);
+    assert.ok(triangles.every(({ radius, color }) => radius === -1 && color.join() === RED.join()));
+    const found = new Set<number>();
+    for (let index = 0; index < 400; index++) {
+      const at = [((index * 173) % 2203) - 1101.3, ((index * 311) % 2203) - 1101.7] as const;
+      const expected = turns(points, ...at);
+      found.add(Math.abs(expected));
+      const sum = triangles.reduce((total, { points }) => total + turns(points, ...at), 0);
+      assert.equal(sum, expected);
+    }
+    assert.ok(found.size > 1);
+  }
+});
+
 test("layers, images, and the page are drawn in order", () => {
   const line = { type: "polyline", points: [0, 0, 1, 1], closed: false } as const;
   const corners = [0, 0, 1, 0, 0, 1];

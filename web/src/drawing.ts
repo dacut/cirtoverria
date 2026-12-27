@@ -18,9 +18,15 @@ import type { Color, Geometry, Paint, Points, Scene, Stroke } from "./scene.ts";
  */
 export const PRIMITIVE_BYTES = 36;
 
-/** Primitives, by the index of the first and their count, or an image. */
+/** What is drawn in one go. Primitives are given by the index of the first and their count. */
 export type Batch =
   | { readonly type: "primitives"; readonly start: number; readonly count: number }
+  /**
+   * A large polygon. The primitives are triangles that overlap each other, and go around each point
+   * as often as the polygon does. Its color goes where that is not zero. It is counted in eight bits,
+   * so what a polygon goes around 256 times is left out. Those of zones go around it once.
+   */
+  | { readonly type: "polygon"; readonly start: number; readonly count: number }
   | {
       readonly type: "image";
       readonly image: number;
@@ -36,6 +42,13 @@ export interface Drawing {
   /** What to draw for each layer of the scene, in order. */
   readonly layers: readonly (readonly Batch[])[];
 }
+
+/**
+ * The fewest corners of large polygons, such as the fills of zones. To find triangles that do not
+ * overlap takes seconds for the largest, but it is worth it for small ones, since many of them can
+ * be drawn at once.
+ */
+const MIN_LARGE = 500;
 
 /** Arcs are drawn as lines that are this close to them, in millimeters. */
 const ARC_TOLERANCE = 0.001;
@@ -198,7 +211,8 @@ class Builder {
   }
 
   fill(points: Points, color: Color) {
-    const triangles = triangulate(points);
+    if (points.length >= 2 * MIN_LARGE) return this.fillLarge(points, color);
+    const triangles = earcut(points as number[]);
     for (let at = 0; at < triangles.length; at += 3) {
       const corners = [0, 1, 2].flatMap((corner) => {
         const index = triangles[at + corner]! * 2;
@@ -206,6 +220,24 @@ class Builder {
       });
       this.add(corners, -1, color);
     }
+  }
+
+  private fillLarge(points: Points, color: Color) {
+    this.finishBatch();
+    // Between two corners and the one in the middle of them, most triangles are small. Those from
+    // one corner to all others would cover each pixel many times.
+    const split = (first: number, last: number) => {
+      if (last - first < 2) return;
+      const middle = (first + last) >> 1;
+      const corners = [first, middle, last].flatMap((at) => [points[2 * at]!, points[2 * at + 1]!]);
+      this.add(corners, -1, color);
+      split(first, middle);
+      split(middle, last);
+    };
+    split(0, points.length / 2 - 1);
+    const { start } = this;
+    this.batches.push({ type: "polygon", start, count: this.count - start });
+    this.start = this.count;
   }
 
   stroke(points: Points, { width, dashes, period }: Pen, color: Color) {
@@ -255,24 +287,6 @@ class Builder {
     if (count > 0) this.batches.push({ type: "primitives", start: this.start, count });
     this.start = this.count;
   }
-}
-
-/**
- * Triangles of large polygons, such as the fills of zones, by the points. They can take seconds to
- * find, and scenes that change keep the shapes that do not.
- */
-const triangulated = new WeakMap<Points, readonly number[]>();
-
-/** The fewest coordinates of polygons whose triangles are kept. */
-const MIN_KEPT = 1_000;
-
-/** The corners of triangles that cover a polygon, as the indices of its points. */
-function triangulate(points: Points): readonly number[] {
-  const known = triangulated.get(points);
-  if (known) return known;
-  const triangles = earcut(points as number[]);
-  if (points.length >= MIN_KEPT) triangulated.set(points, triangles);
-  return triangles;
 }
 
 /** How lines are drawn. The period is how long all dashes and gaps are together. */

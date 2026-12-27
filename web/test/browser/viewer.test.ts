@@ -19,6 +19,7 @@ import {
   FRONT,
   PAGE,
   RED,
+  area,
   board,
   isNear,
   placeInDrawing,
@@ -271,6 +272,22 @@ test("boards are drawn, and change when their files do", async () => {
   write("demo.kicad_pcb", board(20));
   await expectColor(60, 20, BACK, BOARD);
   assert.ok(!(await front.isChecked()));
+  expectNoErrors();
+});
+
+test("large areas have holes", async () => {
+  write("demo.kicad_pcb", board(20, area(1, "B.Cu", 25, 40) + area(2, "F.Cu", 70, 40)));
+  await expectDrawings("sheet sheet board");
+  await open();
+  await page.getByRole("list", { name: "Board" }).getByRole("link").click();
+  await expectColor(50, 40, FRONT, BOARD);
+  // What one of them leaves behind does not change the next.
+  await expectColor(80, 50, BACK, BOARD);
+  await expectColor(35, 50, FRONT, BOARD);
+  await expectColor(10, 40, DARK, BOARD);
+  await page.getByRole("checkbox", { name: "Top" }).uncheck();
+  await expectColor(35, 50, DARK, BOARD);
+  await expectColor(80, 50, BACK, BOARD);
   expectNoErrors();
 });
 

@@ -34,10 +34,10 @@ Tests of the formats read the same example files as the tests in Rust, so the tw
 
 - Lines that are partly transparent are darker where they bend, since each straight part is drawn on
   its own.
-- Areas whose outline crosses itself may be filled differently than in KiCad.
+- Small areas whose outline crosses itself may be filled differently than in KiCad.
 - Images are left out once those of a drawing have 67 million pixels together.
 - Very large drawings have less detail: after four million lines and triangles, dashed lines are
   solid, and arcs have few corners.
-- The largest boards take several seconds to open, and the page does not react for much of that.
-  Most of the time goes into zones whose fills have more than 100,000 corners.
+- The page does not react while it prepares a drawing, which takes up to a second or two for the
+  largest boards.
 - Boards are always seen from the front, and all layers are shown at first.

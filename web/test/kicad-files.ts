@@ -25,7 +25,7 @@ export const DARK = [18, 22, 28];
  * A board with two thick tracks: one across the front at a height in millimeters, and one down the
  * back at x = 60.
  */
-export function board(y: number): string {
+export function board(y: number, more = ""): string {
   const { width, height } = BOARD;
   return `(kicad_pcb (version 20261031) (generator "test") (paper "A4")
     (layers (0 "F.Cu" signal "Top") (2 "B.Cu" signal) (25 "Edge.Cuts" user))
@@ -34,7 +34,22 @@ export function board(y: number): string {
     (segment (start 20 ${y}) (end 100 ${y}) (width 6) (layer "F.Cu")
       (uuid "00000000-0000-0000-0000-000000000002"))
     (segment (start 60 10) (end 60 70) (width 6) (layer "B.Cu")
-      (uuid "00000000-0000-0000-0000-000000000003")))`;
+      (uuid "00000000-0000-0000-0000-000000000003")) ${more})`;
+}
+
+/**
+ * An area of a board with a hole of 20 mm by 20 mm at a place, which a slit leads to, as the fills
+ * of zones have them. It has very many corners.
+ */
+export function area(id: number, layer: string, holeX: number, holeY: number): string {
+  const corners = [[20, 10]];
+  for (let x = 20; x <= 100; x += 0.125) corners.push([x, 10 + (x % 0.25)]);
+  corners.push([100, 70], [20, 70], [20, 10]);
+  const [right, bottom] = [holeX + 20, holeY + 20];
+  corners.push([holeX, holeY], [holeX, bottom], [right, bottom], [right, holeY], [holeX, holeY]);
+  const points = corners.map(([x, y]) => `(xy ${x} ${y})`).join(" ");
+  return `(gr_poly (pts ${points}) (stroke (width 0) (type solid)) (fill yes) (layer "${layer}")
+    (uuid "00000000-0000-0000-0000-00000000001${id}"))`;
 }
 
 /**
