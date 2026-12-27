@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   type ClientMessage,
+  type Command,
+  type Edit,
   type ErrorInfo,
   PROTOCOL_VERSION,
   type ProjectEntry,
@@ -27,6 +29,8 @@ const project: ProjectInfo = {
   name: "demo",
   error: null,
   problems: ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
+  unsaved: [sheet],
+  conflicts: [],
   drawings: [
     {
       id: sheet,
@@ -51,7 +55,8 @@ const project: ProjectInfo = {
 };
 
 test("responses are as the types say", () => {
-  const session: SessionInfo = { protocolVersion: PROTOCOL_VERSION, permissions: ["view"] };
+  const permissions = ["view", "edit", "save"];
+  const session: SessionInfo = { protocolVersion: PROTOCOL_VERSION, permissions };
   assert.deepEqual(example("session"), session);
   const projects: ProjectEntry[] = [{ path: "demo/demo.kicad_pro", name: "demo" }];
   assert.deepEqual(example("projects"), projects);
@@ -70,8 +75,49 @@ test("messages are as the types say", () => {
     { type: "project", ...position },
     { type: "reload", drawing: sheet },
     { type: "gone", drawing: sheet },
+    { type: "done", id: uuid(1), revision: 8 },
+    { type: "rejected", id: uuid(2), error: "the item is locked" },
   ];
   assert.deepEqual(example("server-messages"), server);
+});
+
+const uuid = (number: number) =>
+  `5c0f6ac6-5e0c-4c8c-9a6b-0000000000${String(number).padStart(2, "0")}`;
+
+test("commands are as the types say", () => {
+  const [item, start, end] = [uuid(20), [0, 0], [10_000, -25_400]] as const;
+  const edits: Edit[] = [
+    { type: "move", items: [item, uuid(21)], by: end, keepConnected: true },
+    { type: "delete", items: [item] },
+    {
+      type: "add",
+      items: [
+        { type: "wire", id: uuid(31), start, end },
+        { type: "bus", id: uuid(32), start, end },
+        { type: "line", id: uuid(33), start, end },
+        { type: "junction", id: uuid(34), position: end },
+        { type: "noConnect", id: uuid(35), position: end },
+      ],
+    },
+    { type: "setField", item, name: "Value", value: "10k" },
+    { type: "setField", item, name: "Value", value: null },
+    { type: "setText", item, text: "Two\nlines" },
+  ];
+  const commands: Command[] = [
+    ...edits.map((edit): Command => ({ type: "edit", drawing: sheet, edit })),
+    { type: "undo" },
+    { type: "redo" },
+    { type: "save", overwrite: [sheet] },
+    { type: "discard" },
+  ];
+  const author = "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01";
+  const messages = commands.map((command, index): ClientMessage => ({
+    type: "command",
+    id: uuid(index + 1),
+    author,
+    command,
+  }));
+  assert.deepEqual(example("commands"), messages);
 });
 
 test("updates are decoded", () => {

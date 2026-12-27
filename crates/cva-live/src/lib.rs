@@ -60,5 +60,5 @@ mod view;
 
 pub use {
     live::{DrawingChanges, LiveDrawing, LiveProject, Position, Step},
-    view::{BoardView, DrawingInfo, DrawingKind, View},
+    view::{BoardView, DrawingInfo, DrawingKind, Status, View},
 };

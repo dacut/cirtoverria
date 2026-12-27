@@ -30,7 +30,8 @@ Prefer small crates that do a single task when possible, as long as code is not 
 crates. If necessary, gate items using feature flags to reduce compiled code size.
 
 By default, changes should be committed to a branch and submitted as a pull request. Before opening
-it, review the whole change locally and thoroughly, and fix what that finds in one go.
+it, review the whole change locally and thoroughly, and fix what that finds in one go. If helpful,
+do the review in a fresh agent with no history so it has to re-read the code itself.
 
 Request a GitHub Copilot review (this is not always done automatically). If Copilot makes comments
 on the review, assess their validity before fixing them. If valid, look for the same kind of problem

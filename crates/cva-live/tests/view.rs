@@ -70,7 +70,7 @@ fn view(root: &str, child: &str) -> View {
 
 /// The page number of a sheet, and the ID of the sheet it is in.
 fn place(info: &DrawingInfo) -> (&str, Option<&str>) {
-    let DrawingKind::Sheet { page, parent } = &info.kind else { panic!("{info:?}") };
+    let DrawingKind::Sheet { page, parent, .. } = &info.kind else { panic!("{info:?}") };
     (page, parent.as_deref())
 }
 

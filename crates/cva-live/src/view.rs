@@ -6,7 +6,7 @@ use {
     cva_kicad_project::{Problem, Project},
     cva_kicad_scene_board::{BoardInfo, board_scene},
     cva_kicad_scene_schematic::{SheetOptions, SheetScenes},
-    cva_kicad_schematic::SHEET_NAME_FIELD,
+    cva_kicad_schematic::{InstancePath, SHEET_NAME_FIELD},
     cva_kicad_symbol::InvalidSymbol,
     cva_scene::Scene,
     std::{
@@ -29,6 +29,8 @@ pub struct View {
     /// The project's name.
     pub(crate) name: String,
 
+    pub(crate) status: Status,
+
     /// What went wrong while the project was loaded, as text.
     pub(crate) problems: Vec<String>,
 
@@ -39,6 +41,24 @@ pub struct View {
     /// The uses of sheets, in the order of their pages, and then the board, with their encoded
     /// scenes.
     pub(crate) drawings: Vec<(DrawingInfo, Arc<[u8]>)>,
+}
+
+/// What there is to say about a project besides what is in its files.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Status {
+    /// Why the project could not be loaded again when it last changed, if so. Everything that is
+    /// shown is then from before that.
+    pub error: Option<String>,
+
+    /// Other things that went wrong, which are shown after those of the files.
+    pub problems: Vec<String>,
+
+    /// The files with changes that are not saved.
+    pub unsaved: Vec<String>,
+
+    /// Those of them that somebody else has changed where they are stored, so that saving would
+    /// overwrite that.
+    pub conflicts: Vec<String>,
 }
 
 /// What is known of a drawing besides its scene.
@@ -76,6 +96,9 @@ pub enum DrawingKind {
 
         /// The ID of the sheet that this one is in, or `None` for a top-level sheet.
         parent: Option<String>,
+
+        /// Which use of the sheet it is, for commands that change it.
+        path: InstancePath,
     },
 
     /// A board.
@@ -109,8 +132,8 @@ impl View {
                 name = Cow::Borrowed(file_stem(&path.file));
             }
             // Each use of a file has a copy of this. The IDs are charged already.
-            let text = [name.len(), path.page.len(), path.file.len()];
-            budget.spend_all(text)?;
+            let steps = size_of_val(path.path.0.as_slice());
+            budget.spend_all([name.len(), path.page.len(), path.file.len(), steps])?;
             let info = DrawingInfo {
                 id: ids[index].clone(),
                 name: name.into_owned(),
@@ -119,6 +142,7 @@ impl View {
                 kind: DrawingKind::Sheet {
                     page: path.page.clone(),
                     parent: sheet.parent.map(|parent| ids[parent].clone()),
+                    path: path.path.clone(),
                 },
             };
             drawings.push((info, encode(&scenes.scene(index), budget)?));
@@ -130,10 +154,16 @@ impl View {
         });
         Ok(Self {
             name: project.name.clone(),
+            status: Status::default(),
             problems: project_problems(project, budget)?,
             no_schematic: no_schematic.map(Problem::to_string),
             drawings,
         })
+    }
+
+    /// The same with something else to say about the project.
+    pub fn with_status(self, status: Status) -> Self {
+        Self { status, ..self }
     }
 
     /// The same with the project's board, after the sheets. If the project has no schematic and its

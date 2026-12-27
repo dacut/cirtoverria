@@ -22,7 +22,8 @@ function info(revision: number, ...ids: string[]): ProjectInfo {
     page: "1",
     parent: null,
   }));
-  return { instance: "i", revision, name: "demo", error: null, problems: [], drawings };
+  const rest = { error: null, problems: [], unsaved: [], conflicts: [] };
+  return { instance: "i", revision, name: "demo", ...rest, drawings };
 }
 
 class FakeSocket {

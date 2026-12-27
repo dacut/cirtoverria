@@ -78,8 +78,11 @@ pub(crate) async fn method_not_allowed() -> ApiError {
     ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "this can only be read")
 }
 
-pub(crate) async fn session() -> Json<SessionInfo> {
-    let permissions = vec![Permission::View];
+pub(crate) async fn session(State(server): State<Server>) -> Json<SessionInfo> {
+    let mut permissions = vec![Permission::View];
+    if server.can_edit {
+        permissions.extend([Permission::Edit, Permission::Save]);
+    }
     Json(SessionInfo { protocol_version: PROTOCOL_VERSION, permissions })
 }
 
@@ -153,7 +156,7 @@ pub(crate) fn project_info(project: &LiveProject, max_bytes: usize) -> Result<By
     // First without what JSON adds, so that there is no copy of texts that are too long.
     let of_drawing = |info: &cva_live::DrawingInfo| {
         let of_kind = match &info.kind {
-            cva_live::DrawingKind::Sheet { page, parent } => {
+            cva_live::DrawingKind::Sheet { page, parent, .. } => {
                 page.len() + parent.as_ref().map_or(0, String::len)
             }
             cva_live::DrawingKind::Board => 0,
@@ -201,18 +204,21 @@ fn info_of(project: &LiveProject) -> ProjectInfo {
             file: info.file,
             size: info.size_mm,
             kind: match info.kind {
-                cva_live::DrawingKind::Sheet { page, parent } => {
+                cva_live::DrawingKind::Sheet { page, parent, .. } => {
                     DrawingKind::Sheet { page, parent }
                 }
                 cva_live::DrawingKind::Board => DrawingKind::Board,
             },
         }
     });
+    let status = project.status();
     ProjectInfo {
         position: position(project.position()),
         name: project.name().to_owned(),
-        error: project.error().map(str::to_owned),
-        problems: project.problems().to_vec(),
+        error: status.error.clone(),
+        problems: project.problems().iter().chain(&status.problems).cloned().collect(),
+        unsaved: status.unsaved.clone(),
+        conflicts: status.conflicts.clone(),
         drawings: drawings.collect(),
     }
 }

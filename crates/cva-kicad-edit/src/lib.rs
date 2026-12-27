@@ -71,7 +71,8 @@
 //! # Limits
 //!
 //! - Symbols, labels, and sheets can be changed, moved, and deleted, but not added yet.
-//! - Each author can undo their last 200 edits, or fewer if these take a lot of memory.
+//! - Each author can undo their last 200 edits, or fewer if these take a lot of memory, or those of
+//!   all authors together.
 //! - A sheet can only be edited if its symbols have no more than 200,000 pins.
 //! - The units of a symbol do not share fields: if the value of one changes, the others keep
 //!   theirs.

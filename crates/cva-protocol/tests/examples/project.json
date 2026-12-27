@@ -6,6 +6,10 @@
   "problems": [
     "demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"
   ],
+  "unsaved": [
+    "demo/demo.kicad_sch"
+  ],
+  "conflicts": [],
   "drawings": [
     {
       "id": "demo/demo.kicad_sch",

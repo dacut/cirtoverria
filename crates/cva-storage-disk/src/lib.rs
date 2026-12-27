@@ -9,15 +9,23 @@
 //! someone who can change the directory while the server runs: they could replace a file with a
 //! link between when it is checked and when it is read, or with a pipe, which reading would wait
 //! for.
+//!
+//! Files are written beside the old ones, with names such as `.kanga-0123456789abcdef.tmp`, and
+//! then take their places. One can be left over if the computer stops meanwhile. The new file has
+//! the permissions of the old one, but belongs to whoever runs the server. Changes that others make
+//! are noticed up to the moment before the old file is replaced.
 
 use {
     cva_kicad_project::{FileError, FileErrorKind},
-    cva_storage::{BoxFuture, Storage, StoredFile, Version, check_path, is_project, too_large},
+    cva_storage::{
+        BoxFuture, Storage, StoredFile, Version, Written, check_path, is_project, too_large,
+    },
     std::{
         fs::{self, File, Metadata},
-        io::{self, ErrorKind, Read as _},
+        hash::{BuildHasher as _, RandomState},
+        io::{self, ErrorKind, Read as _, Write as _},
         path::{Path, PathBuf},
-        sync::Arc,
+        sync::{Arc, Mutex, PoisonError},
         time::{SystemTime, UNIX_EPOCH},
     },
     tokio::task::spawn_blocking,
@@ -44,6 +52,10 @@ struct Root {
 
     /// What tells it from another directory in its place.
     id: Option<u64>,
+
+    /// Held from checking the version of a file until it is replaced, so that of two that write
+    /// over the same version, one finds it changed.
+    replacing: Mutex<()>,
 }
 
 impl Root {
@@ -53,7 +65,7 @@ impl Root {
         if !metadata.is_dir() {
             return Err(ErrorKind::NotADirectory.into());
         }
-        Ok(Self { path, id: directory_id(&metadata) })
+        Ok(Self { path, id: directory_id(&metadata), replacing: Mutex::new(()) })
     }
 
     /// Checks that the directory is still there. If it is not, such as when a disk was removed and
@@ -102,14 +114,14 @@ impl DiskStorage {
     fn run<'a, T: Send + 'static>(
         &self,
         path: &'a str,
-        work: impl FnOnce(&Path, &str) -> Result<T, FileError> + Send + 'static,
+        work: impl FnOnce(&Root, &str) -> Result<T, FileError> + Send + 'static,
     ) -> BoxFuture<'a, Result<T, FileError>> {
         let root = self.root.clone();
         Box::pin(async move {
             let owned = path.to_owned();
             let work = move || {
                 root.check(&owned)?;
-                let result = work(&root.path, &owned);
+                let result = work(&root, &owned);
                 root.check(&owned)?;
                 result
             };
@@ -122,7 +134,7 @@ impl DiskStorage {
 
 impl Storage for DiskStorage {
     fn projects(&self) -> BoxFuture<'_, Result<Vec<String>, FileError>> {
-        self.run("", |root, _| find_projects(root, MAX_ENTRIES))
+        self.run("", |root, _| find_projects(&root.path, MAX_ENTRIES))
     }
 
     fn read<'a>(
@@ -130,11 +142,23 @@ impl Storage for DiskStorage {
         path: &'a str,
         max_bytes: usize,
     ) -> BoxFuture<'a, Result<Option<StoredFile>, FileError>> {
-        self.run(path, move |root, path| read(root, path, max_bytes))
+        self.run(path, move |root, path| read(&root.path, path, max_bytes))
     }
 
     fn version<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Version>, FileError>> {
-        self.run(path, |root, path| Ok(find(root, path)?.map(|(_, metadata)| version(&metadata))))
+        self.run(path, |root, path| {
+            Ok(find(&root.path, path)?.map(|(_, metadata)| version(&metadata)))
+        })
+    }
+
+    fn write<'a>(
+        &'a self,
+        path: &'a str,
+        contents: Vec<u8>,
+        was: Option<&'a Version>,
+    ) -> BoxFuture<'a, Result<Written, FileError>> {
+        let was = was.cloned();
+        self.run(path, move |root, path| write(root, path, &contents, was.as_ref()))
     }
 }
 
@@ -216,6 +240,86 @@ fn read(root: &Path, path: &str, max_bytes: usize) -> Result<Option<StoredFile>,
     }
     let message = "the file kept changing while it was read";
     Err(FileError::new(path, FileErrorKind::Unavailable, message))
+}
+
+fn write(
+    root: &Root,
+    path: &str,
+    contents: &[u8],
+    was: Option<&Version>,
+) -> Result<Written, FileError> {
+    let from_io = |error: io::Error| FileError::from_io(path, &error);
+    let old = find(&root.path, path)?;
+    let is_same = |now: Option<&Metadata>| now.map(version).as_ref() == was;
+    if !is_same(old.as_ref().map(|(_, metadata)| metadata)) {
+        return Ok(Written::Changed);
+    }
+    let real = match &old {
+        // A file that is not to be written to could still be replaced, so this has to be asked.
+        Some((real, _)) => {
+            File::options().write(true).open(real).map_err(from_io)?;
+            real.clone()
+        }
+        None => match path.rsplit_once('/') {
+            Some((directory, name)) => resolve(&root.path, directory)?
+                .ok_or_else(|| from_io(ErrorKind::NotFound.into()))?
+                .join(name),
+            None => root.path.join(path),
+        },
+    };
+
+    let name = format!(".kanga-{:016x}.tmp", RandomState::new().hash_one(path));
+    let temporary = real.with_file_name(name);
+    let replace = || {
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if old.is_some() {
+            // Until it has the permissions of the old one, nobody else can open it.
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        if let Some((_, metadata)) = &old {
+            file.set_permissions(metadata.permissions())?;
+        }
+        file.write_all(contents)?;
+        file.sync_all()?;
+
+        let _replacing = root.replacing.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = match fs::metadata(&real) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if is_missing(&error) => None,
+            Err(error) => return Err(error),
+        };
+        if !is_same(now.as_ref()) {
+            return Ok(None);
+        }
+        let before = file.metadata()?;
+        fs::rename(&temporary, &real)?;
+        // Moving it can change the version. This is asked of the file itself, as another one can
+        // be in its place already.
+        let after = file.metadata()?;
+        let is_same = |a: &Metadata, b: &Metadata| {
+            a.len() == b.len() && a.modified().ok() == b.modified().ok()
+        };
+        // Somebody else can have written into it since. Then this is not the version it has, so
+        // they are noticed.
+        Ok(Some(version(if is_same(&before, &after) { &after } else { &before })))
+    };
+    let written = replace();
+    if !matches!(written, Ok(Some(_))) {
+        // If it was never there or has been moved, there is nothing to remove.
+        let _ = fs::remove_file(&temporary);
+    }
+    let Some(version) = written.map_err(from_io)? else { return Ok(Written::Changed) };
+
+    // The new name has to reach the disk too. The file is in place either way, and not every file
+    // system can do this for directories.
+    #[cfg(unix)]
+    if let Some(directory) = real.parent() {
+        let _ = File::open(directory).and_then(|directory| directory.sync_all());
+    }
+    Ok(Written::Done(version))
 }
 
 /// The version of a file: when it was modified and its size, and what tells if it was replaced by

@@ -31,9 +31,34 @@
 //! much has changed since, and the viewer starts over. The same steps work after the connection was
 //! lost: with the last position it has, a viewer can skip the first.
 //!
-//! A server closes the connection if a message is not one of these, is larger than 16 KiB, or asks
-//! to follow more than 64 drawings at the same time. It also does if a viewer does not answer pings
-//! for about a minute; browsers answer them by themselves.
+//! # Editing
+//!
+//! If the user is [allowed](Permission) to, a viewer can send [commands](ClientMessage::Command) on
+//! the same WebSocket. The server carries out those of all viewers one after another, and answers
+//! each with [`Done`](ServerMessage::Done) or [`Rejected`](ServerMessage::Rejected). It can reject
+//! one at once while others before it still wait for their turn. Before it says
+//! that a command is done, it sends what that changed in the drawings that the viewer follows, or
+//! that these have to be loaded again. So a viewer can show what it expects of a command until it
+//! gets the answer.
+//!
+//! What is done is not lost if the server stops, unless a [problem](ProjectInfo::problems) says
+//! that it cannot be kept. But it is only in the project's files once it is
+//! [saved](Command::Save).
+//!
+//! If the connection is lost, the viewer does not know what came of the commands that were not
+//! answered. It connects again and sends them again, in the same order and with the same IDs. The
+//! server does not carry out those again that were done, as long as they are among the last 1,000
+//! of the project.
+//!
+//! A viewer can wait for the answers to 16 commands at a time. The server does not read further
+//! messages before it has answered one of them.
+//!
+//! # Limits
+//!
+//! A server closes the connection if a message is not one of these, is larger than 16 KiB, or
+//! 1 MiB if the user is allowed to edit, or asks to follow more than 64 drawings at the same time.
+//! It also does if a viewer does not answer pings for about a minute; browsers answer them by
+//! themselves.
 
 use {
     serde::{Deserialize, Serialize},
@@ -69,6 +94,12 @@ pub struct SessionInfo {
 pub enum Permission {
     /// See projects.
     View,
+
+    /// Change projects, for all who have them open.
+    Edit,
+
+    /// Save the changes to the files of the project, or discard them.
+    Save,
 }
 
 /// Why a request failed.
@@ -119,6 +150,14 @@ pub struct ProjectInfo {
 
     /// What went wrong while the project was loaded, for people. The rest of it did load.
     pub problems: Vec<String>,
+
+    /// The files with changes that are not [saved](Command::Save), as paths in the server's
+    /// storage.
+    pub unsaved: Vec<String>,
+
+    /// Those of them that somebody else has changed there since, such as with KiCad. Saving has to
+    /// overwrite that, or the changes here have to be [discarded](Command::Discard).
+    pub conflicts: Vec<String>,
 
     /// What there is to see: the sheets of the schematic, in the order of their pages, and then the
     /// board, if there is one.
@@ -183,6 +222,170 @@ pub enum ClientMessage {
         /// The [`DrawingInfo::id`].
         drawing: String,
     },
+
+    /// Do something to the project.
+    Command {
+        /// A random UUID that tells this command from all others.
+        id: String,
+
+        /// A random UUID that the viewer keeps for as long as the user can undo what they did.
+        /// Undo and redo are for the commands with the same one. It is not sent to others.
+        author: String,
+
+        /// What to do.
+        command: Command,
+    },
+}
+
+/// Something to do to a project.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
+pub enum Command {
+    /// Change a sheet. If the design uses its file several times, all of these change, except for
+    /// what is different in each, such as references.
+    Edit {
+        /// The [`DrawingInfo::id`] of the use of the sheet that the user sees.
+        drawing: String,
+
+        /// The change.
+        edit: Edit,
+    },
+
+    /// Take back the last edit of the same author that was not taken back yet. If somebody has
+    /// changed the same thing since, this is rejected, and the next one is for the edit before
+    /// that. This cannot go back to before the project was loaded, which also happens when others
+    /// change its files.
+    Undo,
+
+    /// Do again what the last [`Undo`](Self::Undo) took back, unless the author has edited
+    /// something since.
+    Redo,
+
+    /// Write all changes to the files of the project. This is rejected if there are
+    /// [conflicts](ProjectInfo::conflicts) other than those to overwrite.
+    ///
+    /// Schematics are saved in the format of the newest KiCad that the server knows. Once somebody
+    /// edits a project from KiCad 7 or before, all of its files have changes to save.
+    Save {
+        /// The files with conflicts to write anyway. What others did there is lost.
+        overwrite: Vec<String>,
+    },
+
+    /// Forget all changes that are not saved, whoever made them, and load the project again.
+    Discard,
+}
+
+/// A change to a sheet.
+///
+/// Items are named by their UUIDs, which are the IDs of those in scenes. Positions and distances
+/// are `[x, y]` in the units of the sheet's scene.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
+pub enum Edit {
+    /// Move items. Groups stand for what is in them.
+    Move {
+        /// The items.
+        items: Vec<String>,
+
+        /// How far.
+        by: [i32; 2],
+
+        /// Whether what is connected to the items stays so: wires get longer or shorter, and labels
+        /// at their ends come along.
+        keep_connected: bool,
+    },
+
+    /// Delete items. Groups stand for themselves and what is in them.
+    Delete {
+        /// The items.
+        items: Vec<String>,
+    },
+
+    /// Add items.
+    Add {
+        /// The items.
+        items: Vec<NewItem>,
+    },
+
+    /// Change a field of a symbol, sheet, or label.
+    SetField {
+        /// The item.
+        item: String,
+
+        /// The name of the field.
+        name: String,
+
+        /// Its new value. A field that the item does not have is added. With `null`, it is removed.
+        value: Option<String>,
+    },
+
+    /// Change a text, the text in a box or in a cell of a table, or the name in a label.
+    SetText {
+        /// The item, or the cell.
+        item: String,
+
+        /// The new text.
+        text: String,
+    },
+}
+
+/// Something to add to a sheet, with a random UUID as its ID.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
+pub enum NewItem {
+    /// A wire.
+    Wire {
+        /// Its ID.
+        id: String,
+
+        /// Where it starts.
+        start: [i32; 2],
+
+        /// Where it ends.
+        end: [i32; 2],
+    },
+
+    /// A bus.
+    Bus {
+        /// Its ID.
+        id: String,
+
+        /// Where it starts.
+        start: [i32; 2],
+
+        /// Where it ends.
+        end: [i32; 2],
+    },
+
+    /// A line that connects nothing.
+    Line {
+        /// Its ID.
+        id: String,
+
+        /// Where it starts.
+        start: [i32; 2],
+
+        /// Where it ends.
+        end: [i32; 2],
+    },
+
+    /// A dot that joins wires which cross. Where wires end on others, dots are added without this.
+    Junction {
+        /// Its ID.
+        id: String,
+
+        /// Where it is.
+        position: [i32; 2],
+    },
+
+    /// A marker for a pin that is left open on purpose.
+    NoConnect {
+        /// Its ID.
+        id: String,
+
+        /// Where it is.
+        position: [i32; 2],
+    },
 }
 
 /// What a server sends on the WebSocket, as text.
@@ -205,6 +408,26 @@ pub enum ServerMessage {
     Gone {
         /// The [`DrawingInfo::id`].
         drawing: String,
+    },
+
+    /// A command was carried out, or had been before.
+    Done {
+        /// The ID of the command.
+        id: String,
+
+        /// A revision with what the command did. The viewer already got what changed until then in
+        /// the drawings that it follows.
+        revision: u64,
+    },
+
+    /// A command was not carried out, and nothing has changed. Only a [`Save`](Command::Save) can
+    /// have written some of the files, and others not.
+    Rejected {
+        /// The ID of the command.
+        id: String,
+
+        /// The reason, for people.
+        error: String,
     },
 }
 

@@ -5,11 +5,28 @@
 //!
 //! Projects are opened when somebody first asks for them and closed when nobody has for a while.
 //!
+//! # Editing
+//!
+//! With a [`RecoveryStore`], viewers can edit the schematics of projects, several at the same time.
+//! Their changes are for all of them, and nobody has to save before somebody else can go on. They
+//! are only written to the storage when somebody saves the project.
+//!
+//! Until then, the changed files are kept in the recovery store. If the server stops, or if nobody
+//! has the project open for a while, they are there when it is opened again. Only what each user
+//! could undo is forgotten then.
+//!
+//! If somebody else changes other files of the project in the storage, such as with KiCad, the
+//! project is loaded again with both changes. If they change a file that also has changes here,
+//! those stay, and it is for the users to decide which to keep: saving then has to
+//! [overwrite](cva_protocol::Command::Save) the file. This also happens if KiCad has the project
+//! open at the same time. The files that KiCad makes to tell others about that are not looked at.
+//!
 //! # Security
 //!
 //! There is no way to sign in yet: whoever can reach the server can see all projects in the
-//! storage. It only answers requests for the names in [`ServerOptions::hosts`], and WebSockets only
-//! from its own pages. Without that, any web page that its user visits could read the projects.
+//! storage, and also change them if there is a recovery store. It only answers requests for the
+//! names in [`ServerOptions::hosts`], and WebSockets only from its own pages. Without that, any web
+//! page that its user visits could do the same.
 //!
 //! Projects can come from strangers. [`Limits`] keep them from using too much memory. Viewers
 //! cannot either: what is sent to many is shared, and connections that do not accept it are closed.
@@ -22,12 +39,16 @@
 //! ([`Limits::loading_projects`]).
 
 mod api;
+mod commands;
 mod connection;
+mod editing;
 mod error;
 mod listing;
 mod live_socket;
 mod load;
 mod open;
+mod recovery;
+mod task;
 
 use {
     crate::{connection::serve_connections, listing::Listing, open::Projects},
@@ -43,6 +64,11 @@ use {
     tokio::{net::TcpListener, sync::Semaphore},
     tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer},
 };
+
+pub use recovery::RecoveryStore;
+
+/// For how many of the last commands of a project it is known that they were done.
+const MAX_REMEMBERED: usize = 1_000;
 
 /// How a server works.
 #[derive(Clone, Debug)]
@@ -62,6 +88,10 @@ pub struct ServerOptions {
 
     /// How long to keep a project open that nobody looks at.
     pub idle_time: Duration,
+
+    /// Where to keep changes to projects until they are saved. With this, all who can reach the
+    /// server can edit and save projects. Without, they can only look at them.
+    pub editing: Option<RecoveryStore>,
 
     /// How much projects can use.
     pub limits: Limits,
@@ -108,11 +138,20 @@ pub struct Limits {
     /// The most projects that are loaded at the same time.
     pub loading_projects: usize,
 
+    /// The most projects that are edited at the same time, which includes drawing them again. This
+    /// can take as much memory as drawing them after they were loaded.
+    pub editing_projects: usize,
+
+    /// The most bytes in the commands of all viewers that wait to be carried out. There should be
+    /// room for one of 1 MiB, which is the most that one can have.
+    pub command_bytes: usize,
+
     /// The most connections at the same time. More have to wait.
     pub connections: usize,
 
     /// The most viewers that can follow projects at the same time. Each needs one connection, and
-    /// another now and then.
+    /// another now and then. If they can edit, each can also take 1 MiB for a message that is still
+    /// arriving.
     pub viewers: usize,
 }
 
@@ -124,6 +163,7 @@ impl Default for ServerOptions {
             https: false,
             poll_interval: Duration::from_millis(500),
             idle_time: Duration::from_secs(60),
+            editing: None,
             limits: Limits::default(),
             web: None,
         }
@@ -141,6 +181,8 @@ impl Default for Limits {
             info_bytes: 16 << 20,
             open_projects: 64,
             loading_projects: 2,
+            editing_projects: 4,
+            command_bytes: 64 << 20,
             connections: 2_000,
             viewers: 1_000,
         }
@@ -155,8 +197,14 @@ struct Server {
     hosts: Arc<[String]>,
     https: bool,
 
+    /// Whether everybody can edit projects.
+    can_edit: bool,
+
     /// One for each viewer that can still connect.
     viewers: Arc<Semaphore>,
+
+    /// One for each byte that commands can still have.
+    command_room: Arc<Semaphore>,
 }
 
 /// Serves the projects in `storage` to all who connect, for as long as this is polled.
@@ -178,10 +226,11 @@ pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
     let hosts = options.hosts.clone().into();
     let web = options.web.clone();
     let viewers = Arc::new(Semaphore::new(options.limits.viewers));
-    let https = options.https;
+    let command_room = Arc::new(Semaphore::new(options.limits.command_bytes));
+    let (https, can_edit) = (options.https, options.editing.is_some());
     let listing = Listing::new(storage.clone());
     let projects = Projects::new(storage, options);
-    let server = Server { listing, projects, hosts, https, viewers };
+    let server = Server { listing, projects, hosts, https, can_edit, viewers, command_room };
     let same_origin = HeaderName::from_static("cross-origin-resource-policy");
     let header =
         |name, value| SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value));

@@ -1591,3 +1591,34 @@ fn board_paths() {
         assert_eq!(project.board_path(), board);
     }
 }
+
+/// Only the versions of the roots matter, since those are what KiCad goes by.
+#[test]
+fn projects_that_are_saved_as_a_whole() {
+    let load = |root: &str, child: &str| {
+        let text = |version: &str, id, items: &str| {
+            let text = schematic(id, items);
+            let start = text.find("(version ").unwrap() + "(version ".len();
+            let end = start + text[start..].find(')').unwrap();
+            format!("{}{version}{}", &text[..start], &text[end..])
+        };
+        let files = [
+            ("demo.kicad_sch", text(root, 1, &sheet(2, 10, "A", "a.kicad_sch", &[]))),
+            ("a.kicad_sch", text(child, 3, "")),
+        ];
+        let files: MemoryFiles = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+        let project = Project::load(&files, "demo.kicad_pro", &LoadOptions::default()).unwrap();
+        assert_eq!(project.schematics.len(), 2, "{:?}", project.problems);
+        project
+    };
+    let mut old = load("20230121", "20261123");
+    assert!(old.is_saved_as_a_whole());
+    assert!(!load("20230221", "20230121").is_saved_as_a_whole());
+
+    // Once it is saved, it is no longer so.
+    old.normalize();
+    let files = old.to_kicad_files().unwrap();
+    let files: MemoryFiles = files.iter().map(|(p, text)| (p.as_str(), text.as_str())).collect();
+    let saved = Project::load(&files, "demo.kicad_pro", &LoadOptions::default()).unwrap();
+    assert!(!saved.is_saved_as_a_whole());
+}

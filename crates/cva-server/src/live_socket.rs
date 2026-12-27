@@ -4,8 +4,10 @@ use {
     crate::{
         Server,
         api::{self, Parameters, ProjectQuery, host, open},
+        commands::{action, read_id},
         error::ApiError,
         open::OpenProject,
+        task::{Answer, Work},
     },
     axum::{
         extract::{
@@ -15,17 +17,34 @@ use {
         http::{HeaderMap, StatusCode, header},
         response::Response,
     },
+    cva_kicad_common::Uuid,
     cva_live::{DrawingChanges, LiveProject, Position},
     cva_protocol::{ClientMessage, SceneUpdate, ServerMessage, UpdateHeader},
-    std::{collections::BTreeMap, future::ready, ops::Bound, time::Duration},
+    std::{
+        collections::{BTreeMap, VecDeque},
+        future::ready,
+        ops::Bound,
+        sync::Arc,
+        time::Duration,
+    },
     tokio::{
         select,
+        sync::{
+            Semaphore,
+            mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        },
         time::{MissedTickBehavior, interval, timeout},
     },
 };
 
-/// The most bytes in a message from a viewer.
+/// The most bytes in a message from a viewer that can only look at projects.
 const MAX_MESSAGE_BYTES: usize = 16 << 10;
+
+/// The same for one that can edit them. That is enough to move about 25,000 items at once.
+const MAX_COMMAND_BYTES: usize = 1 << 20;
+
+/// How many answers to commands a viewer can wait for at the same time.
+const MAX_WAITING: usize = 16;
 
 /// The most drawings that a viewer can follow at the same time.
 const MAX_WATCHED: usize = 64;
@@ -56,11 +75,20 @@ pub(crate) async fn live(
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, message));
     };
     let project = open(&server, query).await?;
-    let upgrade = upgrade.max_message_size(MAX_MESSAGE_BYTES).max_frame_size(MAX_MESSAGE_BYTES);
-    Ok(upgrade.on_upgrade(|socket| async move {
+    let max_bytes = if server.can_edit { MAX_COMMAND_BYTES } else { MAX_MESSAGE_BYTES };
+    let upgrade = upgrade.max_message_size(max_bytes).max_frame_size(max_bytes);
+    Ok(upgrade.on_upgrade(move |socket| async move {
         let _place = place;
+        let (answers, answered) = unbounded_channel();
+        let commands = Commands {
+            room: server.can_edit.then_some(server.command_room),
+            answers,
+            answered,
+            waiting: 0,
+            unsent: VecDeque::new(),
+        };
         // There is nobody left to tell of an error.
-        let _ = Viewer { socket, project, view: View::default() }.run().await;
+        let _ = Viewer { socket, project, view: View::default(), commands }.run().await;
     }))
 }
 
@@ -84,6 +112,74 @@ struct Viewer {
     socket: WebSocket,
     project: OpenProject,
     view: View,
+    commands: Commands,
+}
+
+/// The commands of a viewer.
+struct Commands {
+    /// How many more bytes the commands of all viewers can have, or `None` if nobody can edit
+    /// anything.
+    room: Option<Arc<Semaphore>>,
+
+    answers: UnboundedSender<Answer>,
+    answered: UnboundedReceiver<Answer>,
+
+    /// How many are handed over but not answered yet.
+    waiting: usize,
+
+    /// The answers that the viewer does not have yet.
+    unsent: VecDeque<Answer>,
+}
+
+impl Commands {
+    /// Hands over a command, or answers why that cannot be. `bytes` is the length of the message.
+    fn receive(&mut self, message: Command, bytes: usize, project: &mut OpenProject) {
+        let Command { id, author, command } = message;
+        let work = || {
+            let room = self.room.clone().ok_or("nothing can be edited here")?;
+            let author = read_id(&author)?;
+            let action = action(command, &project.latest().live)?;
+            let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+            let room = room.try_acquire_many_owned(bytes);
+            let room = room.map_err(|_| "the server is busy; try again later")?;
+            Ok(Work { id, author, action, answers: self.answers.clone(), _room: room })
+        };
+        match work() {
+            Ok(work) => {
+                self.waiting += 1;
+                project.send(work);
+            }
+            Err(error) => self.unsent.push_back(Answer { id, result: Err(error) }),
+        }
+    }
+
+    /// Whether the viewer has so many without an answer that it has to wait before it can send
+    /// more.
+    fn is_full(&self) -> bool {
+        self.waiting + self.unsent.len() >= MAX_WAITING
+    }
+
+    /// The next answer, unless the viewer first has to get what that command changed.
+    fn next_message(&mut self, view: &View, project: &LiveProject) -> Option<Message> {
+        if let Ok(revision) = self.unsent.front()?.result
+            && !view.is_up_to(revision, project)
+        {
+            return None;
+        }
+        let Answer { id, result } = self.unsent.pop_front()?;
+        let id = id.to_string();
+        Some(text(&match result {
+            Ok(revision) => ServerMessage::Done { id, revision },
+            Err(error) => ServerMessage::Rejected { id, error },
+        }))
+    }
+}
+
+/// A [`ClientMessage::Command`] whose ID could be read.
+struct Command {
+    id: Uuid,
+    author: String,
+    command: cva_protocol::Command,
 }
 
 /// What a viewer has of a project.
@@ -115,24 +211,36 @@ impl Viewer {
             // One at a time, so that the viewer is listened to in between, and so that a slow one
             // gets what is the latest by then.
             // The revision is not kept while the message is sent, which can take long.
-            let next = self.view.next_message(&self.project.latest().live);
+            let latest = self.project.latest();
+            let next = self.commands.next_message(&self.view, &latest.live);
+            let next = next.or_else(|| self.view.next_message(&latest.live));
+            drop(latest);
             let is_sending = next.is_some();
             if let Some(message) = next {
                 self.send(message).await?;
             }
             select! {
                 biased;
-                message = self.socket.recv() => {
+                message = self.socket.recv(), if !self.commands.is_full() => {
                     unanswered = 0;
                     match message {
-                        Some(Ok(Message::Text(text))) => self.view.receive(&text)?,
+                        Some(Ok(Message::Text(text))) => {
+                            if let Some(command) = self.view.receive(&text)? {
+                                self.commands.receive(command, text.len(), &mut self.project);
+                            }
+                        }
                         Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                         Some(Ok(Message::Binary(_) | Message::Close(_)) | Err(_)) | None => {
                             return Err(Closed);
                         }
                     }
                 }
-                _ = pings.tick() => {
+                Some(answer) = self.commands.answered.recv() => {
+                    self.commands.waiting -= 1;
+                    self.commands.unsent.push_back(answer);
+                }
+                // Nobody listens to a viewer that has to wait, so this would not hear the answer.
+                _ = pings.tick(), if !self.commands.is_full() => {
                     if unanswered == MAX_UNANSWERED {
                         return Err(Closed);
                     }
@@ -158,7 +266,8 @@ impl Viewer {
 }
 
 impl View {
-    fn receive(&mut self, text: &str) -> Result<(), Closed> {
+    /// Does what a message says, or gives the command that it is.
+    fn receive(&mut self, text: &str) -> Result<Option<Command>, Closed> {
         match serde_json::from_str(text).map_err(|_| Closed)? {
             ClientMessage::Watch { drawing, position } => {
                 // An instance that is not a UUID is none of this server's, so any other will do.
@@ -171,8 +280,24 @@ impl View {
             ClientMessage::Unwatch { drawing } => {
                 self.watched.remove(&drawing);
             }
+            ClientMessage::Command { id, author, command } => {
+                // Without its ID, there is no way to answer.
+                let id = read_id(&id).map_err(|_| Closed)?;
+                return Ok(Some(Command { id, author, command }));
+            }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// Whether the viewer has all that changed until `revision` in the drawings that it follows.
+    fn is_up_to(&self, revision: u64, project: &LiveProject) -> bool {
+        self.watched.iter().all(|(drawing, seen)| match project.changes_since(drawing, *seen) {
+            Some(DrawingChanges::None) => true,
+            Some(DrawingChanges::Steps(steps)) => {
+                steps.first().is_none_or(|step| step.revision > revision)
+            }
+            Some(DrawingChanges::Reload) | None => false,
+        })
     }
 
     /// The next thing that the viewer is missing of a project, if any. Afterwards, it counts as
@@ -274,6 +399,7 @@ mod tests {
             ServerMessage::Project(position) => format!("project {}", position.revision),
             ServerMessage::Reload { drawing } => drawing,
             ServerMessage::Gone { drawing } => format!("no {drawing}"),
+            other => panic!("{other:?}"),
         }
     }
 

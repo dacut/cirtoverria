@@ -116,8 +116,14 @@ thing, undo says so and leaves it alone.
 the same time cannot conflict. Annotating is a single command that the server applies to the current
 revision.
 
-**Commands are logged.** The log restores unsaved work after a crash and lets a client that
-reconnects catch up from the last revision it saw.
+**Unsaved work is on the disk.** After each command, and before it is answered, the server writes
+the schematics with unsaved changes to a directory of its own on the local disk, all at once. After
+a crash, they take the place of the stored files. The directory also has the IDs of the last
+commands, so that one that is sent again is not carried out twice. A log of the commands to carry
+out again was the first plan. The files are simpler: there is nothing to repeat, they do not grow
+with time, and they still work after the server was updated. What they do not have is what each
+person can undo, so that is lost in a crash. A client that reconnects catches up from the last
+revision that it saw, or loads the drawing again.
 
 **Derived data comes from the server.** Nets, junctions, and wire cleanup are worked out after a
 command is applied, so everyone gets the same answer.
@@ -140,13 +146,18 @@ that nets changed, but people have to decide what is right.
 
 ## Storage
 
-Saving writes KiCad files for one revision of the document. It names the stored revision it started
-from. If the stored files have changed since, saving reports a conflict and overwrites nothing.
+Saving writes the schematics that have changed, for one revision of the document, in the format of
+the newest KiCad. For each, the server knows the stored version that the changes started from. If
+one is another by now, saving reports a conflict and writes nothing, unless the user says to
+overwrite that file. In projects from KiCad 7 and before, the first edit changes all files, since
+what is in the root matters for the others there.
 
 **Local disk.** A project stays an ordinary KiCad directory that KiCad can open. Each file is
-replaced atomically, but a crash can leave a save of several files half done. If KiCad or another
-program changes the files, the document is reloaded when it has no unsaved changes; otherwise the
-user is asked.
+replaced atomically, but a crash can leave a save of several files half done; the server then still
+has the rest as unsaved changes. If KiCad or another program changes the files, the project is
+reloaded. Schematics with unsaved changes stay as they are here. If such a file is one that was
+changed, the user is asked which to keep. After a reload, nobody can undo what was before it, unless
+only the board has changed.
 
 **S3.** Files are stored by content hash. A manifest lists the files of each revision, and a pointer
 to the current manifest is replaced with a conditional write. This makes saving several files atomic
@@ -170,7 +181,7 @@ its own process with projects on the local disk. So:
 - The UI, fonts, and everything else it needs are part of the application, not fetched.
 - Opening, editing, saving, and exporting local projects never needs a network or a sign-in.
 - Libraries are read from the local disk.
-- The command log is on the local disk, so a crash offline loses no work.
+- Unsaved changes are on the local disk, so a crash offline loses no work.
 
 This covers projects stored locally. Taking a project from a shared server offline works through a
 local copy, which can be saved back if nobody has changed the project in the meantime. If someone
@@ -218,7 +229,10 @@ Electron can run the server as a separate process instead.
    same document.
    1. **Commands.** *Done:* moving, deleting, wires, properties, how commands apply, and undo per
       person, in `cva-kicad-edit`, without a server.
-   2. **Server.** Edits over the live connection, the log on local disk, saving, and conflicts.
+   2. **Server.** *Done:* edits over the live connection, unsaved changes on the local disk, saving,
+      and conflicts. Anyone who can reach a server with editing can edit, as there is no sign-in
+      yet, so this is off unless the server is started with `--edit`. KiCad's lock files are not
+      looked at.
    3. **Web viewer.** Selecting, dragging, properties, wires, undo, and saving.
    4. **Placing symbols** from libraries, and annotating them. Also rotating and mirroring, labels,
       and cutting out the wire under a symbol with two pins.

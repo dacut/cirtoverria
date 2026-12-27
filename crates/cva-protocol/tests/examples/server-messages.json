@@ -11,5 +11,15 @@
   {
     "type": "gone",
     "drawing": "demo/demo.kicad_sch"
+  },
+  {
+    "type": "done",
+    "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000001",
+    "revision": 8
+  },
+  {
+    "type": "rejected",
+    "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000002",
+    "error": "the item is locked"
   }
 ]

@@ -1,5 +1,5 @@
 use {
-    crate::{BoxFuture, Storage, StoredFile, Version, check_path, is_project, too_large},
+    crate::{BoxFuture, Storage, StoredFile, Version, Written, check_path, is_project, too_large},
     cva_kicad_project::FileError,
     std::{
         collections::BTreeMap,
@@ -20,6 +20,15 @@ struct Files {
     writes: u64,
 }
 
+impl Files {
+    fn insert(&mut self, path: String, contents: Vec<u8>) -> Version {
+        self.writes += 1;
+        let version = Version::new(self.writes.to_string());
+        self.files.insert(path, StoredFile { contents, version: version.clone() });
+        version
+    }
+}
+
 impl MemoryStorage {
     /// Creates an empty storage.
     pub fn new() -> Self {
@@ -28,10 +37,7 @@ impl MemoryStorage {
 
     /// Writes a file. Its version changes even if its contents are the same.
     pub fn insert(&self, path: impl Into<String>, contents: impl Into<Vec<u8>>) {
-        let mut files = self.files();
-        files.writes += 1;
-        let version = Version::new(files.writes.to_string());
-        files.files.insert(path.into(), StoredFile { contents: contents.into(), version });
+        self.files().insert(path.into(), contents.into());
     }
 
     /// Removes a file. Gives whether there was one.
@@ -87,6 +93,23 @@ impl Storage for MemoryStorage {
     fn version<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Version>, FileError>> {
         Box::pin(ready(self.get(path, |file| Ok(file.version.clone()))))
     }
+
+    fn write<'a>(
+        &'a self,
+        path: &'a str,
+        contents: Vec<u8>,
+        was: Option<&'a Version>,
+    ) -> BoxFuture<'a, Result<Written, FileError>> {
+        let write = || {
+            check_path(path)?;
+            let mut files = self.files();
+            if files.files.get(path).map(|file| &file.version) != was {
+                return Ok(Written::Changed);
+            }
+            Ok(Written::Done(files.insert(path.to_owned(), contents)))
+        };
+        Box::pin(ready(write()))
+    }
 }
 
 #[cfg(test)]
@@ -127,5 +150,20 @@ mod tests {
         assert!(storage.remove("a.kicad_sch") && !storage.remove("a.kicad_sch"));
         assert_eq!(now(storage.read("a.kicad_sch", 3)), Ok(None));
         assert_eq!(now(storage.version("a.kicad_sch")), Ok(None));
+    }
+
+    #[test]
+    fn writing() {
+        let storage = MemoryStorage::new();
+        let write = |contents: &str, was: Option<&Version>| {
+            now(storage.write("a", contents.into(), was)).unwrap()
+        };
+        let Written::Done(first) = write("1", None) else { panic!("there was none") };
+        assert_eq!(write("2", None), Written::Changed);
+        let Written::Done(second) = write("2", Some(&first)) else { panic!("nobody changed it") };
+        assert_eq!(write("3", Some(&first)), Written::Changed);
+        let file = now(storage.read("a", 1)).unwrap().unwrap();
+        assert_eq!(file, StoredFile { contents: b"2".to_vec(), version: second });
+        assert!(now(storage.write("../a", Vec::new(), None)).is_err());
     }
 }

@@ -1,7 +1,7 @@
 //! `cva-server`: serves the KiCad projects in a directory.
 
 use {
-    cva_server::{ServerOptions, serve},
+    cva_server::{RecoveryStore, ServerOptions, serve},
     cva_storage_disk::DiskStorage,
     std::{
         env,
@@ -15,18 +15,23 @@ use {
 
 const USAGE: &str = "\
 Usage: cva-server [--listen ADDRESS:PORT] [--host NAME]... [--https] [--web DIRECTORY]
-                    DIRECTORY
+                    [--edit DIRECTORY] DIRECTORY
 
-Serves the KiCad projects in DIRECTORY to web viewers. Files are only read.
+Serves the KiCad projects in DIRECTORY to web viewers. Without --edit, files are only read.
 
   --listen ADDRESS:PORT  Where to listen (default: 127.0.0.1:8017). There is no sign-in: anyone who
-                         can reach another address can see all projects.
+                         can reach another address can see all projects, and also change them with
+                         --edit.
   --host NAME            Another name by which browsers reach the server, such as that of this
                          computer, without a port. Requests for other names are refused, except
                          for localhost and the address to listen on.
   --https                Browsers reach the server with HTTPS, through a proxy. It only has HTTP
                          itself.
   --web DIRECTORY        The web viewer to serve, as `npm run build` makes it in web/dist.
+  --edit DIRECTORY       Lets everyone edit and save projects. Changes are kept in this directory
+                         until they are saved, so that they are not lost if the server stops. It
+                         is made if there is none, and should not be among the projects. The next
+                         time, use the same one.
 ";
 
 struct Arguments {
@@ -34,13 +39,15 @@ struct Arguments {
     hosts: Vec<String>,
     https: bool,
     web: Option<PathBuf>,
+    edit: Option<PathBuf>,
     directory: String,
 }
 
 /// Reads the arguments, or gives `None` if they ask for help.
 fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Arguments>, String> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8017));
-    let (mut hosts, mut https, mut web, mut directory) = (Vec::new(), false, None, None);
+    let (mut hosts, mut https) = (Vec::new(), false);
+    let (mut web, mut edit, mut directory) = (None, None, None);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
         match argument.as_str() {
@@ -59,13 +66,14 @@ fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Argum
             }
             "--https" => https = true,
             "--web" => web = Some(value()?.into()),
+            "--edit" => edit = Some(value()?.into()),
             option if option.starts_with('-') => return Err(format!("unknown option: {option}")),
             _ if directory.is_some() => return Err("only one directory can be served".to_owned()),
             _ => directory = Some(argument),
         }
     }
     let directory = directory.ok_or("no directory given")?;
-    Ok(Some(Arguments { listen, hosts, https, web, directory }))
+    Ok(Some(Arguments { listen, hosts, https, web, edit, directory }))
 }
 
 /// An address as it is in the URLs that lead to it.
@@ -101,7 +109,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(arguments: Arguments) -> Result<(), String> {
-    let Arguments { listen, hosts, https, web, directory } = arguments;
+    let Arguments { listen, hosts, https, web, edit, directory } = arguments;
     let storage = DiskStorage::new(&directory).map_err(|e| format!("{directory}: {e}"))?;
     let root = storage.root().display().to_string();
     // Otherwise every page would just be missing.
@@ -110,7 +118,11 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     {
         return Err(format!("{} does not have the web viewer; build it first", web.display()));
     }
-    let mut options = ServerOptions { https, web, ..ServerOptions::default() };
+    let open = |edit: PathBuf| {
+        RecoveryStore::open(&edit, &root).map_err(|error| format!("{}: {error}", edit.display()))
+    };
+    let editing = edit.map(open).transpose()?;
+    let mut options = ServerOptions { https, web, editing, ..ServerOptions::default() };
     options.hosts.push(host(listen.ip()));
     options.hosts.extend(hosts);
 
@@ -135,9 +147,10 @@ mod tests {
         let read_all = |line| read(line).unwrap().unwrap();
         let plain = read_all("designs");
         assert_eq!((plain.listen.to_string(), plain.hosts.len()), ("127.0.0.1:8017".into(), 0));
-        let all = read_all("--host a --listen [::]:80 designs --host b --web c");
+        let all = read_all("--host a --listen [::]:80 designs --host b --web c --edit d");
         assert_eq!((all.listen.to_string(), all.directory), ("[::]:80".into(), "designs".into()));
         assert_eq!((all.hosts, all.web), (vec!["a".into(), "b".into()], Some("c".into())));
+        assert_eq!((all.edit, plain.edit), (Some("d".into()), None));
         assert!(!all.https && read_all("--https a").https);
         assert_eq!(read_all("--host [::2] a").hosts, ["[::2]"]);
         assert_eq!(host(all.listen.ip()), "[::]");
@@ -147,6 +160,7 @@ mod tests {
             "",
             "--listen",
             "designs --web",
+            "designs --edit",
             "--listen x designs",
             "--port 1 designs",
             "a b",

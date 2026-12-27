@@ -1,8 +1,7 @@
 //! Where a server keeps designs: on a local disk, in object storage, or elsewhere.
 //!
-//! [`Storage`] is the interface. It is asynchronous but needs no particular runtime. For now, it
-//! only reads. `cva-storage-disk` has the one for local disks, and [`MemoryStorage`] is for
-//! tests.
+//! [`Storage`] is the interface. It is asynchronous but needs no particular runtime.
+//! `cva-storage-disk` has the one for local disks, and [`MemoryStorage`] is for tests.
 //!
 //! Every file has a [`Version`], which changes when the file does, as far as the storage can tell.
 //! It tells whether a design has to be loaded again.
@@ -47,6 +46,28 @@ pub trait Storage: Send + Sync {
     /// The version of the file at `path`, or `Ok(None)` if there is no such file. This does not
     /// read it.
     fn version<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Version>, FileError>>;
+
+    /// Replaces the file at `path` if it still has the version `was`, or adds it if that is `None`
+    /// and there still is no such file. Otherwise, nothing is written.
+    ///
+    /// Whoever reads the file gets either the old or the new one, and never a part, even if the
+    /// server stops at any time.
+    fn write<'a>(
+        &'a self,
+        path: &'a str,
+        contents: Vec<u8>,
+        was: Option<&'a Version>,
+    ) -> BoxFuture<'a, Result<Written, FileError>>;
+}
+
+/// What came of [writing](Storage::write) a file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Written {
+    /// It was written, and this is its version now.
+    Done(Version),
+
+    /// It was not, since somebody else has changed, added, or removed it.
+    Changed,
 }
 
 /// A file as it was read.
@@ -70,6 +91,11 @@ impl Version {
     /// A version that is told from others of the same file by `text`.
     pub fn new(text: impl Into<String>) -> Self {
         Self(text.into())
+    }
+
+    /// The text that tells the version from others.
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 

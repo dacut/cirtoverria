@@ -25,6 +25,9 @@ const MAX_UNDO: usize = 200;
 /// lot, such as when somebody moves all of a large sheet, or deletes it.
 const MAX_UNDO_BYTES: usize = 1 << 26;
 
+/// The same for all authors together. Anybody can call themselves by many IDs.
+const MAX_ALL_UNDO_BYTES: usize = 1 << 28;
+
 /// For how many commands it is known what came of them.
 const MAX_REMEMBERED: usize = 4_096;
 
@@ -86,11 +89,41 @@ impl Entries {
     }
 }
 
+/// Drops the oldest of all entries if they take more than `max_bytes` together. The last one always
+/// stays. Authors with nothing left are forgotten.
+fn drop_oldest(histories: &mut HashMap<Uuid, History>, max_bytes: usize) {
+    let entries = || histories.values().flat_map(|history| [&history.undo, &history.redo]);
+    let mut all: Vec<(u64, usize)> =
+        entries().flat_map(|entries| &entries.0).map(|e| (e.revision, e.bytes)).collect();
+    let mut bytes: usize = all.iter().map(|(_, bytes)| bytes).sum();
+    if bytes > max_bytes {
+        all.sort_unstable();
+        // Each is from another revision.
+        let mut first_kept = 0;
+        for &(revision, size) in &all[..all.len() - 1] {
+            if bytes <= max_bytes {
+                break;
+            }
+            bytes -= size;
+            first_kept = revision + 1;
+        }
+        for history in histories.values_mut() {
+            for entries in [&mut history.undo, &mut history.redo] {
+                entries.0.retain(|entry| entry.revision >= first_kept);
+            }
+        }
+    }
+    histories.retain(|_, history| !history.undo.0.is_empty() || !history.redo.0.is_empty());
+}
+
 /// What one command changed.
 #[derive(Clone, Debug)]
 struct Entry {
     file: String,
     changes: Vec<Change>,
+
+    /// The document's revision since the command.
+    revision: u64,
 
     /// About how much memory the changes take.
     bytes: usize,
@@ -101,9 +134,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(file: &str, changes: Vec<Change>, before: u64, after: u64) -> Self {
+    fn new(file: &str, changes: Vec<Change>, revision: u64, before: u64, after: u64) -> Self {
         let bytes = changes.iter().map(Change::memory).sum();
-        Self { file: file.to_owned(), changes, bytes, before, after }
+        Self { file: file.to_owned(), changes, revision, bytes, before, after }
     }
 }
 
@@ -146,6 +179,13 @@ impl Document {
     /// How many commands have changed the project.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// A number that stands for what is in a file. It is 0 at first, and another after each edit.
+    /// When undo or redo leads back to what was there, so does this, so it tells whether a file is
+    /// as it was when it was saved.
+    pub fn file_state(&self, file: &str) -> u64 {
+        self.states.get(file).copied().unwrap_or(0)
     }
 
     /// Carries out a command. If it is rejected, nothing has changed.
@@ -200,7 +240,8 @@ impl Document {
         let before = self.states.insert(file.clone(), after).unwrap_or(0);
         let history = self.histories.entry(request.author).or_default();
         history.redo.0.clear();
-        history.undo.push(Entry::new(&file, changes, before, after));
+        history.undo.push(Entry::new(&file, changes, self.revision, before, after));
+        drop_oldest(&mut self.histories, MAX_ALL_UNDO_BYTES);
         Ok(Some(file))
     }
 
@@ -218,7 +259,7 @@ impl Document {
         }
 
         // If nothing else has changed since, this leads back to exactly what was there.
-        let current = self.states.get(&file).copied().unwrap_or(0);
+        let current = self.file_state(&file);
         let is_exact = current == after;
         let reversed = self.change(&file, request.id, |editor| {
             editor.reverse_all(&changes)?;
@@ -238,7 +279,8 @@ impl Document {
         let history = self.histories.entry(request.author).or_default();
         let entries = if is_redo { &mut history.undo } else { &mut history.redo };
         // This can take more than what it reverses, such as if others have changed it since.
-        entries.push(Entry::new(&file, reversed, current, after));
+        entries.push(Entry::new(&file, reversed, self.revision, current, after));
+        drop_oldest(&mut self.histories, MAX_ALL_UNDO_BYTES);
         Ok(Some(file))
     }
 
@@ -510,7 +552,7 @@ mod tests {
     #[test]
     fn the_oldest_are_dropped() {
         let mut entries = Entries::default();
-        let entry = |bytes, after| Entry { bytes, ..Entry::new("", Vec::new(), 0, after) };
+        let entry = |bytes, after| Entry { bytes, ..Entry::new("", Vec::new(), after, 0, after) };
         let numbers =
             |entries: &Entries| -> Vec<u64> { entries.0.iter().map(|entry| entry.after).collect() };
         (0..210).for_each(|number| entries.push(entry(0, number)));
@@ -521,5 +563,25 @@ mod tests {
         assert_eq!(numbers(&entries), [211]);
         entries.push(entry(MAX_UNDO_BYTES + 1, 212));
         assert_eq!(numbers(&entries), [212]);
+
+        // The same for all authors, however old the last ones of each are.
+        let entries = |numbers: &[u64]| Entries(numbers.iter().map(|&n| entry(10, n)).collect());
+        let mut histories = HashMap::from([
+            (Uuid([1; 16]), History { undo: entries(&[1, 4]), redo: entries(&[2]) }),
+            (Uuid([2; 16]), History { undo: entries(&[3]), redo: entries(&[]) }),
+            (Uuid([3; 16]), History { undo: entries(&[5]), redo: entries(&[]) }),
+        ]);
+        let left = |histories: &HashMap<Uuid, History>| {
+            let entries = histories.values().flat_map(|h| [&h.undo, &h.redo]);
+            let mut left: Vec<u64> = entries.flat_map(numbers).collect();
+            left.sort_unstable();
+            (histories.len(), left)
+        };
+        for (max_bytes, authors, expected) in
+            [(50, 3, &[1, 2, 3, 4, 5][..]), (49, 3, &[2, 3, 4, 5]), (20, 2, &[4, 5]), (0, 1, &[5])]
+        {
+            drop_oldest(&mut histories, max_bytes);
+            assert_eq!(left(&histories), (authors, expected.to_vec()));
+        }
     }
 }

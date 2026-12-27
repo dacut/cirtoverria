@@ -245,6 +245,10 @@ export class ProjectClient {
         this.isLoading = false;
         this.events.drawing(message.drawing, null);
         return;
+      // This sends no commands yet.
+      case "done":
+      case "rejected":
+        return;
     }
   }
 

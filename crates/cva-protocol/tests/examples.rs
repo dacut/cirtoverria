@@ -2,8 +2,8 @@
 
 use {
     cva_protocol::{
-        ClientMessage, DrawingInfo, DrawingKind, ErrorInfo, Permission, Position, ProjectEntry,
-        ProjectInfo, SceneUpdate, ServerMessage, SessionInfo, UpdateHeader,
+        ClientMessage, Command, DrawingInfo, DrawingKind, Edit, ErrorInfo, NewItem, Permission,
+        Position, ProjectEntry, ProjectInfo, SceneUpdate, ServerMessage, SessionInfo, UpdateHeader,
     },
     serde::{Serialize, de::DeserializeOwned},
     serde_json::Value,
@@ -40,6 +40,8 @@ fn project() -> ProjectInfo {
         name: "demo".to_owned(),
         error: None,
         problems: vec!["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist".into()],
+        unsaved: vec![root.to_owned()],
+        conflicts: Vec::new(),
         drawings: vec![
             drawing(root, "demo", root, Some([297.0, 210.0]), sheet("1", None)),
             drawing(&child, "Power", "demo/none.kicad_sch", None, sheet("2", Some(root))),
@@ -50,13 +52,47 @@ fn project() -> ProjectInfo {
 
 #[test]
 fn responses() {
-    let session = SessionInfo { protocol_version: 1, permissions: vec![Permission::View] };
+    let permissions = vec![Permission::View, Permission::Edit, Permission::Save];
+    let session = SessionInfo { protocol_version: 1, permissions };
     check(&session, include_str!("examples/session.json"));
     let entry = ProjectEntry { path: "demo/demo.kicad_pro".to_owned(), name: "demo".to_owned() };
     check(&vec![entry], include_str!("examples/projects.json"));
     check(&project(), include_str!("examples/project.json"));
     let error = ErrorInfo { error: "there is no such project".to_owned() };
     check(&error, include_str!("examples/error.json"));
+}
+
+fn uuid(number: u8) -> String {
+    format!("5c0f6ac6-5e0c-4c8c-9a6b-0000000000{number:02}")
+}
+
+fn commands(drawing: &str) -> Vec<ClientMessage> {
+    let (item, name) = (uuid(20), "Value".to_owned());
+    let (start, end) = ([0, 0], [10_000, -25_400]);
+    let new_items = vec![
+        NewItem::Wire { id: uuid(31), start, end },
+        NewItem::Bus { id: uuid(32), start, end },
+        NewItem::Line { id: uuid(33), start, end },
+        NewItem::Junction { id: uuid(34), position: end },
+        NewItem::NoConnect { id: uuid(35), position: end },
+    ];
+    let edits = [
+        Edit::Move { items: vec![item.clone(), uuid(21)], by: end, keep_connected: true },
+        Edit::Delete { items: vec![item.clone()] },
+        Edit::Add { items: new_items },
+        Edit::SetField { item: item.clone(), name: name.clone(), value: Some("10k".to_owned()) },
+        Edit::SetField { item: item.clone(), name, value: None },
+        Edit::SetText { item, text: "Two\nlines".to_owned() },
+    ];
+    let edits = edits.map(|edit| Command::Edit { drawing: drawing.to_owned(), edit });
+    let overwrite = vec![drawing.to_owned()];
+    let others = [Command::Undo, Command::Redo, Command::Save { overwrite }, Command::Discard];
+    let command = |(number, command)| ClientMessage::Command {
+        id: uuid(number),
+        author: "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01".to_owned(),
+        command,
+    };
+    (1..).zip(edits.into_iter().chain(others)).map(command).collect()
 }
 
 #[test]
@@ -67,11 +103,14 @@ fn messages() {
         ClientMessage::Unwatch { drawing: drawing.clone() },
     ];
     check(&client.to_vec(), include_str!("examples/client-messages.json"));
+    check(&commands(&drawing), include_str!("examples/commands.json"));
 
     let server = [
         ServerMessage::Project(position()),
         ServerMessage::Reload { drawing: drawing.clone() },
         ServerMessage::Gone { drawing },
+        ServerMessage::Done { id: uuid(1), revision: 8 },
+        ServerMessage::Rejected { id: uuid(2), error: "the item is locked".to_owned() },
     ];
     check(&server.to_vec(), include_str!("examples/server-messages.json"));
 }

@@ -1,10 +1,11 @@
 //! Loading projects from a storage.
 
 use {
-    crate::{Limits, error::ApiError},
+    crate::{Limits, error::ApiError, recovery::EditedFiles},
     axum::http::StatusCode,
     cva_kicad_board::Board,
     cva_kicad_design::DesignOptions,
+    cva_kicad_edit::Document,
     cva_kicad_project::{FileError, FileErrorKind, LoadOptions, Problem, ProjectLoader, into_text},
     cva_kicad_scene_board::BoardInfo,
     cva_live::{BoardView, View},
@@ -16,7 +17,7 @@ use {
 /// The files of a project as they were at some time: the version of each, `None` for one that did
 /// not exist, or why it could not be read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Files(BTreeMap<String, Result<Option<Version>, FileErrorKind>>);
+pub(crate) struct Files(BTreeMap<String, FileState>);
 
 impl Files {
     /// The same files as they are now.
@@ -32,13 +33,41 @@ impl Files {
     pub(crate) fn are_among(&self, others: &Self) -> bool {
         self.0.iter().all(|(path, file)| others.0.get(path) == Some(file))
     }
+
+    /// Whether `others` has the same files, and in the same versions unless `is_exempt` says that
+    /// it does not matter for one.
+    pub(crate) fn is_same_except(&self, others: &Self, is_exempt: impl Fn(&str) -> bool) -> bool {
+        self.0.len() == others.0.len()
+            && self.0.iter().all(|(path, file)| {
+                others.0.get(path).is_some_and(|other| other == file || is_exempt(path))
+            })
+    }
+
+    /// The version of a file, or `None` if there was none, or none that could be read.
+    pub(crate) fn version(&self, path: &str) -> Option<Version> {
+        self.0.get(path)?.as_ref().ok()?.clone()
+    }
+
+    /// Whether a file was as `file` says.
+    pub(crate) fn has(&self, path: &str, file: &FileState) -> bool {
+        self.0.get(path) == Some(file)
+    }
+
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.0.contains_key(path)
+    }
+
+    /// Makes a file one that is as `file` says.
+    pub(crate) fn set(&mut self, path: &str, file: FileState) {
+        self.0.insert(path.to_owned(), file);
+    }
 }
 
-/// What a file is like now (see [`Files`]). It is an error if that cannot be told.
-async fn version(
-    storage: &dyn Storage,
-    path: &str,
-) -> Result<Result<Option<Version>, FileErrorKind>, FileError> {
+/// What is known of a file (see [`Files`]).
+pub(crate) type FileState = Result<Option<Version>, FileErrorKind>;
+
+/// What a file is like now. It is an error if that cannot be told.
+pub(crate) async fn version(storage: &dyn Storage, path: &str) -> Result<FileState, FileError> {
     match storage.version(path).await {
         Err(error) if error.kind == FileErrorKind::Unavailable => Err(error),
         version => Ok(version.map_err(|error| error.kind)),
@@ -54,6 +83,27 @@ pub(crate) struct Loaded {
 
     /// Those that are there but could not be read, and why.
     pub(crate) broken: BTreeMap<String, String>,
+
+    /// What it takes to edit the project, if somebody can.
+    pub(crate) source: Option<Source>,
+}
+
+/// What it takes to edit a project.
+pub(crate) struct Source {
+    pub(crate) document: Document,
+
+    /// Whether all files have to be saved together (see
+    /// [`is_saved_as_a_whole`](cva_kicad_project::Project::is_saved_as_a_whole)).
+    pub(crate) is_whole: bool,
+
+    /// The files with changes that are still not saved.
+    pub(crate) edited: EditedFiles,
+
+    /// How many bytes the files of the project have, besides its board.
+    pub(crate) sizes: BTreeMap<String, usize>,
+
+    /// The board, to be added when the sheets are drawn again.
+    pub(crate) board: Option<BoardView>,
 }
 
 /// What a board looks like depends on this and what is in its file.
@@ -94,14 +144,23 @@ impl DrawnBoard {
 /// Reads a project and draws it. Gives the files that this depended on, even if it failed.
 ///
 /// `board` is what is kept of the project's board from one time to the next, and `None` at first.
+/// If the project can be edited, `edited` has the files that are not saved, which take the place of
+/// those in the storage.
 pub(crate) async fn load(
     storage: &dyn Storage,
     path: &str,
     limits: &Limits,
     board: &mut Option<LoadedBoard>,
+    edited: Option<&EditedFiles>,
 ) -> (Files, Result<Loaded, ApiError>) {
-    let bytes_left = limits.project_bytes;
-    let mut reader = Reader { storage, limits, bytes_left, files: Files::default() };
+    let mut reader = Reader {
+        storage,
+        limits,
+        bytes_left: limits.project_bytes,
+        files: Files::default(),
+        sizes: BTreeMap::new(),
+        edited: edited.cloned(),
+    };
     let loaded = load_files(&mut reader, path, board).await;
     (reader.files, loaded)
 }
@@ -114,6 +173,12 @@ struct Reader<'a> {
 
     /// Those that were read.
     files: Files,
+
+    /// How many bytes each of them has.
+    sizes: BTreeMap<String, usize>,
+
+    /// The files that are not saved, unless what is stored is the same.
+    edited: Option<EditedFiles>,
 }
 
 type Contents = Result<Option<Vec<u8>>, FileError>;
@@ -132,6 +197,44 @@ impl Reader<'_> {
     /// Reads a file. If it cannot be read, that is in the contents, unless it says nothing about
     /// the project.
     async fn read(&mut self, path: &str) -> Result<Contents, ApiError> {
+        let contents = match self.read_edited(path).await? {
+            Some(contents) => contents,
+            None => self.read_stored(path).await?,
+        };
+        if let Ok(Some(contents)) = &contents {
+            self.bytes_left -= contents.len();
+            self.sizes.insert(path.to_owned(), contents.len());
+        }
+        Ok(contents)
+    }
+
+    /// Gives what is not saved of a file, if there is something.
+    async fn read_edited(&mut self, path: &str) -> Result<Option<Contents>, ApiError> {
+        let Some(edited) = &mut self.edited else { return Ok(None) };
+        let Some(file) = edited.get(path) else { return Ok(None) };
+        let now = version(self.storage, path).await?;
+        if now != Ok(file.base.clone()) {
+            // Somebody else has changed it, or the server stopped after it was saved and before it
+            // could take note of that.
+            let is_stored = match self.storage.read(path, file.text.len()).await {
+                Ok(stored) => stored.is_some_and(|stored| stored.contents == file.text.as_bytes()),
+                Err(error) if error.kind == FileErrorKind::Unavailable => return Err(error.into()),
+                Err(_) => false,
+            };
+            if is_stored {
+                edited.remove(path);
+                return Ok(None);
+            }
+        }
+        self.files.0.insert(path.to_owned(), now);
+        Ok(Some(if file.text.len() > self.bytes_left {
+            Err(too_large(path, self.bytes_left))
+        } else {
+            Ok(Some(file.text.as_bytes().to_vec()))
+        }))
+    }
+
+    async fn read_stored(&mut self, path: &str) -> Result<Contents, ApiError> {
         let mut read = self.storage.read(path, self.bytes_left).await;
         if read.is_err() {
             // The version of a file that cannot be read may still be known. It has to be from
@@ -143,9 +246,7 @@ impl Reader<'_> {
             Ok(file) => {
                 let version = file.as_ref().map(|file| file.version.clone());
                 self.files.0.insert(path.to_owned(), Ok(version));
-                let contents = file.map(|file| file.contents);
-                self.bytes_left -= contents.as_ref().map_or(0, Vec::len);
-                Ok(Ok(contents))
+                Ok(Ok(file.map(|file| file.contents)))
             }
             Err(error) if error.kind == FileErrorKind::Unavailable => Err(error.into()),
             Err(error) => Ok(Err(error)),
@@ -181,9 +282,24 @@ async fn load_files(
         loader = compute(move || supply(loader, supplies)).await?;
     }
 
-    let design_options = DesignOptions::default().max_bytes(limits.drawing_bytes);
+    // Files can be out of use since somebody else has changed others. What was edited in them is
+    // still not saved.
+    let edited = reader.edited.iter().flat_map(EditedFiles::keys);
+    let unused = edited.filter(|&path| !reader.files.0.contains_key(path));
+    for path in unused.cloned().collect::<Vec<_>>() {
+        // What is in it does not matter here, only whether it is stored.
+        reader.read(&path).await?.ok();
+    }
+
+    let can_edit = reader.edited.is_some();
+    let design_options = design_options(limits);
+    let memory = limits.design.memory;
     let draw = move || {
-        let project = loader.finish()?;
+        let mut project = loader.finish()?;
+        let is_whole = project.is_saved_as_a_whole();
+        if can_edit && is_whole {
+            project.normalize();
+        }
         // There is a problem for each use of a file, but they are the same.
         let mut broken = BTreeMap::new();
         for problem in &project.problems {
@@ -197,18 +313,27 @@ async fn load_files(
             view: View::new(&project, &design_options)?,
             read: project.schematics.keys().cloned().collect(),
             broken,
+            source: None,
         };
         let board = BoardOf {
             path: project.board_path(),
             text_variables: project.file.text_variables(),
-            project_name: project.name,
+            project_name: project.name.clone(),
         };
-        Ok::<_, ApiError>((loaded, board))
+        // This is not needed otherwise, and takes a lot of memory.
+        let document = can_edit.then(|| Document::new(project).with_max_hierarchy_bytes(memory));
+        Ok::<_, ApiError>((loaded, board, document, is_whole))
     };
-    let (mut loaded, of) = compute(draw).await??;
+    let (mut loaded, of, document, is_whole) = compute(draw).await??;
 
+    let sizes = reader.sizes.clone();
     let path = of.path.clone();
-    if let Some(DrawnBoard { view, error }) = load_board(reader, of, board).await? {
+    let drawn = load_board(reader, of, board).await?;
+    if let (Some(document), Some(edited)) = (document, reader.edited.take()) {
+        let board = drawn.as_ref().map(|drawn| drawn.view.clone());
+        loaded.source = Some(Source { document, is_whole, edited, sizes, board });
+    }
+    if let Some(DrawnBoard { view, error }) = drawn {
         loaded.view = loaded.view.with_board(view);
         match error {
             Some(error) => drop(loaded.broken.insert(path, error)),
@@ -216,6 +341,11 @@ async fn load_files(
         }
     }
     Ok(loaded)
+}
+
+/// How to draw the sheets of a project.
+pub(crate) fn design_options(limits: &Limits) -> DesignOptions {
+    DesignOptions::default().max_bytes(limits.drawing_bytes)
 }
 
 /// Reads and draws the board of a project, if it has one, unless `kept` still does. Whatever is
@@ -321,14 +451,14 @@ mod tests {
         for (project, has_board) in [("{}", false), (&*same_name, true)] {
             storage.insert(PROJECT, "{}");
             storage.insert(BOARD, r#"(kicad_pcb (version 20261031) (generator "a"))"#);
-            let (_, loaded) = load(&storage, PROJECT, &limits, &mut kept).await;
+            let (_, loaded) = load(&storage, PROJECT, &limits, &mut kept, None).await;
             assert!(loaded.is_ok_and(|loaded| loaded.broken.is_empty()) && kept.is_some());
 
             storage.insert(PROJECT, project);
             if !has_board {
                 storage.remove(BOARD);
             }
-            let (_, loaded) = load(&storage, PROJECT, &limits, &mut kept).await;
+            let (_, loaded) = load(&storage, PROJECT, &limits, &mut kept, None).await;
             assert!(loaded.is_ok() && kept.is_none());
         }
     }

@@ -1,5 +1,5 @@
 use {
-    crate::{DrawingInfo, View},
+    crate::{DrawingInfo, Status, View},
     cva_kicad_common::Uuid,
     cva_scene::{Scene, SceneChange},
     std::{collections::HashMap, sync::Arc},
@@ -32,7 +32,7 @@ pub struct LiveProject {
     position: Position,
     name: String,
     problems: Vec<String>,
-    error: Option<String>,
+    status: Status,
     info_revision: u64,
     drawings: Vec<LiveDrawing>,
 
@@ -95,7 +95,7 @@ impl LiveProject {
             position: Position { instance, revision },
             name: view.name,
             problems: view.problems,
-            error: None,
+            status: view.status,
             info_revision: revision,
             places: places(&drawings),
             drawings,
@@ -105,7 +105,7 @@ impl LiveProject {
     /// The next revision, in which the project looks like `view`, or `None` if it already does.
     pub fn updated(&self, view: View) -> Option<Self> {
         let revision = self.position.revision + 1;
-        let has_same_info = self.error.is_none()
+        let has_same_info = self.status == view.status
             && self.name == view.name
             && self.problems == view.problems
             && self
@@ -128,24 +128,23 @@ impl LiveProject {
             position: Position { revision, ..self.position },
             name: view.name,
             problems: view.problems,
-            error: None,
+            status: view.status,
             info_revision: if has_same_info { self.info_revision } else { revision },
             places: places(&drawings),
             drawings,
         })
     }
 
-    /// The next revision, in which the project could not be loaded for the reason `error`, or
-    /// `None` if that is so already. The drawings stay as they were, so that viewers can still show
-    /// them.
-    pub fn failed(&self, error: impl Into<String>) -> Option<Self> {
-        let error = Some(error.into());
-        if self.error == error {
+    /// The next revision, in which there is something else to say about the project, or `None` if
+    /// that is so already. The drawings stay as they were, so that viewers can still show them if
+    /// the project could not be loaded again.
+    pub fn with_status(&self, status: Status) -> Option<Self> {
+        if self.status == status {
             return None;
         }
         let revision = self.position.revision + 1;
         let position = Position { revision, ..self.position };
-        Some(Self { position, error, info_revision: revision, ..self.clone() })
+        Some(Self { position, status, info_revision: revision, ..self.clone() })
     }
 
     /// The revision this is.
@@ -163,14 +162,13 @@ impl LiveProject {
         &self.problems
     }
 
-    /// Why the project could not be loaded again when it last changed, if so. Everything else is
-    /// then from before that.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    /// What else there is to say about the project.
+    pub fn status(&self) -> &Status {
+        &self.status
     }
 
     /// The last revision in which anything but the scenes changed: the name, the problems, the
-    /// error, or which drawings there are, their order, and their [`DrawingInfo`].
+    /// status, or which drawings there are, their order, and their [`DrawingInfo`].
     pub fn info_revision(&self) -> u64 {
         self.info_revision
     }
@@ -311,6 +309,7 @@ mod tests {
         };
         View {
             name: "test".to_owned(),
+            status: Status::default(),
             problems: Vec::new(),
             no_schematic: None,
             drawings: drawings.iter().map(drawing).collect(),
@@ -392,20 +391,23 @@ mod tests {
     }
 
     #[test]
-    fn errors() {
+    fn status() {
         let first = LiveProject::new(INSTANCE, view(&[("a", &[1])]));
-        let failed = first.failed("no").unwrap();
+        let status = |error: &str| Status { error: Some(error.to_owned()), ..Status::default() };
+        let failed = first.with_status(status("no")).unwrap();
         assert_eq!(
-            (failed.error(), failed.position(), failed.info_revision()),
-            (Some("no"), at(2), 2)
+            (failed.status(), failed.position(), failed.info_revision()),
+            (&status("no"), at(2), 2)
         );
         assert_eq!((failed.drawings().len(), steps(&failed, "a", 1)), (1, Some(vec![])));
-        assert!(failed.failed("no").is_none());
-        assert!(failed.failed("still no").is_some());
+        assert!(failed.with_status(status("no")).is_none());
+        assert!(failed.with_status(status("still no")).is_some());
+        assert!(failed.updated(view(&[("a", &[1])]).with_status(status("no"))).is_none());
 
         // It loads again, and is as it was.
         let third = failed.updated(view(&[("a", &[1])])).unwrap();
-        assert_eq!((third.error(), third.position(), third.info_revision()), (None, at(3), 3));
+        let expected = (&Status::default(), at(3), 3);
+        assert_eq!((third.status(), third.position(), third.info_revision()), expected);
 
         let mut with_problem = view(&[("a", &[1])]);
         with_problem.problems.push("something".to_owned());

@@ -20,7 +20,21 @@ const SYMBOL_INSTANCES_IN_SYMBOLS: u32 = 20221002;
 /// Before this version, the root schematic held every sheet's page number in `sheet_instances`.
 const SHEET_INSTANCES_IN_SHEETS: u32 = 20221110;
 
+/// Before this version of the root schematic, KiCad repairs power symbols in all of them.
+const POWER_SYMBOLS_MATCH: u32 = 20230221;
+
 impl Project {
+    /// Whether the schematics can only be saved together, after [`normalize`](Self::normalize).
+    ///
+    /// This is so for projects from KiCad 7 and before. In the oldest, the root schematic has the
+    /// references and page numbers for all others. In all of them, KiCad repairs power symbols.
+    /// Whoever reads a project goes by the version of the root for this. So if only some of the
+    /// files were saved, in the current version, this would be lost, or be done again.
+    pub fn is_saved_as_a_whole(&self) -> bool {
+        let roots = self.top_level.iter().filter_map(|file| self.schematics.get(file));
+        roots.into_iter().any(|root| root.version < POWER_SYMBOLS_MATCH)
+    }
+
     /// Applies the repairs KiCad makes when it opens a project (in `OpenProjectFiles`, and
     /// `EESCHEMA_HELPERS::LoadSchematic` for the command line). [`load`](Self::load) does this;
     /// call it again after changing the hierarchy if KiCad's view of the result is wanted.
