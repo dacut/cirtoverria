@@ -2,6 +2,7 @@
 
 import { Arc } from "./arc.ts";
 import { Camera, type Rectangle } from "./camera.ts";
+import type { Overlay } from "./overlay.ts";
 import { Renderer, type Theme } from "./renderer.ts";
 import type { Geometry, Points, Scene, Shape } from "./scene.ts";
 
@@ -35,13 +36,47 @@ const EMPTY_SIZE = [100, 100] as const;
 const KEY_STEP = 0.1;
 const KEY_ZOOM = 1.25;
 
+/** How far a finger can move for this to still be a tap, in pixels. */
+const TAP = 8;
+
+/** Where the pointer is. */
+export interface PointerInfo {
+  /** In the units of the drawing, but not only whole numbers. */
+  readonly x: number;
+  readonly y: number;
+  /** Pixels for each unit. */
+  readonly scale: number;
+  /** Whether the user holds the key to add to what is selected. */
+  readonly isAdding: boolean;
+}
+
+/** Does something else with the pointer than to move the drawing. */
+export interface Tool {
+  /** The main button is pressed. Gives whether this is for the tool until it is released. */
+  down(pointer: PointerInfo): boolean;
+  /** The pointer moves, with the button pressed or not. */
+  move(pointer: PointerInfo): void;
+  up(pointer: PointerInfo): void;
+  /** The user taps with a finger. */
+  click(pointer: PointerInfo): void;
+  /** Gives whether the key is for the tool. */
+  key(event: KeyboardEvent): boolean;
+  /** Drops what is only half done. */
+  cancel(): void;
+}
+
 export class Viewer {
+  /** What the pointer is for, if not only for looking around. */
+  tool: Tool | null = null;
+  /** The pointer that the tool has. */
+  private toolPointer: number | null = null;
   private readonly container: HTMLElement;
   private readonly canvas = document.createElement("canvas");
   private readonly camera = new Camera();
   private readonly renderer: Renderer;
   private readonly resizes: ResizeObserver;
-  private readonly pointers = new Map<number, { x: number; y: number }>();
+  /** Those that move the drawing. */
+  private readonly pointers = new Map<number, { x: number; y: number; isTap: boolean }>();
   private picture: Picture | null = null;
   private hidden: ReadonlySet<string> = new Set();
   private frame = 0;
@@ -64,9 +99,13 @@ export class Viewer {
     canvas.addEventListener("wheel", (event) => this.onWheel(event), { passive: false });
     canvas.addEventListener("pointerdown", (event) => this.onPointerDown(event));
     canvas.addEventListener("pointermove", (event) => this.onPointerMove(event));
-    for (const type of ["pointerup", "pointercancel"] as const) {
-      canvas.addEventListener(type, (event) => this.pointers.delete(event.pointerId));
-    }
+    canvas.addEventListener("pointerup", (event) => this.onPointerUp(event));
+    canvas.addEventListener("pointercancel", (event) => {
+      this.pointers.delete(event.pointerId);
+      if (event.pointerId !== this.toolPointer) return;
+      this.toolPointer = null;
+      this.tool?.cancel();
+    });
     canvas.addEventListener("keydown", (event) => this.onKey(event));
     this.resizes = new ResizeObserver(() => this.onResize());
     this.resizes.observe(container);
@@ -98,6 +137,17 @@ export class Viewer {
   hideLayers(names: ReadonlySet<string>) {
     this.hidden = names;
     this.redraw();
+  }
+
+  /** Shows something in front of the drawing. */
+  setOverlays(overlays: readonly Overlay[]) {
+    this.renderer.setOverlays(overlays);
+    this.redraw();
+  }
+
+  /** Puts the keyboard's focus on the drawing. */
+  focus() {
+    this.canvas.focus({ preventScroll: true });
   }
 
   /** Shows all of the drawing. */
@@ -156,6 +206,12 @@ export class Viewer {
     return [event.clientX - left, event.clientY - top];
   }
 
+  private pointerInfo(event: PointerEvent): PointerInfo {
+    const [x, y] = this.camera.toDrawing(...this.place(event));
+    const isAdding = event.shiftKey || event.ctrlKey || event.metaKey;
+    return { x, y, scale: this.camera.scale, isAdding };
+  }
+
   private onWheel(event: WheelEvent) {
     event.preventDefault();
     // Some browsers count in lines or pages.
@@ -175,15 +231,42 @@ export class Viewer {
     if (event.button > 1) return;
     // Otherwise the middle button scrolls the page in some browsers.
     if (event.button === 1) event.preventDefault();
-    const [x, y] = this.place(event);
-    this.pointers.set(event.pointerId, { x, y });
     this.canvas.setPointerCapture(event.pointerId);
+    // With fingers, the drawing has to be moved as well.
+    const isForTool = event.button === 0 && event.pointerType !== "touch";
+    if (isForTool && this.toolPointer === null && this.tool?.down(this.pointerInfo(event))) {
+      this.toolPointer = event.pointerId;
+      return;
+    }
+    const [x, y] = this.place(event);
+    // A second finger is for zooming.
+    for (const pointer of this.pointers.values()) pointer.isTap = false;
+    const isTap = event.pointerType === "touch" && this.pointers.size === 0;
+    this.pointers.set(event.pointerId, { x, y, isTap });
+  }
+
+  private onPointerUp(event: PointerEvent) {
+    const pointer = this.pointers.get(event.pointerId);
+    this.pointers.delete(event.pointerId);
+    if (event.pointerId === this.toolPointer) {
+      this.toolPointer = null;
+      this.tool?.up(this.pointerInfo(event));
+    } else if (pointer?.isTap) {
+      this.tool?.click(this.pointerInfo(event));
+    }
   }
 
   private onPointerMove(event: PointerEvent) {
     const pointer = this.pointers.get(event.pointerId);
-    if (!pointer) return;
+    if (!pointer) {
+      if (event.pointerType !== "touch") this.tool?.move(this.pointerInfo(event));
+      return;
+    }
     const [x, y] = this.place(event);
+    if (pointer.isTap) {
+      if (Math.hypot(x - pointer.x, y - pointer.y) < TAP) return;
+      pointer.isTap = false;
+    }
     const other = [...this.pointers].find(([id]) => id !== event.pointerId)?.[1];
     const [dx, dy] = [x - pointer.x, y - pointer.y];
     if (other) {
@@ -201,6 +284,7 @@ export class Viewer {
   }
 
   private onKey(event: KeyboardEvent) {
+    if (this.tool?.key(event)) return event.preventDefault();
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const { width, height } = this.camera;
     switch (event.key) {

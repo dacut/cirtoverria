@@ -232,6 +232,11 @@ impl Editing {
         now.set_unsaved(edited, files);
     }
 
+    /// The project as it is now.
+    pub(crate) fn document(&self) -> Arc<Document> {
+        self.now.document.clone()
+    }
+
     /// The files with changes that are not saved.
     pub(crate) fn edited(&self) -> &EditedFiles {
         &self.now.unsaved.files

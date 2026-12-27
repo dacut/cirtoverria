@@ -216,7 +216,7 @@ impl Task {
             error,
             editing,
         };
-        task.state.send_replace(State::Open(task.latest.clone()));
+        task.share();
         task.keep_unsaved().await;
         Ok(task)
     }
@@ -316,6 +316,8 @@ impl Task {
             (self.error, self.is_outdated) = before;
             return Err(error);
         }
+        // The drawings can be the same even if something else is not.
+        self.share();
         // As long as projects are refused, viewers see the last one that was not, so what could be
         // read stays that.
         self.read = read;
@@ -357,7 +359,13 @@ impl Task {
 
     fn send(&mut self, next: Revision) {
         self.latest = Arc::new(next);
-        self.state.send_replace(State::Open(self.latest.clone()));
+        self.share();
+    }
+
+    /// Lets others see what there is now.
+    fn share(&self) {
+        let document = self.editing.as_ref().map(Editing::document);
+        self.state.send_replace(State::Open(self.latest.clone(), document));
     }
 
     fn revision(&self) -> u64 {
@@ -469,8 +477,10 @@ impl Task {
             match self.next_revision(view).await {
                 Ok(next) => {
                     self.write_recovery().await;
-                    if let Some(next) = next {
-                        self.send(next);
+                    match next {
+                        Some(next) => self.send(next),
+                        // Such as if it is about a field that is hidden.
+                        None => self.share(),
                     }
                 }
                 Err(error) => {

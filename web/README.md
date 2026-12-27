@@ -5,6 +5,11 @@ The page that `cva-server` serves: a list of projects, and a viewer that follows
 | File                           | What it does                                                            |
 | ------------------------------ | ----------------------------------------------------------------------- |
 | `src/app.ts`                   | The page                                                                |
+| `src/properties.ts`            | The fields and the text of what is selected                             |
+| `src/editor.ts`                | Selecting, dragging, and drawing wires                                  |
+| `src/pick.ts`, `src/snap.ts`   | Find what is at a place, and where wires can start and end              |
+| `src/overlay.ts`               | What is selected or half done, as drawings in front of the sheet        |
+| `src/dom.ts`                   | Makes parts of the page                                                 |
 | `src/viewer.ts`                | Shows a drawing in an element of any page, to look around in            |
 | `src/client.ts`                | Follows a project on the server, and connects again when that is needed |
 | `src/protocol.ts`              | What the server sends, as `crates/cva-protocol` has it                |
@@ -13,6 +18,25 @@ The page that `cva-server` serves: a list of projects, and a viewer that follows
 | `src/renderer.ts`              | Draws those with WebGL2                                                 |
 
 What a design means is up to the server. This only draws what it gets.
+
+## Editing
+
+If the server lets the user edit, schematics can be changed. The server does the work: this sends it
+commands, and shows what it expects of them until the answer is there.
+
+| To                | Do this                                                                        |
+| ----------------- | ------------------------------------------------------------------------------ |
+| Select            | Click, or drag a box. To the left, the box also selects what it only touches   |
+| Add to that       | Hold Shift or Ctrl                                                             |
+| Move              | Drag, or press the arrow keys. Wires stay connected                            |
+| Delete            | Delete                                                                         |
+| Draw a wire       | W, then click at each corner. It ends at a pin or wire, or with a second click |
+| Stop or go back   | Escape                                                                         |
+| Undo and do again | Ctrl+Z and Ctrl+Shift+Z                                                        |
+| Save              | Ctrl+S                                                                         |
+| Look around       | Drag with the middle button or a finger, or turn the wheel                     |
+
+On a Mac, the command key does the same as Ctrl.
 
 ## Working on it
 
@@ -40,4 +64,9 @@ Tests of the formats read the same example files as the tests in Rust, so the tw
   solid, and arcs have few corners.
 - The page does not react while it prepares a drawing, which takes up to a second or two for the
   largest boards.
+- While something is dragged, the wires at it are only drawn where they were.
+- Fields and pins cannot be selected on their own, so a field moves with its symbol, and cells of
+  tables cannot be changed.
+- If somebody else changes a field that the drawing does not show, the properties only have that
+  after something else changes.
 - Boards are always seen from the front, and all layers are shown at first.

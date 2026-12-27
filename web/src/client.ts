@@ -2,8 +2,10 @@
 
 import {
   type ClientMessage,
+  type Command,
   type ErrorInfo,
   INSTANCE_HEADER,
+  type ItemInfo,
   PROTOCOL_VERSION,
   type Position,
   type ProjectEntry,
@@ -63,20 +65,33 @@ async function request(network: Network, path: string, parameters: Record<string
 }
 
 /** Fails if the server is of another version. */
-async function checkSession(network: Network) {
+async function fetchSession(network: Network): Promise<SessionInfo> {
   const session = (await (await request(network, "/api/session")).json()) as SessionInfo;
   if (session.protocolVersion !== PROTOCOL_VERSION) {
     throw new Error("The server is of another version than this page. Load the page again.");
   }
+  return session;
+}
+
+/** A random UUID. Browsers only have a function for that on pages with HTTPS. */
+export function randomId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
 }
 
 export async function fetchProjects(network = BROWSER): Promise<ProjectEntry[]> {
-  await checkSession(network);
+  await fetchSession(network);
   return (await (await request(network, "/api/projects")).json()) as ProjectEntry[];
 }
 
 /** What a {@link ProjectClient} tells its user. */
 export interface ProjectEvents {
+  /** What the user is allowed to do. This comes before all else, and after each connection. */
+  permissions(permissions: readonly string[]): void;
+
   /** Something about the project other than its drawings changed. */
   project(info: ProjectInfo): void;
 
@@ -93,6 +108,13 @@ export interface ProjectEvents {
   drawingProblem(id: string, problem: string): void;
 }
 
+/** A command without an answer. */
+interface Pending {
+  readonly message: ClientMessage & { type: "command" };
+  readonly resolve: () => void;
+  readonly reject: (error: Error) => void;
+}
+
 interface KeptDrawing {
   scene: Scene;
   position: Position;
@@ -103,6 +125,11 @@ export class ProjectClient {
   private readonly path: string;
   private readonly events: ProjectEvents;
   private readonly network: Network;
+
+  /** Whose commands these are, for undo. */
+  private readonly author: string;
+  /** By ID, the oldest first. */
+  private readonly pending = new Map<string, Pending>();
 
   private info: ProjectInfo | null = null;
   /** The revision that the last request for the project is for. */
@@ -125,7 +152,9 @@ export class ProjectClient {
   /** Whether to load the drawing once more if that fails. */
   private triesAgain = false;
 
-  constructor(path: string, events: ProjectEvents, network = BROWSER) {
+  /** With the same `author` as before, the user can still undo what they did before. */
+  constructor(path: string, events: ProjectEvents, author = randomId(), network = BROWSER) {
+    this.author = author;
     this.path = path;
     this.events = events;
     this.network = network;
@@ -159,8 +188,39 @@ export class ProjectClient {
     else void this.load(current);
   }
 
+  /**
+   * Has the server do something. Fails with what it says if it refuses. By the time that this is
+   * done, {@link ProjectEvents.drawing} was called with what changed in the drawing that is shown,
+   * unless that has to be loaded again.
+   *
+   * If there is no connection, or it is lost, this waits for the next one.
+   */
+  run(command: Command): Promise<void> {
+    const id = randomId();
+    const message = { type: "command", id, author: this.author, command } as const;
+    return new Promise((resolve, reject) => {
+      if (this.isClosed) return reject(new Error("The project was closed."));
+      this.pending.set(id, { message, resolve, reject });
+      this.send(message);
+    });
+  }
+
+  /** What there is to know about an item, or `null` if it is not there. */
+  async item(drawing: string, item: string): Promise<ItemInfo | null> {
+    try {
+      const parameters = { project: this.path, drawing, item };
+      const response = await request(this.network, "/api/item", parameters);
+      return (await response.json()) as ItemInfo;
+    } catch (error) {
+      if (error instanceof ServerError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   close() {
     this.isClosed = true;
+    for (const { reject } of this.pending.values()) reject(new Error("The project was closed."));
+    this.pending.clear();
     this.request++;
     clearTimeout(this.timer);
     clearInterval(this.signs);
@@ -169,10 +229,11 @@ export class ProjectClient {
 
   private async connect() {
     try {
-      await checkSession(this.network);
+      const { permissions } = await fetchSession(this.network);
       // Unlike this, a WebSocket would not say why it failed.
       const info = await this.fetchInfo();
       if (this.isClosed) return;
+      this.events.permissions(permissions);
       this.showInfo(info);
     } catch (error) {
       this.connectLater(messageOf(error));
@@ -189,6 +250,8 @@ export class ProjectClient {
       this.events.connection(true, null);
       this.watch();
       this.retry();
+      // What came of these is not known. The server does not do anything twice.
+      for (const { message } of this.pending.values()) this.send(message);
       // To follow a drawing again from where it is changes nothing.
       this.signs = setInterval(() => this.watch(), SIGN_OF_LIFE);
     };
@@ -245,9 +308,13 @@ export class ProjectClient {
         this.isLoading = false;
         this.events.drawing(message.drawing, null);
         return;
-      // This sends no commands yet.
       case "done":
+        this.pending.get(message.id)?.resolve();
+        this.pending.delete(message.id);
+        return;
       case "rejected":
+        this.pending.get(message.id)?.reject(new Error(message.error));
+        this.pending.delete(message.id);
         return;
     }
   }

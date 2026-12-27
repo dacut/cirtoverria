@@ -1,34 +1,38 @@
 /** The page: a list of projects, or one of them. */
 
-import { ProjectClient, fetchProjects, messageOf } from "./client.ts";
-import type { DrawingInfo, ProjectInfo, SheetInfo } from "./protocol.ts";
+import { ProjectClient, fetchProjects, messageOf, randomId } from "./client.ts";
+import { button, element } from "./dom.ts";
+import { Editor } from "./editor.ts";
+import { Properties } from "./properties.ts";
+import type { Command, DrawingInfo, Edit, ProjectInfo, SheetInfo } from "./protocol.ts";
 import type { Layer, Scene } from "./scene.ts";
 import { DARK, LIGHT, Viewer } from "./viewer.ts";
 
 const TITLE = "kanga-ecad";
-
-type Child = Node | string;
-
-/** Text goes in as text, whatever is in it. */
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  properties: Partial<HTMLElementTagNameMap[K]> = {},
-  ...children: Child[]
-): HTMLElementTagNameMap[K] {
-  const created = Object.assign(document.createElement(tag), properties);
-  created.append(...children);
-  return created;
-}
-
-function button(label: string, title: string, onclick: () => void): HTMLButtonElement {
-  return element("button", { type: "button", title, ariaLabel: title, onclick }, label);
-}
 
 /** The address of a project, or of one of its drawings. */
 function address(project: string, drawing?: string): string {
   const parameters = new URLSearchParams({ project });
   if (drawing !== undefined) parameters.set("drawing", drawing);
   return `?${parameters}`;
+}
+
+/**
+ * An ID for what the user does to a project in this tab. It stays when the page is loaded again, so
+ * that they can still undo what they did before.
+ */
+function authorOf(project: string): string {
+  const key = `author ${project}`;
+  try {
+    const known = sessionStorage.getItem(key);
+    if (known !== null) return known;
+    const author = randomId();
+    sessionStorage.setItem(key, author);
+    return author;
+  } catch {
+    // The user can forbid pages to store anything.
+    return randomId();
+  }
 }
 
 async function showProjects() {
@@ -56,6 +60,9 @@ class ProjectPage {
   private readonly project: string;
   private readonly client: ProjectClient;
   private readonly viewer: Viewer;
+  private readonly editor: Editor;
+  private permissions: readonly string[] = [];
+  private isSaving = false;
 
   private info: ProjectInfo | null = null;
   /** The drawing that the user asked for, or `null` for whatever there is. */
@@ -70,10 +77,51 @@ class ProjectPage {
   /** The names of the layers that are not shown, for each kind of drawing. */
   private readonly hidden = { sheet: new Set<string>(), board: new Set<string>() };
 
+  /** What the viewer is in. */
+  private readonly drawing = element("div", { className: "drawing" });
   private readonly name = element("h1");
   private readonly connection = element("span", { className: "connection", role: "status" });
   private readonly connectionProblem = element("p", { hidden: true });
   private readonly projectError = element("p", { hidden: true });
+  /** Why something that the user did was not possible. */
+  private readonly editProblem = element("p", { hidden: true, role: "alert" });
+  private readonly conflictText = element("p");
+  private readonly conflicts = element(
+    "div",
+    { className: "conflicts", hidden: true },
+    this.conflictText,
+    button("Overwrite", "Save, and lose what others changed in these files", () => {
+      void this.save(this.info?.conflicts ?? []);
+    }),
+    button("Discard mine", "Lose all changes here that are not saved", () => this.discard()),
+  );
+  private readonly wireButton = button("Wire", "Draw wires (W)", () => {
+    this.editor.mode = this.editor.mode === "wire" ? "select" : "wire";
+    this.viewer.focus();
+  });
+  private readonly saveButton = button("Save", "Save the project (Ctrl+S)", () => void this.save());
+  private readonly discardButton = button("Discard", "Lose all changes that are not saved", () =>
+    this.discard(),
+  );
+  private readonly sheetTools = element(
+    "span",
+    { className: "tools", hidden: true },
+    this.wireButton,
+    button("Delete", "Delete what is selected (Delete)", () => this.editor.deleteSelected()),
+  );
+  private readonly projectTools = element(
+    "span",
+    { className: "tools", hidden: true },
+    button("Undo", "Undo (Ctrl+Z)", () => void this.run({ type: "undo" })),
+    button("Redo", "Do again (Ctrl+Shift+Z)", () => void this.run({ type: "redo" })),
+    this.saveButton,
+    this.discardButton,
+  );
+  private readonly properties = new Properties({
+    load: (item) => (this.shown ? this.client.item(this.shown.id, item) : Promise.resolve(null)),
+    edit: (edit) => this.runEdit(edit),
+    problem: (error) => this.showEditProblem(messageOf(error)),
+  });
   private readonly problemCount = element("summary");
   private readonly problemList = element("ul");
   private readonly problems = element(
@@ -122,7 +170,6 @@ class ProjectPage {
   constructor(project: string, chosen: string | null) {
     this.project = project;
     this.chosen = chosen;
-    const drawing = element("div", { className: "drawing" });
     const page = element(
       "div",
       { className: "project" },
@@ -132,6 +179,8 @@ class ProjectPage {
         element("a", { href: "?" }, "Projects"),
         this.name,
         this.connection,
+        this.sheetTools,
+        this.projectTools,
         button("−", "Zoom out", () => this.viewer.zoom(1 / 1.25)),
         button("+", "Zoom in", () => this.viewer.zoom(1.25)),
         button("Fit", "Show all of the drawing", () => this.viewer.fit()),
@@ -141,10 +190,12 @@ class ProjectPage {
         { className: "notices" },
         this.connectionProblem,
         this.projectError,
+        this.conflicts,
+        this.editProblem,
         this.problems,
       ),
-      element("aside", {}, this.drawings, this.layers),
-      element("main", {}, drawing, this.message),
+      element("aside", {}, this.drawings, this.layers, this.properties.element),
+      element("main", {}, this.drawing, this.message),
     );
     document.body.replaceChildren(page);
     this.say("Opening the project…");
@@ -156,15 +207,101 @@ class ProjectPage {
       else this.select(parameters.get("drawing"));
     });
 
-    this.viewer = new Viewer(drawing);
-    this.client = new ProjectClient(project, {
-      project: (info) => this.onProject(info),
-      drawing: (id, scene) => this.onDrawing(id, scene),
-      connection: (isLive, problem) => this.onConnection(isLive, problem),
-      drawingProblem: (id, problem) => {
+    this.viewer = new Viewer(this.drawing);
+    this.editor = new Editor({
+      edit: (edit) => this.runEdit(edit),
+      overlays: (overlays) => this.viewer.setOverlays(overlays),
+      selection: (ids) => this.properties.select(ids),
+      mode: (mode) => this.wireButton.setAttribute("aria-pressed", String(mode === "wire")),
+    });
+    addEventListener("keydown", (event) => this.onKey(event));
+    const events = {
+      permissions: (permissions: readonly string[]) => {
+        this.permissions = permissions;
+      },
+      project: (info: ProjectInfo) => this.onProject(info),
+      drawing: (id: string, scene: Scene | null) => this.onDrawing(id, scene),
+      connection: (isLive: boolean, problem: string | null) => this.onConnection(isLive, problem),
+      drawingProblem: (id: string, problem: string) => {
         if (id === this.wanted) this.say(problem, () => this.client.retry());
       },
-    });
+    };
+    this.client = new ProjectClient(project, events, authorOf(project));
+  }
+
+  /** Has the server do something, and tells the user if it refuses. Gives whether it did it. */
+  private async run(command: Command): Promise<boolean> {
+    try {
+      await this.client.run(command);
+      this.showEditProblem(null);
+      void this.properties.refresh();
+      return true;
+    } catch (error) {
+      this.showEditProblem(messageOf(error));
+      return false;
+    }
+  }
+
+  /** Changes the sheet that is shown. Fails if the server refuses. */
+  private async runEdit(edit: Edit) {
+    const drawing = this.shown?.id;
+    if (drawing === undefined || !(await this.run({ type: "edit", drawing, edit }))) {
+      throw new Error("The sheet was not changed.");
+    }
+  }
+
+  private showEditProblem(problem: string | null) {
+    this.editProblem.hidden = problem === null;
+    this.editProblem.textContent = problem && `That did not work: ${problem}.`;
+  }
+
+  private async save(overwrite: readonly string[] = []) {
+    if (this.isSaving) return;
+    this.isSaving = true;
+    this.showSaving();
+    // What the user is still writing in a field is only sent when they leave it.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    await this.run({ type: "save", overwrite });
+    this.isSaving = false;
+    this.showSaving();
+  }
+
+  private discard() {
+    const count = this.info?.unsaved.length ?? 0;
+    const files = count === 1 ? "one file" : `${count} files`;
+    const question = `Lose the changes to ${files} that are not saved, whoever made them?`;
+    if (count > 0 && confirm(question)) void this.run({ type: "discard" });
+  }
+
+  private showSaving() {
+    const { unsaved = [], conflicts = [] } = this.info ?? {};
+    this.projectTools.hidden = !this.permissions.includes("edit");
+    this.saveButton.textContent = this.isSaving ? "Saving…" : "Save";
+    this.saveButton.disabled = this.isSaving || unsaved.length === 0;
+    this.discardButton.disabled = this.isSaving || unsaved.length === 0;
+    this.saveButton.classList.toggle("unsaved", unsaved.length > 0);
+    this.conflicts.hidden = conflicts.length === 0;
+    this.conflictText.textContent =
+      `Somebody else has changed ${conflicts.join(", ")}, for example with KiCad. ` +
+      "Your changes cannot be saved without losing theirs.";
+  }
+
+  /** Shortcuts that work wherever the keyboard's focus is. */
+  private onKey(event: KeyboardEvent) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || this.projectTools.hidden) return;
+    const key = event.key.toLowerCase();
+    // The browser undoes what is written in a field.
+    const isWriting = (event.target as Element).matches("input:not([type=checkbox]), textarea");
+    if (key === "s" && !event.shiftKey) {
+      if (!this.saveButton.disabled || isWriting) void this.save();
+    } else if (key === "z" && !isWriting) {
+      void this.run({ type: event.shiftKey ? "redo" : "undo" });
+    } else if (key === "y" && !isWriting) {
+      void this.run({ type: "redo" });
+    } else {
+      return;
+    }
+    event.preventDefault();
   }
 
   /** Covers the drawing with a message, or shows the drawing. */
@@ -193,6 +330,8 @@ class ProjectPage {
     this.problems.hidden = count === 0;
     this.problemCount.textContent = count === 1 ? "1 problem" : `${count} problems`;
     this.problemList.replaceChildren(...info.problems.map((text) => element("li", {}, text)));
+    this.showSaving();
+    void this.properties.refresh();
     this.listDrawings(info.drawings);
     // Not another one just because it is the first now.
     this.show(this.chosen ?? this.find(this.wanted)?.id ?? null);
@@ -291,12 +430,18 @@ class ProjectPage {
   private showScene() {
     const before = this.shown;
     this.shown = this.find(this.sceneId) ?? null;
+    const isEditable = this.shown?.kind === "sheet" && this.permissions.includes("edit");
+    this.sheetTools.hidden = !isEditable;
+    this.viewer.tool = isEditable ? this.editor : null;
+    this.drawing.classList.toggle("editable", isEditable);
     if (this.shown && this.shown.id === before?.id) {
       this.viewer.update(this.picture());
     } else if (this.shown) {
       this.viewer.hideLayers(this.hiddenLayers());
       this.viewer.show(this.picture());
     }
+    this.editor.show(isEditable ? this.scene : null, this.shown?.id !== before?.id);
+    void this.properties.refresh();
     this.listLayers();
   }
 

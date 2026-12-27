@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
@@ -67,9 +67,10 @@ async function expectDrawings(expected: string) {
 }
 
 /** Starts the server, on the same port as before if there was one. */
-async function serve() {
+async function serve(isEditable = false) {
   const listen = address ? new URL(address).host : "127.0.0.1:0";
-  server = spawn(program, ["--listen", listen, "--web", join(web, "dist"), directory], {
+  const edit = isEditable ? ["--edit", join(directory, ".unsaved")] : [];
+  server = spawn(program, ["--listen", listen, "--web", join(web, "dist"), ...edit, directory], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   address = await new Promise<string>((resolve, reject) => {
@@ -465,3 +466,137 @@ test("problems are shown", async () => {
   await page.getByText("1 problem").click();
   await page.getByText("none.kicad_sch").first().waitFor();
 });
+
+/** Runs a test with a server that lets everybody edit. */
+async function withEditing(work: () => Promise<void>) {
+  await stop();
+  rmSync(join(directory, ".unsaved"), { force: true, recursive: true });
+  await serve(true);
+  try {
+    await work();
+  } finally {
+    await stop();
+    await serve();
+  }
+}
+
+/** Where a place in millimeters is in the window. */
+async function placeOf(x: number, y: number): Promise<[number, number]> {
+  const box = (await page.locator(".drawing").boundingBox())!;
+  const place = placeInDrawing(box, x, y);
+  return [box.x + place.x, box.y + place.y];
+}
+
+async function click(x: number, y: number) {
+  await page.mouse.click(...(await placeOf(x, y)));
+}
+
+async function drag(from: [number, number], to: [number, number]) {
+  await page.mouse.move(...(await placeOf(...from)));
+  await page.mouse.down();
+  await page.mouse.move(...(await placeOf(...to)), { steps: 5 });
+  await page.mouse.up();
+}
+
+const SELECTED = [0, 110, 230];
+const read = () => readFileSync(join(directory, "demo/demo.kicad_sch"), "utf8");
+const save = () => page.getByRole("button", { name: "Save the project (Ctrl+S)" });
+
+test("things are moved, deleted, undone, and saved", () =>
+  withEditing(async () => {
+    await open();
+    assert.equal(await save().isDisabled(), true);
+    await click(100, 50);
+    await expectColor(100, 50, SELECTED);
+    // By 20 steps of the grid.
+    await drag([100, 50], [100, 75.4]);
+    await expectColor(100, 75.4, SELECTED);
+    await expectColor(100, 50, PAGE);
+    await page.keyboard.press("Escape");
+    await expectColor(100, 75.4, RED);
+    assert.ok(!read().includes("75.4"));
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(() => !document.querySelector(".unsaved"));
+    assert.match(read(), /\(xy 20 75\.4\)/);
+
+    // After the page was loaded again, it can still be undone.
+    await page.reload();
+    await page.locator(".message").waitFor({ state: "hidden" });
+    await page.keyboard.press("Control+z");
+    await expectColor(100, 50, RED);
+    assert.equal(await save().isEnabled(), true);
+    await click(100, 50);
+    await page.keyboard.press("Delete");
+    await expectColor(100, 50, PAGE);
+    page.once("dialog", (dialog) => void dialog.accept());
+    await page.getByRole("button", { name: "Lose all changes that are not saved" }).click();
+    await expectColor(100, 75.4, RED);
+    assert.equal(await save().isDisabled(), true);
+    expectNoErrors();
+  }));
+
+test("wires are drawn", () =>
+  withEditing(async () => {
+    await open();
+    await page.keyboard.press("Tab");
+    await page.getByRole("button", { name: "Draw wires (W)" }).click();
+    await click(50.8, 101.6);
+    await click(76.2, 101.6);
+    await click(76.2, 101.6);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector(".unsaved"));
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(() => !document.querySelector(".unsaved"));
+    assert.match(read(), /\(xy 50\.8 101\.6\)\s*\(xy 76\.2 101\.6\)/);
+    expectNoErrors();
+  }));
+
+test("properties are changed", () =>
+  withEditing(async () => {
+    await open();
+    // In the box of the sheet.
+    await click(215, 110);
+    const properties = page.locator(".properties");
+    await properties.getByRole("heading", { name: "Sheet" }).waitFor();
+    const name = properties.getByLabel("Sheetname");
+    assert.equal(await name.inputValue(), "Child <b>");
+    await name.fill("Power");
+    await name.press("Enter");
+    await page.getByRole("link", { name: "Power" }).waitFor();
+
+    // A field that nobody sees in the drawing.
+    await properties.getByLabel("Name of a new field").fill("Note");
+    await properties.getByRole("button", { name: "Add a field" }).click();
+    await properties.getByLabel("Note", { exact: true }).fill("x");
+    await page.keyboard.press("Control+s");
+    await page.waitForFunction(() => !document.querySelector(".unsaved"));
+    assert.match(read(), /"Note" "x"/);
+
+    // What the server refuses is not shown any longer.
+    await name.fill("");
+    await name.press("Enter");
+    await page.getByText("a sheet needs a name").waitFor();
+    await page.waitForFunction(() => {
+      const [input] = document.querySelectorAll<HTMLInputElement>(".properties input");
+      return input?.value === "Power";
+    });
+    expectNoErrors();
+  }));
+
+test("conflicts are for the user to decide", () =>
+  withEditing(async () => {
+    await open();
+    await drag([100, 50], [100, 75.4]);
+    await expectColor(100, 75.4, SELECTED);
+    write("demo.kicad_sch", schematic(1, 150, child));
+    const conflict = page.locator(".conflicts");
+    await conflict.waitFor();
+    assert.match(await conflict.innerText(), /demo\/demo\.kicad_sch/);
+    await page.getByRole("button", { name: "Save the project" }).click();
+    await page.getByText("somebody else has changed these files").waitFor();
+    assert.ok(read().includes("(xy 20 150)"));
+    await conflict.getByRole("button", { name: "Save, and lose" }).click();
+    await conflict.waitFor({ state: "hidden" });
+    assert.match(read(), /\(xy 20 75\.4\)/);
+    expectNoErrors();
+  }));

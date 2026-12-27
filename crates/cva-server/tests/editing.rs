@@ -9,8 +9,8 @@ use {
     cva_kicad_project::{FileError, FileErrorKind},
     cva_kicad_schematic::{Item, Schematic},
     cva_protocol::{
-        ClientMessage, Command, Edit, NewItem, Permission, Position, ProjectInfo, SceneUpdate,
-        ServerMessage, SessionInfo,
+        ClientMessage, Command, Edit, ItemInfo, NewItem, Permission, Position, ProjectInfo,
+        SceneUpdate, ServerMessage, SessionInfo,
     },
     cva_scene::{Scene, SceneChange},
     cva_server::{RecoveryStore, ServerOptions, router},
@@ -1102,4 +1102,47 @@ async fn a_storage_that_is_gone_for_some_time() {
     assert_eq!(client.info().await.unsaved, [ROOT]);
     client.run(save()).await.unwrap();
     assert_eq!(stored_height(&*storage, ROOT, 1).await, Some(101));
+}
+
+/// What a viewer shows of an item is as the last edit left it.
+#[tokio::test]
+async fn details_of_items() {
+    let storage = two_sheets();
+    let label = r#"(global_label "A" (shape input) (at 0 0 0) (effects (font (size 1.27 1.27)))
+        (uuid "00000000-0000-0000-0000-0000000004aa")) (sheet_instances"#;
+    storage.insert(CHILD, schematic(&[10]).replace("(sheet_instances", label));
+    let server = router(storage.clone(), editable(&directory("details")));
+    let address = listen(server.clone()).await;
+    let child = child_drawing();
+    let mut client = Client::new(&server, &address, &child, 1).await;
+    let (label, sheet) = (id(0x4aa), id(9));
+    let path = |drawing: &str, item: &str| {
+        format!("/api/item?project={PROJECT}&drawing={drawing}&item={item}")
+    };
+    let info: ItemInfo = get(&server, &path(&child, &label)).await;
+    assert_eq!((info.kind.as_str(), info.text.as_deref()), ("label", Some("A")));
+    let set_text = Edit::SetText { item: label.clone(), text: "B".to_owned() };
+    client.run(edit(&child, set_text)).await.unwrap();
+    let value = Some("x".to_owned());
+    let set_field = Edit::SetField { item: label.clone(), name: "Note".to_owned(), value };
+    let revision = client.run(edit(&child, set_field)).await.unwrap();
+    let info: ItemInfo = get(&server, &path(&child, &label)).await;
+    assert_eq!((info.position.revision, info.text.as_deref()), (revision, Some("B")));
+    let has_note = info.fields.iter().any(|f| (&*f.name, &*f.value) == ("Note", "x"));
+    assert!(has_note, "{:?}", info.fields);
+
+    let info: ItemInfo = get(&server, &path(ROOT, &sheet)).await;
+    let names: Vec<_> = info.fields.iter().map(|field| field.name.as_str()).collect();
+    assert_eq!((info.kind.as_str(), names), ("sheet", vec!["Sheetname", "Sheetfile"]));
+    for (item, status) in [(label.as_str(), 404), ("x", 400)] {
+        assert_eq!(request(&server, &path(ROOT, item), "localhost").await.status(), status);
+    }
+    // Without a place for what is not saved, only the drawings are there.
+    let server = router(storage, options());
+    let response = request(&server, &path(ROOT, &sheet), "localhost").await;
+    assert_eq!(response.status(), 404);
+}
+
+fn id(number: u16) -> String {
+    format!("00000000-0000-0000-0000-00000000{number:04x}")
 }

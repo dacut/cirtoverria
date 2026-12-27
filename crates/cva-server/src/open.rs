@@ -8,6 +8,7 @@ use {
         task::{self, Work},
     },
     axum::{body::Bytes, http::StatusCode},
+    cva_kicad_edit::Document,
     cva_live::LiveProject,
     cva_storage::{Storage, check_path, is_project},
     std::{
@@ -50,7 +51,11 @@ struct Listed {
 #[derive(Clone)]
 pub(crate) enum State {
     Loading,
-    Open(Arc<Revision>),
+
+    /// The latest revision, and the project that can be edited, if so. That can change in ways that
+    /// nobody sees in the drawings.
+    Open(Arc<Revision>, Option<Arc<Document>>),
+
     Failed(ApiError),
 }
 
@@ -174,8 +179,13 @@ impl OpenProject {
     /// The latest revision that there is. It takes memory for as long as it is kept, so nobody
     /// should while waiting for something.
     pub(crate) fn latest(&mut self) -> Arc<Revision> {
+        self.latest_with_document().0
+    }
+
+    /// The same, with the project that can be edited, if so.
+    pub(crate) fn latest_with_document(&mut self) -> (Arc<Revision>, Option<Arc<Document>>) {
         match &*self.state.borrow_and_update() {
-            State::Open(latest) => latest.clone(),
+            State::Open(latest, document) => (latest.clone(), document.clone()),
             State::Loading | State::Failed(_) => unreachable!("a project that was open stays so"),
         }
     }

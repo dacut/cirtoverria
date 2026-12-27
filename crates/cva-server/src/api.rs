@@ -1,7 +1,7 @@
 //! Ordinary requests.
 
 use {
-    crate::{Server, error::ApiError, open::OpenProject},
+    crate::{Server, error::ApiError, item::item_info, open::OpenProject},
     axum::{
         Json,
         body::Bytes,
@@ -12,8 +12,8 @@ use {
     },
     cva_live::LiveProject,
     cva_protocol::{
-        DrawingInfo, DrawingKind, INSTANCE_HEADER, PROTOCOL_VERSION, Permission, Position,
-        ProjectEntry, ProjectInfo, REVISION_HEADER, SessionInfo,
+        DrawingInfo, DrawingKind, INSTANCE_HEADER, ItemInfo, PROTOCOL_VERSION, Permission,
+        Position, ProjectEntry, ProjectInfo, REVISION_HEADER, SessionInfo,
     },
     serde::{Deserialize, Serialize},
     std::io,
@@ -28,6 +28,13 @@ pub(crate) struct ProjectQuery {
 pub(crate) struct SceneQuery {
     project: String,
     drawing: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ItemQuery {
+    project: String,
+    drawing: String,
+    item: String,
 }
 
 /// The parameters of a request.
@@ -140,6 +147,18 @@ pub(crate) async fn scene(
         (REVISION_HEADER, revision.to_string()),
     ];
     Ok((headers, Bytes::from_owner(drawing.scene().clone())).into_response())
+}
+
+pub(crate) async fn item(
+    State(server): State<Server>,
+    query: Parameters<ItemQuery>,
+) -> Result<Json<ItemInfo>, ApiError> {
+    let ItemQuery { project, drawing, item } = parameters(query)?;
+    let (latest, document) = server.projects.open(&project).await?.latest_with_document();
+    let Some(document) = document else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "nothing can be edited here"));
+    };
+    item_info(document.project(), &latest.live, &drawing, &item).map(Json)
 }
 
 pub(crate) fn position(position: cva_live::Position) -> Position {

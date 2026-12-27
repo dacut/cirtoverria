@@ -68,6 +68,10 @@
 //! that is dragged away, it leaves a dot. If it is put there, it joins them as well, and there is a
 //! dot if KiCad's editor would add one, which is not so for no-connect markers.
 //!
+//! A wire that gets longer bends where it runs into less that it is not connected to. If there is
+//! something at both places where it can bend, it does connect to that, as nothing looks for a way
+//! around it.
+//!
 //! # Limits
 //!
 //! - Symbols, labels, and sheets can be changed, moved, and deleted, but not added yet.

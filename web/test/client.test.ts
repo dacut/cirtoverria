@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
-import { type Network, ProjectClient, fetchProjects } from "../src/client.ts";
+import { type Network, ProjectClient, fetchProjects, randomId } from "../src/client.ts";
 import type { ClientMessage, ProjectInfo, ServerMessage } from "../src/protocol.ts";
 import type { Scene } from "../src/scene.ts";
 
@@ -75,6 +75,10 @@ class FakeServer implements Network {
     if (path === "/api/session") {
       return Response.json({ protocolVersion: this.version, permissions: ["view"] });
     }
+    if (path.startsWith("/api/item")) {
+      if (!path.endsWith("item=x")) return Response.json({ error: "none" }, { status: 404 });
+      return Response.json({ instance: "i", revision: 1, kind: "wire", text: null, fields: [] });
+    }
     if (path.startsWith("/api/projects")) return Response.json([{ path: PROJECT, name: "demo" }]);
     if (path.startsWith("/api/project?")) return Response.json(this.project);
     if (this.sceneError) return Response.json({ error: this.sceneError }, { status: 503 });
@@ -113,13 +117,14 @@ function start(context: TestContext, server: FakeServer) {
   context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const seen: Seen = { projects: 0, drawings: [], connections: [], problems: [] };
   const events = {
+    permissions: (permissions: readonly string[]) => assert.deepEqual(permissions, ["view"]),
     project: () => void seen.projects++,
     drawing: (id: string, scene: Scene | null) => void seen.drawings.push([id, scene]),
     connection: (isLive: boolean, problem: string | null) =>
       void seen.connections.push([isLive, problem]),
     drawingProblem: (_: string, problem: string) => void seen.problems.push(problem),
   };
-  return { client: new ProjectClient(PROJECT, events, server), seen };
+  return { client: new ProjectClient(PROJECT, events, "me", server), seen };
 }
 
 const watch = (drawing: string, revision: number) => ({
@@ -413,4 +418,64 @@ test("a quiet connection is used now and then, so that its loss is noticed", asy
   client.close();
   context.mock.timers.tick(60_000);
   assert.deepEqual(server.socket.sent, [watch("a", 3)]);
+});
+
+test("commands are answered, and sent again with another connection", async (context) => {
+  const server = new FakeServer();
+  const { client } = start(context, server);
+  client.follow("a");
+  const results: string[] = [];
+  const run = (name: string) =>
+    client.run({ type: "undo" }).then(
+      () => results.push(`${name} done`),
+      (error: Error) => results.push(`${name}: ${error.message}`),
+    );
+  // This waits for the connection.
+  void run("first");
+  await settle();
+  server.socket.open();
+  void run("second");
+  void run("third");
+  const commands = () => server.socket.sent.filter((message) => message.type === "command");
+  const [first, second, third] = commands();
+  assert.ok(first && second && third);
+  assert.deepEqual(first, {
+    type: "command",
+    id: first.id,
+    author: "me",
+    command: { type: "undo" },
+  });
+  server.socket.tell({ type: "rejected", id: second.id, error: "no" });
+  server.socket.tell({ type: "done", id: first.id, revision: 2 });
+  await settle();
+  assert.deepEqual(results, ["second: no", "first done"]);
+
+  server.socket.close();
+  context.mock.timers.tick(1000);
+  await settle();
+  server.socket.open();
+  // It is the same command, and comes after the drawing is followed.
+  assert.deepEqual(server.socket.sent, [watch("a", 1), third]);
+  server.socket.tell({ type: "done", id: third.id, revision: 3 });
+  void run("fourth");
+  client.close();
+  void run("fifth");
+  await settle();
+  const closed = "The project was closed.";
+  assert.deepEqual(results.slice(2), ["third done", `fourth: ${closed}`, `fifth: ${closed}`]);
+});
+
+test("details of items are there, or not", async (context) => {
+  const { client } = start(context, new FakeServer());
+  assert.equal((await client.item("a", "x"))?.kind, "wire");
+  assert.equal(await client.item("a", "y"), null);
+  client.close();
+});
+
+test("random IDs are UUIDs", () => {
+  const ids = Array.from({ length: 100 }, randomId);
+  for (const id of ids) {
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  }
+  assert.equal(new Set(ids).size, 100);
 });

@@ -49,8 +49,34 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+button:disabled {
+  color: var(--quiet);
+  opacity: 0.6;
+  cursor: default;
+}
+
+button[aria-pressed="true"],
+button.unsaved:enabled {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+button:hover:enabled {
   background: var(--hover);
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+input:read-only {
+  color: var(--quiet);
 }
 
 /* The list of projects. */
@@ -95,6 +121,7 @@ button:hover {
 .project > header {
   grid-area: header;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 6px 12px;
@@ -139,6 +166,17 @@ button:hover {
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
   overflow-wrap: anywhere;
+}
+
+.notices .conflicts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.notices .conflicts p {
+  margin: 0;
 }
 
 .notices ul {
@@ -241,6 +279,42 @@ button:hover {
   border-radius: 2px;
 }
 
+.tools {
+  display: flex;
+  gap: 6px;
+}
+
+.properties {
+  max-height: 50%;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  padding: 8px;
+}
+
+.properties .row {
+  display: flex;
+  align-items: end;
+  gap: 6px;
+  padding: 3px 4px;
+}
+
+.properties label {
+  flex: 1;
+  min-width: 0;
+}
+
+.properties label span {
+  display: block;
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+
+.properties input,
+.properties textarea {
+  width: 100%;
+  min-width: 0;
+}
+
 .project > main {
   grid-area: main;
   position: relative;
@@ -256,6 +330,11 @@ button:hover {
 
 .drawing:active {
   cursor: grabbing;
+}
+
+.drawing.editable,
+.drawing.editable:active {
+  cursor: crosshair;
 }
 
 .message {

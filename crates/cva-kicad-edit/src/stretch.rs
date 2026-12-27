@@ -4,7 +4,7 @@ use {
     crate::{
         Rejection,
         editor::{Editor, Part},
-        geometry::{Carrier, carrier, direction, moved},
+        geometry::{Carrier, carrier, direction, is_connectable, moved},
         wires::{Contact, Meets, Points, Wires, along_x, along_y},
     },
     cva_kicad_common::{Point, SchCoord, Uuid},
@@ -333,7 +333,9 @@ fn is_straight(line: &Line) -> (bool, bool) {
 /// Moves items, and makes the wires at them longer or shorter.
 ///
 /// Wires that are horizontal or vertical stay so. If the other end of one is only a corner, the
-/// corner moves with it, as far as the next wire allows. Otherwise, the wire gets a new corner.
+/// corner moves with it, as far as the next wire allows. Otherwise, the wire gets a new corner. Of
+/// the two places for that, it is the one where the wire runs into less that it is not connected
+/// to.
 pub(crate) fn move_connected(
     editor: &mut Editor<'_>,
     items: &[Uuid],
@@ -347,6 +349,12 @@ pub(crate) fn move_connected(
         moving = find_moving(editor, items, &connections);
         stretched = find_stretched(editor, &connections, &moving);
     }
+
+    // What stays where something moves away from needs a wire to it.
+    let stays = |id: &Uuid| !moving.whole.contains(id);
+    let staying = editor.items().filter(|item| item.uuid().is_some_and(stays));
+    let staying = Wires::new(staying, Rc::clone(&connections.wires.points));
+    let mut obstacles = Obstacles::new(editor, &connections, &moving, &staying, by);
 
     // How far corners move. Each of the wires at one only moves it across its own direction.
     let mut corners: BTreeMap<Point, Point> = BTreeMap::new();
@@ -362,16 +370,23 @@ pub(crate) fn move_connected(
             continue;
         }
         if let Some(next) = next_at_corner(editor, &connections, line, far) {
+            let near = if far == line.end { line.start } else { line.end };
+            let other = if next.start == far { next.end } else { next.start };
+            if let (Some(near), Some(moved_far)) = (moved(near, by), moved(far, across)) {
+                let with_corner = obstacles.count(&[moved_far, near], &[line, &next], line.kind)
+                    + obstacles.count(&[other, moved_far], &[line, &next], line.kind);
+                let bends = bends(far, near)
+                    .map(|bend| obstacles.count(&[far, bend, near], &[line], line.kind));
+                if bends.into_iter().min().is_some_and(|least| least < with_corner) {
+                    continue;
+                }
+            }
             changed.insert(next.uuid, next);
             let corner = corners.entry(far).or_default();
             *corner = Point::new(corner.x + across.x, corner.y + across.y);
         }
     }
 
-    // What stays where something moves away from needs a wire to it.
-    let stays = |id: &Uuid| !moving.whole.contains(id);
-    let staying = editor.items().filter(|item| item.uuid().is_some_and(stays));
-    let staying = Wires::new(staying, Rc::clone(&connections.wires.points));
     let has_left = |contact| {
         staying
             .at(contact)
@@ -427,15 +442,8 @@ pub(crate) fn move_connected(
         }
     }
 
-    for &id in &moving.whole {
-        editor.shift(id, Part::Whole, by)?;
-    }
-    for dot in dots {
-        let uuid = editor.new_id()?;
-        editor.add(Item::Junction(Junction { uuid, ..dot }))?;
-    }
-    // Dots go with the wires at them, and nobody took them away.
-    editor.loosened_points.clear();
+    // Where all of this goes, before anything is moved.
+    let mut paths = Vec::new();
     for (id, line) in changed {
         let shift = |end: Point| match corners.get(&end) {
             _ if moving.has_end(&line, end) => by,
@@ -450,10 +458,37 @@ pub(crate) fn move_connected(
         let is_start = moving.has_end(&line, line.start);
         let (near, far) = if is_start { (start, end) } else { (end, start) };
         let corner = match is_straight(&line) {
-            (true, false) if start.y != end.y => Point::new(near.x, far.y),
-            (false, true) if start.x != end.x => Point::new(far.x, near.y),
-            _ => near,
+            (true, false) if start.y != end.y => {
+                obstacles.bend([far, Point::new(near.x, far.y), near], &[&line], line.kind)
+            }
+            (false, true) if start.x != end.x => {
+                obstacles.bend([far, Point::new(far.x, near.y), near], &[&line], line.kind)
+            }
+            _ => {
+                obstacles.lay(&[far, near], line.kind);
+                near
+            }
         };
+        paths.push((id, line, is_start, [far, corner, near]));
+    }
+    let mut new_paths = Vec::new();
+    for (point, kind) in links {
+        let to = moved(point, by).ok_or(Rejection::TooFar)?;
+        let corner = obstacles.bend([point, Point::new(to.x, point.y), to], &[], kind);
+        new_paths.push((kind, [point, corner, to]));
+    }
+
+    for &id in &moving.whole {
+        editor.shift(id, Part::Whole, by)?;
+    }
+    for dot in dots {
+        let uuid = editor.new_id()?;
+        editor.add(Item::Junction(Junction { uuid, ..dot }))?;
+    }
+    // Dots go with the wires at them, and nobody took them away.
+    editor.loosened_points.clear();
+    for (id, line, is_start, [far, corner, near]) in paths {
+        let ends = [line.start, line.end];
         // Without this, nothing would be left of the wire.
         let corner = if corner == far { near } else { corner };
         let near_part = if is_start { Part::Start } else { Part::End };
@@ -480,9 +515,7 @@ pub(crate) fn move_connected(
             }
         }
     }
-    for (point, kind) in links {
-        let to = moved(point, by).ok_or(Rejection::TooFar)?;
-        let corner = Point::new(to.x, point.y);
+    for (kind, [point, corner, to]) in new_paths {
         for (start, end) in [(point, corner), (corner, to)] {
             if direction(start, end).is_some() {
                 let uuid = editor.new_id()?;
@@ -491,6 +524,132 @@ pub(crate) fn move_connected(
         }
     }
     Ok(())
+}
+
+/// The two places where a wire can bend so that both parts are horizontal or vertical.
+fn bends(from: Point, to: Point) -> [Point; 2] {
+    [Point::new(to.x, from.y), Point::new(from.x, to.y)]
+}
+
+/// Whether a point is on a line.
+fn is_on(point: Point, line: &Line) -> bool {
+    let from_point = |to: Point| {
+        let along = |a: SchCoord, b: SchCoord| i128::from(a.0) - i128::from(b.0);
+        (along(to.x, point.x), along(to.y, point.y))
+    };
+    let (start, end) = (from_point(line.start), from_point(line.end));
+    // The ends are in opposite directions from it, or it is at one of them.
+    start.0 * end.1 == start.1 * end.0 && start.0 * end.0 <= 0 && start.1 * end.1 <= 0
+}
+
+/// What wires that change could run into, which would connect them to it.
+struct Obstacles<'a> {
+    editor: &'a Editor<'a>,
+    connections: &'a Connections,
+    moving: &'a Moving,
+
+    /// The wires that do not move as a whole.
+    staying: &'a Wires,
+
+    /// Those of them that are neither horizontal nor vertical, and have no end that moves.
+    slanted: Vec<&'a Line>,
+
+    /// Where things that move connect afterwards.
+    arriving: Points,
+
+    /// Where the wires that were already looked at start, bend, and end.
+    laid: [Points; 2],
+}
+
+impl<'a> Obstacles<'a> {
+    fn new(
+        editor: &'a Editor<'_>,
+        connections: &'a Connections,
+        moving: &'a Moving,
+        staying: &'a Wires,
+        by: Point,
+    ) -> Self {
+        let mut arriving = Points::default();
+        let items = moving.whole.iter().filter_map(|&id| editor.item(id).ok());
+        let of_items = items.flat_map(|item| editor.definitions.connection_points(item));
+        let of_wires = moving.contacts().map(|(point, _)| point);
+        for point in of_items.chain(of_wires).filter_map(|point| moved(point, by)) {
+            arriving.insert(point);
+        }
+        let mut slanted: Vec<&Line> = editor
+            .items()
+            .filter_map(|item| match item {
+                Item::Line(line) if is_connectable(line) => Some(line),
+                _ => None,
+            })
+            .filter(|line| {
+                !moving.whole.contains(&line.uuid) && is_straight(line) == (false, false)
+            })
+            .filter(|line| ![line.start, line.end].iter().any(|&end| moving.has_end(line, end)))
+            .collect();
+        // Sheets have few of these, if any. More would take too long, as each corner is compared
+        // with all of them.
+        slanted.truncate(1000);
+        let laid = Default::default();
+        Self { editor, connections, moving, staying, slanted, arriving, laid }
+    }
+
+    /// How much there is on a wire with these corners that it would connect to, besides what is at
+    /// its ends.
+    ///
+    /// What is on the wires that this is made of was on them before.
+    fn count(&self, path: &[Point], own: &[&Line], kind: LineKind) -> usize {
+        let ends = [path[0], path[path.len() - 1]];
+        let corners = &path[1..path.len() - 1];
+        let is_between =
+            |point: &Point| !ends.contains(point) && !own.iter().any(|line| is_on(*point, line));
+        let lines = || path.windows(2).map(|line| (line[0], line[1]));
+        let old = self.connections.points().on_any(lines()).into_iter().filter(is_between);
+        let old = old.filter(|&point| self.is_there(point, kind)).count();
+        // Slanted wires connect to a corner wherever they have it on them. Of others, the end would
+        // also be on this. Those that are at an end of this are connected already.
+        let is_on_slanted = |corner: &&Point| {
+            let mut slanted = self.slanted.iter().filter(|line| line.kind == kind);
+            slanted.any(|line| is_on(**corner, line) && !ends.iter().any(|&end| is_on(end, line)))
+        };
+        let on_wires = corners.iter().filter(|c| is_between(c)).filter(is_on_slanted).count();
+        let laid = &self.laid[usize::from(kind == LineKind::Bus)];
+        let new = [&self.arriving, laid]
+            .map(|points| points.on_any(lines()).iter().filter(|point| is_between(point)).count());
+        old + on_wires + new[0] + new[1]
+    }
+
+    /// Whether something that stays connects to a wire at a point.
+    fn is_there(&self, point: Point, kind: LineKind) -> bool {
+        let contact = (point, kind);
+        let stays = |id: &Uuid| !self.moving.whole.contains(id);
+        let ends_there =
+            |id: Uuid| self.editor.line(id).is_some_and(|line| !self.moving.has_end(line, point));
+        self.connections.pins_at(self.editor, contact).iter().any(stays)
+            || self.connections.followers_at(self.editor, contact).iter().any(stays)
+            || self.staying.ending_at(contact).any(|(_, id)| ends_there(id))
+    }
+
+    /// Chooses where a wire bends: at `usual`, unless there is less in the way at the other place.
+    fn bend(&mut self, [from, usual, to]: [Point; 3], own: &[&Line], kind: LineKind) -> Point {
+        let mut best = (self.count(&[from, usual, to], own, kind), usual);
+        if best.0 > 0 {
+            for bend in bends(from, to) {
+                let count = self.count(&[from, bend, to], own, kind);
+                if count < best.0 {
+                    best = (count, bend);
+                }
+            }
+        }
+        self.lay(&[from, best.1, to], kind);
+        best.1
+    }
+
+    /// Takes note of a wire, so that others keep off it.
+    fn lay(&mut self, path: &[Point], kind: LineKind) {
+        let laid = &mut self.laid[usize::from(kind == LineKind::Bus)];
+        path.iter().for_each(|&point| laid.insert(point));
+    }
 }
 
 /// The wires that have an end at something that moves, but do not move as a whole.

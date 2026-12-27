@@ -43,6 +43,7 @@ mod commands;
 mod connection;
 mod editing;
 mod error;
+mod item;
 mod listing;
 mod live_socket;
 mod load;
@@ -239,6 +240,7 @@ pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
         .route("/api/projects", get(api::projects))
         .route("/api/project", get(api::project))
         .route("/api/scene", get(api::scene))
+        .route("/api/item", get(api::item))
         .route("/api/live", get(live_socket::live))
         .route("/api/{*path}", any(api::not_found))
         .method_not_allowed_fallback(api::method_not_allowed);

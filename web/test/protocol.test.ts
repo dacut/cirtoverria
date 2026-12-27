@@ -6,6 +6,7 @@ import {
   type Command,
   type Edit,
   type ErrorInfo,
+  type ItemInfo,
   PROTOCOL_VERSION,
   type ProjectEntry,
   type ProjectInfo,
@@ -61,6 +62,9 @@ test("responses are as the types say", () => {
   const projects: ProjectEntry[] = [{ path: "demo/demo.kicad_pro", name: "demo" }];
   assert.deepEqual(example("projects"), projects);
   assert.deepEqual(example("project"), project);
+  const fields = [{ name: "Netclass", value: "Slow" }];
+  const item: ItemInfo = { ...position, kind: "label", text: "RESET", fields };
+  assert.deepEqual(example("item"), item);
   const error: ErrorInfo = { error: "there is no such project" };
   assert.deepEqual(example("error"), error);
 });

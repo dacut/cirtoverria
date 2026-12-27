@@ -8,6 +8,7 @@ import {
   type PageStyle,
   buildDrawing,
 } from "./drawing.ts";
+import type { Overlay } from "./overlay.ts";
 import type { Color, Image, Points, Scene } from "./scene.ts";
 
 /** The most pixels in all images of a drawing. Decoded, each takes four bytes, or somewhat more. */
@@ -154,6 +155,9 @@ export class Renderer {
   private theme: Theme;
   private scene: Scene | null = null;
   private drawing: Drawing | null = null;
+  private overlays: readonly Overlay[] = [];
+  /** What there is on the graphics hardware for the scenes of overlays. */
+  private overlayDrawings = new Map<Scene, { drawing: Drawing; buffer: WebGLBuffer }>();
 
   /** `null` until an image is decoded, and if it cannot be. */
   private textures = new Map<Image, WebGLTexture | null>();
@@ -183,10 +187,12 @@ export class Renderer {
       event.preventDefault();
       this.resources = null;
       this.textures.clear();
+      this.overlayDrawings.clear();
     });
     canvas.addEventListener("webglcontextrestored", () => {
       this.resources = createResources(gl);
       this.upload();
+      this.setOverlays(this.overlays);
       redraw();
     });
   }
@@ -197,6 +203,28 @@ export class Renderer {
     this.scene = scene;
     this.drawing = scene && buildDrawing(scene, { size, color, edge });
     this.upload();
+  }
+
+  /** Shows something in front. Moving it does not take any preparation. They have no images. */
+  setOverlays(overlays: readonly Overlay[]) {
+    const { gl, overlayDrawings } = this;
+    this.overlays = overlays;
+    if (!this.resources) return;
+    const scenes = new Set(overlays.map(({ scene }) => scene));
+    for (const [scene, { buffer }] of overlayDrawings) {
+      if (scenes.has(scene)) continue;
+      gl.deleteBuffer(buffer);
+      overlayDrawings.delete(scene);
+    }
+    for (const scene of scenes) {
+      if (overlayDrawings.has(scene)) continue;
+      const { page: color, pageEdge: edge } = this.theme;
+      const drawing = buildDrawing(scene, { size: null, color, edge });
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, drawing.primitives, gl.DYNAMIC_DRAW);
+      overlayDrawings.set(scene, { drawing, buffer });
+    }
   }
 
   /** Draws what the camera sees, but not the layers with these names. */
@@ -220,11 +248,14 @@ export class Renderer {
     gl.useProgram(primitives.program);
     gl.uniform2i(primitives.uniform("originHigh"), highX, highY);
     gl.uniform2i(primitives.uniform("originLow"), originX - highX * 65536, originY - highY * 65536);
-    gl.uniform2f(
-      primitives.uniform("offset"),
-      width / 2 + (originX - camera.x) * scale,
-      height / 2 + (originY - camera.y) * scale,
-    );
+    const setShift = ([x, y]: readonly [number, number]) => {
+      gl.uniform2f(
+        primitives.uniform("offset"),
+        width / 2 + (originX - camera.x + x) * scale,
+        height / 2 + (originY - camera.y + y) * scale,
+      );
+    };
+    setShift([0, 0]);
     gl.uniform1f(primitives.uniform("scale"), scale);
     gl.uniform2f(primitives.uniform("size"), width, height);
     gl.useProgram(images.program);
@@ -240,6 +271,13 @@ export class Renderer {
     for (const [index, batches] of drawing.layers.entries()) {
       if (hidden.has(scene.layers[index]!.name)) continue;
       for (const batch of batches) this.drawBatch(resources, scene, batch, toPixels);
+    }
+    for (const { scene, shift } of this.overlays) {
+      const { drawing, buffer } = this.overlayDrawings.get(scene)!;
+      gl.useProgram(primitives.program);
+      setShift(shift);
+      const batches = drawing.layers.flat();
+      for (const batch of batches) this.drawBatch({ ...resources, buffer }, scene, batch, toPixels);
     }
     gl.bindVertexArray(null);
   }

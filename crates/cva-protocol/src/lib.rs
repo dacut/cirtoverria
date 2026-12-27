@@ -9,11 +9,13 @@
 //! | `GET /api/projects` | | A list of [`ProjectEntry`] |
 //! | `GET /api/project` | `project` | [`ProjectInfo`] |
 //! | `GET /api/scene` | `project`, `drawing` | A scene |
+//! | `GET /api/item` | `project`, `drawing`, `item` | [`ItemInfo`] |
 //! | `GET /api/live` | `project` | A WebSocket |
 //!
-//! `project` is a [`ProjectEntry::path`] and `drawing` a [`DrawingInfo::id`]. The [`Position`] of a
-//! scene is in the headers [`INSTANCE_HEADER`] and [`REVISION_HEADER`]. Errors have a status other
-//! than 200 and an [`ErrorInfo`].
+//! `project` is a [`ProjectEntry::path`], `drawing` a [`DrawingInfo::id`], and `item` the UUID of
+//! something on a sheet. Items can only be requested where they can be edited. The [`Position`] of
+//! a scene is in the headers [`INSTANCE_HEADER`] and [`REVISION_HEADER`]. Errors have a status
+//! other than 200 and an [`ErrorInfo`].
 //!
 //! # Following a project
 //!
@@ -122,7 +124,7 @@ pub struct ProjectEntry {
 }
 
 /// A revision of a project.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Position {
     /// Tells revisions with the same number apart, as the numbers start over when a server opens
@@ -162,6 +164,36 @@ pub struct ProjectInfo {
     /// What there is to see: the sheets of the schematic, in the order of their pages, and then the
     /// board, if there is one.
     pub drawings: Vec<DrawingInfo>,
+}
+
+/// What a user can see and change about an item on a sheet, besides where it is.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemInfo {
+    /// The revision that this is from.
+    #[serde(flatten)]
+    pub position: Position,
+
+    /// What it is, such as `symbol`, `sheet`, `label`, `text`, or `wire`. There can be more.
+    pub kind: String,
+
+    /// Its text, or the name in a label, as [`Edit::SetText`] changes it. `null` if it has none.
+    pub text: Option<String>,
+
+    /// Its fields, as [`Edit::SetField`] changes them. The reference is that in the use of the
+    /// sheet that was asked for.
+    pub fields: Vec<FieldInfo>,
+}
+
+/// A field of an item.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldInfo {
+    /// The field's name.
+    pub name: String,
+
+    /// Its text, with variables as they are written.
+    pub value: String,
 }
 
 /// Something in a project that is drawn: a sheet of its schematic, or its board.

@@ -2,8 +2,9 @@
 
 use {
     cva_protocol::{
-        ClientMessage, Command, DrawingInfo, DrawingKind, Edit, ErrorInfo, NewItem, Permission,
-        Position, ProjectEntry, ProjectInfo, SceneUpdate, ServerMessage, SessionInfo, UpdateHeader,
+        ClientMessage, Command, DrawingInfo, DrawingKind, Edit, ErrorInfo, FieldInfo, ItemInfo,
+        NewItem, Permission, Position, ProjectEntry, ProjectInfo, SceneUpdate, ServerMessage,
+        SessionInfo, UpdateHeader,
     },
     serde::{Serialize, de::DeserializeOwned},
     serde_json::Value,
@@ -58,6 +59,13 @@ fn responses() {
     let entry = ProjectEntry { path: "demo/demo.kicad_pro".to_owned(), name: "demo".to_owned() };
     check(&vec![entry], include_str!("examples/projects.json"));
     check(&project(), include_str!("examples/project.json"));
+    let item = ItemInfo {
+        position: position(),
+        kind: "label".to_owned(),
+        text: Some("RESET".to_owned()),
+        fields: vec![FieldInfo { name: "Netclass".to_owned(), value: "Slow".to_owned() }],
+    };
+    check(&item, include_str!("examples/item.json"));
     let error = ErrorInfo { error: "there is no such project".to_owned() };
     check(&error, include_str!("examples/error.json"));
 }

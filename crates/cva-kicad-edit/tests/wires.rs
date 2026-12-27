@@ -883,3 +883,50 @@ fn the_ids_of_wires_do_not_matter_for_what_is_joined() {
         assert!(desk.dots().is_empty());
     }
 }
+
+/// Drags 1, and checks that this neither joins nor separates pins.
+fn drag_alone(items: &[String], x: i32, y: i32) -> Vec<[i32; 4]> {
+    let mut desk = Desk::new(items);
+    let before = nets(desk.document.project());
+    desk.drag(&[1], x, y);
+    let after = nets(desk.document.project());
+    let changed = [torn(&before, &after), torn(&after, &before)].concat();
+    assert!(changed.is_empty(), "{items:?}: {changed:?}");
+    desk.wires()
+}
+
+#[test]
+fn stretched_wires_keep_off_what_they_are_not_connected_to() {
+    // The end at the top is a pin, so the wire has to bend. Usually, it goes on straight.
+    let items = [resistor(1, 0, 0), resistor(2, 10, -20), wire(3, [5, 0, 5, -20])];
+    assert_eq!(drag_alone(&items, -30, 10), [[-25, 10, 5, 10], [5, -20, 5, 10]]);
+    // Something can be in the way: a pin, a label, the end of a wire, or a wire at the corner.
+    let others = [
+        vec![resistor(4, 10, 5)],
+        vec![label(4, "A", 5, 5), resistor(5, 60, 0), label(6, "A", 65, 0)],
+        vec![wire(4, [5, 5, 25, 5]), resistor(5, 30, 5)],
+        vec![wire(4, [0, 5, 10, 15]), resistor(5, 15, 15)],
+    ];
+    for others in others {
+        let wires = drag_alone(&[items.to_vec(), others].concat(), -30, 10);
+        for part in [[-25, -20, 5, -20], [-25, -20, -25, 10]] {
+            assert!(wires.contains(&part), "{wires:?}");
+        }
+    }
+    // So can the other pin of what is dragged.
+    let items = [resistor(1, 0, 0), resistor(2, 0, -20), wire(3, [5, 0, 5, -20])];
+    assert_eq!(drag_alone(&items, 10, 10), [[5, -20, 15, -20], [15, -20, 15, 10]]);
+}
+
+#[test]
+fn a_corner_does_not_move_into_something() {
+    let mut items = vec![
+        resistor(1, 0, 0),
+        wire(2, [5, 0, 5, -20]),
+        wire(3, [5, -20, 40, -20]),
+        resistor(4, 45, -20),
+    ];
+    assert_eq!(drag_alone(&items, 8, 0), [[13, -20, 13, 0], [13, -20, 40, -20]]);
+    items.push(resistor(5, 18, -10));
+    assert_eq!(drag_alone(&items, 8, 0), [[5, -20, 5, 0], [5, -20, 40, -20], [5, 0, 13, 0]]);
+}

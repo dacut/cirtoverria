@@ -61,6 +61,15 @@ export interface BoardInfo extends AnyDrawingInfo {
 
 export type DrawingInfo = SheetInfo | BoardInfo;
 
+/** What a user can see and change about an item on a sheet, besides where it is. */
+export interface ItemInfo extends Position {
+  /** There can be some that this does not know. */
+  readonly kind: string;
+  /** `null` if it has none. */
+  readonly text: string | null;
+  readonly fields: readonly { readonly name: string; readonly value: string }[];
+}
+
 export type ClientMessage =
   | ({ readonly type: "watch"; readonly drawing: string } & Position)
   | { readonly type: "unwatch"; readonly drawing: string }

@@ -233,7 +233,9 @@ Electron can run the server as a separate process instead.
       and conflicts. Anyone who can reach a server with editing can edit, as there is no sign-in
       yet, so this is off unless the server is started with `--edit`. KiCad's lock files are not
       looked at.
-   3. **Web viewer.** Selecting, dragging, properties, wires, undo, and saving.
+   3. **Web viewer.** *Done:* selecting, dragging, properties, wires, undo, and saving. The page
+      asks the server for the fields of an item when it is selected, as scenes only have what is
+      drawn.
    4. **Placing symbols** from libraries, and annotating them. Also rotating and mirroring, labels,
       and cutting out the wire under a symbol with two pins.
 6. **S3.**
