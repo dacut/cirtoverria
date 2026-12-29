@@ -54,7 +54,7 @@ pub use {
 - **CODE-11**: `unsafe` and `allow(unsafe_code)` MUST NOT be used.
 - **CODE-12**: You SHOULD NOT present unsupported, partial or placeholder behavior as success: tell the user in GUI,
   CLI and automation results.
-- **CODE-13**: A feature or fix PR SHOULD NOT change `.github/workflows/`; a CI change goes in its own PR.
+- **CODE-13**: Withdrawn.
 - **CODE-14**: An append-only progress log SHOULD get a new fragment file per change, at the path `docs/progress/`, not
   an edit to the log, so parallel PRs don't conflict.
 - **CODE-15**: A UI change SHOULD work by keyboard with no trap; keyboard navigation SHOULD move the focus, not only
