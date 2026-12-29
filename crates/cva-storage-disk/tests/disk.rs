@@ -121,6 +121,7 @@ async fn files() {
     }
 }
 
+/// Links are as good as nothing, wherever they lead and whatever part of a path they are.
 #[cfg(unix)]
 #[tokio::test]
 async fn links() {
@@ -132,43 +133,85 @@ async fn links() {
     fs::write(root.join("a/real.kicad_pro"), "real").unwrap();
     symlink("a/real.kicad_pro", root.join("inside.kicad_pro")).unwrap();
     symlink("../outside/secret.kicad_pro", root.join("file.kicad_pro")).unwrap();
-    symlink("../outside/none.kicad_pro", root.join("none.kicad_pro")).unwrap();
+    symlink("none", root.join("broken.kicad_pro")).unwrap();
+    symlink("a", root.join("in")).unwrap();
     symlink("../outside", root.join("out")).unwrap();
     symlink("..", root.join("a/loop")).unwrap();
     symlink("../root", dir.join("outside/back")).unwrap();
-    symlink("none", root.join("broken.kicad_pro")).unwrap();
 
     // The root itself can be a link.
     symlink("root", dir.join("link")).unwrap();
     let storage = DiskStorage::new(dir.join("link")).unwrap();
     assert_eq!(storage.root(), fs::canonicalize(&root).unwrap());
 
-    assert_eq!(storage.read("inside.kicad_pro", 10).await.unwrap().unwrap().contents, b"real");
-    assert_eq!(storage.read("a/loop/none", 10).await, Ok(None));
-    // Nothing tells which of these are there.
-    let mut messages = Vec::new();
     for path in [
+        "inside.kicad_pro",
         "file.kicad_pro",
-        "none.kicad_pro",
         "broken.kicad_pro",
+        "in/real.kicad_pro",
+        "in/none.kicad_pro",
+        "in",
         "out/secret.kicad_pro",
-        "out/none.kicad_pro",
         "out/none/x",
-        "out/secret.kicad_pro/x",
-        "a/loop/out/secret.kicad_pro",
-        "a/loop/out/none",
-        // This would lead back.
         "out/back/a/real.kicad_pro",
-        "out/none/a/real.kicad_pro",
+        "a/loop/a/real.kicad_pro",
     ] {
-        let error = storage.read(path, 10).await.unwrap_err();
-        assert_eq!(error.kind, FileErrorKind::PermissionDenied, "{path}");
-        assert_eq!(storage.version(path).await, Err(error.clone()), "{path}");
-        messages.push(error.message);
+        assert_eq!(storage.read(path, 10).await, Ok(None), "{path}");
+        assert_eq!(storage.version(path).await, Ok(None), "{path}");
     }
-    messages.dedup();
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert_eq!(storage.projects().await.unwrap(), ["a/real.kicad_pro", "inside.kicad_pro"]);
+    assert_eq!(storage.projects().await.unwrap(), ["a/real.kicad_pro"]);
+}
+
+/// Somebody who can put links in the directory while the server runs cannot lead it out of there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn links_that_come_and_go() {
+    use std::{
+        os::unix::fs::symlink,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    const LOOKS: usize = 1_000;
+
+    let dir = directory("swapped-links");
+    let (root, secret) = (dir.join("root"), dir.join("outside/x"));
+    fs::write(&secret, "secret").unwrap();
+    let outside = DiskStorage::new(dir.join("outside")).unwrap();
+    let secret_version = outside.version("x").await.unwrap();
+    let storage = DiskStorage::new(&root).unwrap();
+
+    let is_done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // The file is a link half of the time.
+        scope.spawn(|| {
+            let (file, next) = (root.join("a/x"), root.join("next"));
+            while !is_done.load(Ordering::Relaxed) {
+                fs::write(&next, "real").unwrap();
+                fs::rename(&next, &file).unwrap();
+                symlink(&secret, &next).unwrap();
+                fs::rename(&next, &file).unwrap();
+            }
+        });
+        // Several at once are more likely to look at it just when it changes.
+        let look = async || {
+            let mut is_led_out = false;
+            for _ in 0..LOOKS {
+                // Whatever else comes of it depends on when this is.
+                if let Ok(Some(version)) = storage.version("a/x").await {
+                    is_led_out |= Some(version) == secret_version;
+                }
+                if let Ok(Some(file)) = storage.read("a/x", 10).await {
+                    is_led_out |= file.contents == b"secret";
+                }
+            }
+            is_led_out
+        };
+        let all = async { tokio::join!(look(), look(), look(), look(), look(), look()) };
+        let runtime = tokio::runtime::Handle::current();
+        let led_out = tokio::task::block_in_place(|| runtime.block_on(all));
+        is_done.store(true, Ordering::Relaxed);
+        assert_eq!(led_out, Default::default());
+    });
 }
 
 /// Directories that are not ours to read do not keep others from being listed.
@@ -261,7 +304,7 @@ async fn writing() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn writing_keeps_links_and_permissions() {
+async fn writing_beside_links_and_with_permissions() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     let dir = directory("writing-links");
@@ -277,17 +320,24 @@ async fn writing_keeps_links_and_permissions() {
     symlink("../outside", root.join("out")).unwrap();
     let storage = DiskStorage::new(&root).unwrap();
 
-    let was = storage.version("link").await.unwrap();
-    let written = storage.write("link", b"new".to_vec(), was.as_ref()).await.unwrap();
+    let was = storage.version("a/real").await.unwrap();
+    let written = storage.write("a/real", b"new".to_vec(), was.as_ref()).await.unwrap();
     assert!(matches!(written, Written::Done(_)));
-    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-    assert_eq!(fs::read(&file).unwrap(), b"new");
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
 
-    assert!(storage.write("linked/new", Vec::new(), None).await.is_ok());
-    assert_eq!(names(&root.join("a")), ["b", "new", "real"]);
-    let error = storage.write("out/new", Vec::new(), None).await.unwrap_err();
-    assert_eq!(error.kind, FileErrorKind::PermissionDenied);
+    // Nothing is written through links, nor in their place.
+    let error = storage.write("link", b"no".to_vec(), None).await.unwrap_err();
+    assert_eq!(error.kind, FileErrorKind::InvalidPath);
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(fs::read(&file).unwrap(), b"new");
+    // It is the same as if nothing was there.
+    let missing = storage.write("none/new", Vec::new(), None).await.unwrap_err();
+    for path in ["linked/new", "out/new"] {
+        let error = storage.write(path, Vec::new(), None).await.unwrap_err();
+        assert_eq!((error.kind, &error.message), (missing.kind, &missing.message), "{path}");
+        assert_eq!(storage.write(path, Vec::new(), was.as_ref()).await, Ok(Written::Changed));
+    }
+    assert_eq!(names(&root.join("a")), ["b", "real"]);
     assert!(names(&dir.join("outside")).is_empty());
 
     // Files that are not to be written to stay as they are, and so do those in such directories.
@@ -307,5 +357,5 @@ async fn writing_keeps_links_and_permissions() {
         assert!(denied);
         assert_eq!(fs::read(&file).unwrap(), b"new");
     }
-    assert_eq!(names(&root.join("a")), ["b", "new", "real"]);
+    assert_eq!(names(&root.join("a")), ["b", "real"]);
 }

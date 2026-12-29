@@ -62,6 +62,8 @@ axum = { version = "0.8.9", default-features = false, features = [
     "ws",
 ] }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+cap-fs-ext = "4.0.3"
+cap-std = "4.0.3"
 futures-util = { version = "0.3.34", default-features = false, features = [
     "sink",
     "std",

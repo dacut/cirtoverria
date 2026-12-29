@@ -4,11 +4,11 @@
 //! The directory and those in it are ordinary: KiCad can open the projects, and changes that KiCad
 //! or others make show up as new [versions](Version) of the files.
 //!
-//! Nothing outside the directory can be read. Symbolic links in it work if they lead to somewhere
-//! else in it, but projects are not looked for in linked directories. This is no protection from
-//! someone who can change the directory while the server runs: they could replace a file with a
-//! link between when it is checked and when it is read, or with a pipe, which reading would wait
-//! for.
+//! Symbolic links are treated as if they were not there, even those that lead to somewhere else in
+//! the directory, and so are junctions on Windows. Only the directory itself can be reached through
+//! one. So nothing outside of it can be read or written, and nothing has two paths because of a
+//! link. This is also so if somebody puts a link in place of something while the server runs: each
+//! step of a path is opened from the directory before it, and opening refuses links.
 //!
 //! Files are written beside the old ones, with names such as `.cirtoverria-0123456789abcdef.tmp`,
 //! and then take their places. One can be left over if the computer stops meanwhile. The new file
@@ -16,17 +16,23 @@
 //! make are noticed up to the moment before the old file is replaced.
 
 use {
+    cap_fs_ext::{DirExt as _, FollowSymlinks, OpenOptionsFollowExt as _, OpenOptionsSyncExt as _},
+    cap_std::{
+        ambient_authority,
+        fs::{Dir, Metadata, OpenOptions},
+        time::SystemTime,
+    },
     cva_kicad_project::{FileError, FileErrorKind},
     cva_storage::{
         BoxFuture, Storage, StoredFile, Version, Written, check_path, is_project, too_large,
     },
     std::{
-        fs::{self, File, Metadata},
+        fs,
         hash::{BuildHasher as _, RandomState},
         io::{self, ErrorKind, Read as _, Write as _},
         path::{Path, PathBuf},
         sync::{Arc, Mutex, PoisonError},
-        time::{SystemTime, UNIX_EPOCH},
+        time::UNIX_EPOCH,
     },
     tokio::task::spawn_blocking,
 };
@@ -61,21 +67,19 @@ struct Root {
 impl Root {
     fn new(path: &Path) -> io::Result<Self> {
         let path = fs::canonicalize(path)?;
-        let metadata = fs::metadata(&path)?;
-        if !metadata.is_dir() {
-            return Err(ErrorKind::NotADirectory.into());
-        }
-        Ok(Self { path, id: directory_id(&metadata), replacing: Mutex::new(()) })
+        let id = directory_id(&open_root(&path)?.dir_metadata()?);
+        Ok(Self { path, id, replacing: Mutex::new(()) })
     }
 
-    /// Checks that the directory is still there. If it is not, such as when a disk was removed and
+    /// Opens the directory, if it is still there. If it is not, such as when a disk was removed and
     /// only the empty directory where it was mounted is left, no file is known to be missing.
     /// `path` is what was looked for.
-    fn check(&self, path: &str) -> Result<(), FileError> {
-        let message = match fs::metadata(&self.path) {
-            Ok(metadata) if metadata.is_dir() && directory_id(&metadata) == self.id => {
-                return Ok(());
-            }
+    ///
+    /// It is not kept open, as its disk could not be removed then.
+    fn open(&self, path: &str) -> Result<Dir, FileError> {
+        let opened = open_root(&self.path).and_then(|root| Ok((root.dir_metadata()?, root)));
+        let message = match opened {
+            Ok((metadata, root)) if directory_id(&metadata) == self.id => return Ok(root),
             Ok(_) => "the directory of this storage was replaced".to_owned(),
             Err(error) => format!("the directory of this storage cannot be found: {error}"),
         };
@@ -83,12 +87,16 @@ impl Root {
     }
 }
 
+fn open_root(path: &Path) -> io::Result<Dir> {
+    Dir::open_ambient_dir(path, ambient_authority())
+}
+
 /// The number of a directory on its disk, on Unix. The number of the disk is left out, as it can be
 /// another one when the same disk is mounted again, and the storage should work again then.
 /// Elsewhere, nothing tells directories apart.
 fn directory_id(metadata: &Metadata) -> Option<u64> {
     #[cfg(unix)]
-    let id = Some(std::os::unix::fs::MetadataExt::ino(metadata));
+    let id = Some(cap_std::fs::MetadataExt::ino(metadata));
     #[cfg(not(unix))]
     let id = {
         let _ = metadata;
@@ -114,15 +122,14 @@ impl DiskStorage {
     fn run<'a, T: Send + 'static>(
         &self,
         path: &'a str,
-        work: impl FnOnce(&Root, &str) -> Result<T, FileError> + Send + 'static,
+        work: impl FnOnce(&Dir, &str) -> Result<T, FileError> + Send + 'static,
     ) -> BoxFuture<'a, Result<T, FileError>> {
         let root = self.root.clone();
         Box::pin(async move {
             let owned = path.to_owned();
             let work = move || {
-                root.check(&owned)?;
-                let result = work(&root, &owned);
-                root.check(&owned)?;
+                let result = work(&root.open(&owned)?, &owned);
+                root.open(&owned)?;
                 result
             };
             spawn_blocking(work).await.unwrap_or_else(|error| {
@@ -134,7 +141,7 @@ impl DiskStorage {
 
 impl Storage for DiskStorage {
     fn projects(&self) -> BoxFuture<'_, Result<Vec<String>, FileError>> {
-        self.run("", |root, _| find_projects(&root.path, MAX_ENTRIES))
+        self.run("", |root, _| find_projects(root, MAX_ENTRIES))
     }
 
     fn read<'a>(
@@ -142,13 +149,11 @@ impl Storage for DiskStorage {
         path: &'a str,
         max_bytes: usize,
     ) -> BoxFuture<'a, Result<Option<StoredFile>, FileError>> {
-        self.run(path, move |root, path| read(&root.path, path, max_bytes))
+        self.run(path, move |root, path| read(root, path, max_bytes))
     }
 
     fn version<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<Version>, FileError>> {
-        self.run(path, |root, path| {
-            Ok(find(&root.path, path)?.map(|(_, metadata)| version(&metadata)))
-        })
+        self.run(path, |root, path| Ok(find(root, path)?.map(|found| version(&found.metadata))))
     }
 
     fn write<'a>(
@@ -158,58 +163,85 @@ impl Storage for DiskStorage {
         was: Option<&'a Version>,
     ) -> BoxFuture<'a, Result<Written, FileError>> {
         let was = was.cloned();
-        self.run(path, move |root, path| write(root, path, &contents, was.as_ref()))
+        let shared = self.root.clone();
+        self.run(path, move |root, path| {
+            write(root, &shared.replacing, path, &contents, was.as_ref())
+        })
     }
 }
 
-/// Finds the file at `path`. Gives its real path, or `None` if there is none.
-fn find(root: &Path, path: &str) -> Result<Option<(PathBuf, Metadata)>, FileError> {
-    let Some(real) = resolve(root, path)? else { return Ok(None) };
-    let metadata = match fs::metadata(&real) {
-        Ok(metadata) => metadata,
-        Err(error) if is_missing(&error) => return Ok(None),
-        Err(error) => return Err(FileError::from_io(path, &error)),
-    };
+/// A file that is there.
+struct Found<'a> {
+    /// What it is in.
+    directory: Dir,
 
-    // Others, such as pipes, could make reading wait forever.
-    if !metadata.is_file() {
-        return Err(FileError::new(path, FileErrorKind::InvalidPath, "not a file"));
-    }
-    Ok(Some((real, metadata)))
+    name: &'a str,
+    metadata: Metadata,
 }
 
-/// Follows the links in `path`. Gives `None` if nothing is there.
-///
-/// No step can lead outside, not even if a later one leads back. Links that lead to nothing and
-/// those that lead outside are the same error, so that nobody can find out what there is outside.
-fn resolve(root: &Path, path: &str) -> Result<Option<PathBuf>, FileError> {
+/// Finds the file at `path`. Gives `None` if there is none, or a link.
+fn find<'a>(root: &Dir, path: &'a str) -> Result<Option<Found<'a>>, FileError> {
+    let Some((directory, name)) = open_parent(root, path)? else { return Ok(None) };
+    let metadata = find_in(&directory, name, path)?;
+    Ok(metadata.map(|metadata| Found { directory, name, metadata }))
+}
+
+/// The same for the file `name` in a directory. `path` is where that is.
+fn find_in(directory: &Dir, name: &str, path: &str) -> Result<Option<Metadata>, FileError> {
+    match directory.symlink_metadata(name) {
+        Ok(metadata) if metadata.is_symlink() => Ok(None),
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        // Others, such as pipes, are not what anybody keeps a design in.
+        Ok(_) => Err(not_a_file(path)),
+        Err(error) if is_missing(&error) => Ok(None),
+        Err(error) => Err(FileError::from_io(path, &error)),
+    }
+}
+
+fn not_a_file(path: &str) -> FileError {
+    FileError::new(path, FileErrorKind::InvalidPath, "not a file")
+}
+
+/// Opens the directory that `path` is in, and gives it with the last step of the path. Gives `None`
+/// if it is not there, or if there is a link on the way.
+fn open_parent<'a>(root: &Dir, path: &'a str) -> Result<Option<(Dir, &'a str)>, FileError> {
     check_path(path)?;
-    let mut at = root.to_owned();
-    for step in path.split('/') {
-        at.push(step);
-        match fs::symlink_metadata(&at) {
-            Ok(metadata) if metadata.is_symlink() => {
-                let real = fs::canonicalize(&at).ok().filter(|real| real.starts_with(root));
-                at = real.ok_or_else(|| {
-                    let message = "a link that does not lead to anything in this storage";
-                    FileError::new(path, FileErrorKind::PermissionDenied, message)
-                })?;
-            }
-            Ok(_) => {}
-            Err(error) if is_missing(&error) => return Ok(None),
-            Err(error) => return Err(FileError::from_io(path, &error)),
-        }
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let opened = open_directory(root, directory);
+    let opened = opened.map_err(|error| FileError::from_io(path, &error))?;
+    Ok(opened.map(|directory| (directory, name)))
+}
+
+/// Opens the directory at `path`, which is `root` if that is empty. Gives `None` if it is not
+/// there, or if there is a link on the way.
+fn open_directory(root: &Dir, path: &str) -> io::Result<Option<Dir>> {
+    let mut at = root.try_clone()?;
+    // Opening it all at once would follow the links before the last step.
+    for step in path.split('/').filter(|step| !step.is_empty()) {
+        at = match at.open_dir_nofollow(step) {
+            Ok(next) => next,
+            Err(error) if is_missing(&error) || is_link(&at, step) => return Ok(None),
+            Err(error) => return Err(error),
+        };
     }
     Ok(Some(at))
+}
+
+fn is_link(directory: &Dir, name: &str) -> bool {
+    directory.symlink_metadata(name).is_ok_and(|metadata| metadata.is_symlink())
 }
 
 fn is_missing(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
-fn read(root: &Path, path: &str, max_bytes: usize) -> Result<Option<StoredFile>, FileError> {
+fn read(root: &Dir, path: &str, max_bytes: usize) -> Result<Option<StoredFile>, FileError> {
+    let mut options = OpenOptions::new();
+    // Somebody could put a pipe in its place, which opening would wait for.
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+
     for _ in 0..MAX_TRIES {
-        let Some((real, metadata)) = find(root, path)? else { return Ok(None) };
+        let Some(Found { directory, name, metadata }) = find(root, path)? else { return Ok(None) };
         let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
         if metadata.len() > limit {
             return Err(too_large(path, max_bytes));
@@ -217,14 +249,14 @@ fn read(root: &Path, path: &str, max_bytes: usize) -> Result<Option<StoredFile>,
 
         let read = || {
             let mut contents = Vec::with_capacity(metadata.len() as usize);
-            let file = File::open(&real)?;
+            let file = directory.open_with(name, &options)?;
             // The file can have grown since.
             (&file).take(limit.saturating_add(1)).read_to_end(&mut contents)?;
             io::Result::Ok((contents, version(&file.metadata()?)))
         };
         let (contents, after) = match read() {
             Ok(result) => result,
-            Err(error) if is_missing(&error) => continue,
+            Err(error) if is_missing(&error) || is_link(&directory, name) => continue,
             Err(error) => return Err(FileError::from_io(path, &error)),
         };
 
@@ -242,51 +274,54 @@ fn read(root: &Path, path: &str, max_bytes: usize) -> Result<Option<StoredFile>,
     Err(FileError::new(path, FileErrorKind::Unavailable, message))
 }
 
+/// `replacing` is [`Root::replacing`].
 fn write(
-    root: &Root,
+    root: &Dir,
+    replacing: &Mutex<()>,
     path: &str,
     contents: &[u8],
     was: Option<&Version>,
 ) -> Result<Written, FileError> {
     let from_io = |error: io::Error| FileError::from_io(path, &error);
-    let old = find(&root.path, path)?;
+    let Some((directory, name)) = open_parent(root, path)? else {
+        return match was {
+            Some(_) => Ok(Written::Changed),
+            None => Err(from_io(ErrorKind::NotFound.into())),
+        };
+    };
+    let old = find_in(&directory, name, path)?;
     let is_same = |now: Option<&Metadata>| now.map(version).as_ref() == was;
-    if !is_same(old.as_ref().map(|(_, metadata)| metadata)) {
+    if !is_same(old.as_ref()) {
         return Ok(Written::Changed);
     }
-    let real = match &old {
+    if old.is_some() {
         // A file that is not to be written to could still be replaced, so this has to be asked.
-        Some((real, _)) => {
-            File::options().write(true).open(real).map_err(from_io)?;
-            real.clone()
-        }
-        None => match path.rsplit_once('/') {
-            Some((directory, name)) => resolve(&root.path, directory)?
-                .ok_or_else(|| from_io(ErrorKind::NotFound.into()))?
-                .join(name),
-            None => root.path.join(path),
-        },
-    };
+        let mut options = OpenOptions::new();
+        options.write(true).follow(FollowSymlinks::No).nonblock(true);
+        directory.open_with(name, &options).map_err(from_io)?;
+    } else if is_link(&directory, name) {
+        // It would be replaced, and not what it leads to. But it is somebody's.
+        return Err(not_a_file(path));
+    }
 
-    let name = format!(".cirtoverria-{:016x}.tmp", RandomState::new().hash_one(path));
-    let temporary = real.with_file_name(name);
+    let temporary = format!(".cirtoverria-{:016x}.tmp", RandomState::new().hash_one(path));
     let replace = || {
-        let mut options = File::options();
+        let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         if old.is_some() {
             // Until it has the permissions of the old one, nobody else can open it.
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
         }
-        let mut file = options.open(&temporary)?;
-        if let Some((_, metadata)) = &old {
+        let mut file = directory.open_with(&temporary, &options)?;
+        if let Some(metadata) = &old {
             file.set_permissions(metadata.permissions())?;
         }
         file.write_all(contents)?;
         file.sync_all()?;
 
-        let _replacing = root.replacing.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = match fs::metadata(&real) {
+        let _replacing = replacing.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = match directory.symlink_metadata(name) {
             Ok(metadata) => Some(metadata),
             Err(error) if is_missing(&error) => None,
             Err(error) => return Err(error),
@@ -295,7 +330,7 @@ fn write(
             return Ok(None);
         }
         let before = file.metadata()?;
-        fs::rename(&temporary, &real)?;
+        directory.rename(&temporary, &directory, name)?;
         // Moving it can change the version. This is asked of the file itself, as another one can
         // be in its place already.
         let after = file.metadata()?;
@@ -309,17 +344,21 @@ fn write(
     let written = replace();
     if !matches!(written, Ok(Some(_))) {
         // If it was never there or has been moved, there is nothing to remove.
-        let _ = fs::remove_file(&temporary);
+        let _ = directory.remove_file(&temporary);
     }
     let Some(version) = written.map_err(from_io)? else { return Ok(Written::Changed) };
 
-    // The new name has to reach the disk too. The file is in place either way, and not every file
-    // system can do this for directories.
+    // The file is in place either way, and not every file system can do this for directories.
     #[cfg(unix)]
-    if let Some(directory) = real.parent() {
-        let _ = File::open(directory).and_then(|directory| directory.sync_all());
-    }
+    let _ = sync_directory(&directory);
     Ok(Written::Done(version))
+}
+
+/// Makes sure that new names in a directory have reached the disk.
+#[cfg(unix)]
+fn sync_directory(directory: &Dir) -> io::Result<()> {
+    // On Linux, `directory` was only opened to find things in it, which is not enough for this.
+    directory.open(".")?.sync_all()
 }
 
 /// The version of a file: when it was modified and its size, and what tells if it was replaced by
@@ -332,12 +371,13 @@ fn write(
 /// system has not moved on. KiCad does not write designs through memory maps.
 fn version(metadata: &Metadata) -> Version {
     let nanoseconds = |time: io::Result<SystemTime>| {
-        time.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos())
+        let time = time.ok().and_then(|time| time.into_std().duration_since(UNIX_EPOCH).ok());
+        time.map_or(0, |time| time.as_nanos())
     };
     let modified = nanoseconds(metadata.modified());
     #[cfg(unix)]
     let replaced = {
-        use std::os::unix::fs::MetadataExt as _;
+        use cap_std::fs::MetadataExt as _;
         format!("{}-{}.{}", metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
     };
     #[cfg(not(unix))]
@@ -348,19 +388,22 @@ fn version(metadata: &Metadata) -> Version {
 /// Finds the project files in `root` and the directories in it, but not hidden files or those in
 /// hidden directories, nor what cannot be read from this storage. On some disks, macOS puts a
 /// hidden file `._x.kicad_pro` beside `x.kicad_pro`, for one.
-fn find_projects(root: &Path, max_entries: usize) -> Result<Vec<String>, FileError> {
+fn find_projects(root: &Dir, max_entries: usize) -> Result<Vec<String>, FileError> {
     let mut projects = Vec::new();
     let mut entries = 0;
-    // Links are not followed, so this ends.
-    let mut directories = vec![(root.to_owned(), String::new())];
+    // They are only opened one after another, as there can be more than can be open. Links are not
+    // followed, so this ends.
+    let mut directories = vec![String::new()];
 
-    while let Some((directory, prefix)) = directories.pop() {
-        let listing = fs::read_dir(&directory);
-        if let (Err(error), true) = (&listing, prefix.is_empty()) {
+    while let Some(path) = directories.pop() {
+        let listing = open_directory(root, &path)
+            .and_then(|directory| directory.map(|directory| directory.entries()).transpose());
+        if let (Err(error), true) = (&listing, path.is_empty()) {
             return Err(FileError::from_io("", error));
         }
+        let prefix = if path.is_empty() { path } else { path + "/" };
 
-        for entry in or_skip(&prefix, listing)?.into_iter().flatten() {
+        for entry in or_skip(&prefix, listing)?.flatten().into_iter().flatten() {
             let Some(entry) = or_skip(&prefix, entry)? else { continue };
             entries += 1;
             if entries > max_entries {
@@ -379,15 +422,10 @@ fn find_projects(root: &Path, max_entries: usize) -> Result<Vec<String>, FileErr
             let Some(kind) = or_skip(&path, entry.file_type())? else { continue };
             if kind.is_dir() {
                 if can_hold_projects(&path) {
-                    directories.push((entry.path(), format!("{path}/")));
+                    directories.push(path);
                 }
-            } else if is_project(&path) {
-                match find(root, &path) {
-                    Ok(Some(_)) => projects.push(path),
-                    Ok(None) => {}
-                    Err(error) if is_unreadable(error.kind) => {}
-                    Err(error) => return Err(error),
-                }
+            } else if kind.is_file() && is_project(&path) {
+                projects.push(path);
             }
         }
     }
@@ -433,9 +471,17 @@ mod tests {
             fs::write(root.join(format!("a:b/{index}.kicad_pro")), "{}").unwrap();
         }
         fs::write(root.join("x.kicad_pro"), "{}").unwrap();
-        let projects = find_projects(&root, 5);
+        let projects = find_projects(&open_root(&root).unwrap(), 5);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(projects.unwrap(), ["x.kicad_pro"]);
+    }
+
+    /// Whether this worked is not looked at when a file is written.
+    #[cfg(unix)]
+    #[test]
+    fn syncing_directories() {
+        let root = open_root(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        sync_directory(&open_directory(&root, "src").unwrap().unwrap()).unwrap();
     }
 
     #[test]
@@ -447,8 +493,8 @@ mod tests {
 
     #[test]
     fn too_many_files() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert_eq!(find_projects(root, 100), Ok(Vec::new()));
-        assert_eq!(find_projects(root, 2).unwrap_err().kind, FileErrorKind::TooLarge);
+        let root = open_root(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(find_projects(&root, 100), Ok(Vec::new()));
+        assert_eq!(find_projects(&root, 2).unwrap_err().kind, FileErrorKind::TooLarge);
     }
 }

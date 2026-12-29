@@ -12,6 +12,8 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+cap-fs-ext.workspace = true
+cap-std.workspace = true
 cva-kicad-project.workspace = true
 cva-storage.workspace = true
 tokio = { workspace = true, features = ["rt"] }

@@ -11,6 +11,12 @@
 //! Paths are relative to the root of the storage and use `/` between their steps, whatever the
 //! platform. They cannot lead out of the root ([`check_path`]), even though KiCad allows that: the
 //! files that a design refers to can be anything its author wrote.
+//!
+//! If there are symbolic links where a storage keeps its files, it treats them as if they were not
+//! there. Otherwise, they could lead out of the root, or give a file two paths.
+//!
+//! Every file in the storage can be asked for. That a design does not get those of another one is
+//! up to whoever uses the storage.
 
 mod memory;
 
