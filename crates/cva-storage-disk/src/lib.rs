@@ -126,8 +126,8 @@ fn directory_id(metadata: &Metadata) -> Option<u64> {
 
 impl DiskStorage {
     /// The projects in the directory `root`, which has to exist. On Windows, it cannot be on a
-    /// network drive. If it is removed or, on Unix,
-    /// replaced by another, the storage is unavailable until it is back.
+    /// network drive. If it is removed or, on Unix, replaced by another, the storage is unavailable
+    /// until it is back.
     pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
         Ok(Self { root: Root::new(root.as_ref())?.into() })
     }

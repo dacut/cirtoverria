@@ -553,8 +553,6 @@ fn sheets_of_others() {
 /// a whole. If one of the files cannot be written, those would be lost, so none is.
 #[test]
 fn old_projects_with_sheets_of_others() {
-    let directory = directory("old-with-others");
-    let runtime = Runtime::new().unwrap();
     let old = |text: &str| text.replace("20261123", "20220914");
     let references = r#"(symbol_instances
         (path "/00000000-0000-0000-0000-000000000009/00000000-0000-0000-0000-0000000000aa"
@@ -563,36 +561,52 @@ fn old_projects_with_sheets_of_others() {
         (uuid "00000000-0000-0000-0000-0000000000aa")
         (property "Reference" "R1" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)))
         (sheet_instances"#;
-    let storage = runtime.block_on(async {
-        let storage = with_secret().await;
-        for (path, added) in [(ROOT, references), (SECRET, symbol)] {
-            let text = old(&read_text(&*storage, path).await);
-            storage.insert(path, text.replace("(sheet_instances", added));
-        }
-        storage
-    });
-    let start = async |share_files| {
-        let options = ServerOptions { share_files, ..editable(&directory) };
-        let server = router(storage.clone(), options);
-        (server.clone(), listen(server).await)
-    };
-    runtime.block_on(async {
-        let (server, address) = start(true).await;
-        let mut client = Client::new(&server, &address, ROOT, 1).await;
-        client.run(shift(ROOT, 1, 100)).await.unwrap();
-        assert_eq!(client.info().await.unsaved, [PROJECT, ROOT, SECRET]);
-    });
-    runtime.shutdown_timeout(Duration::from_secs(5));
+    // A save that fails halfway does not make the server forget that the files belong together.
+    for is_half_saved in [false, true] {
+        let directory = directory("old-with-others");
+        let runtime = Runtime::new().unwrap();
+        let files = runtime.block_on(async {
+            let files = with_secret().await;
+            for (path, added) in [(ROOT, references), (SECRET, symbol)] {
+                let text = old(&read_text(&*files, path).await);
+                files.insert(path, text.replace("(sheet_instances", added));
+            }
+            files
+        });
+        let storage = Failing::new(files, SECRET, false);
+        let start = async |share_files| {
+            let options = ServerOptions { share_files, ..editable(&directory) };
+            let server = router(storage.clone(), options);
+            (server.clone(), listen(server).await)
+        };
+        let unsaved =
+            if is_half_saved { vec![PROJECT, SECRET] } else { vec![PROJECT, ROOT, SECRET] };
+        runtime.block_on(async {
+            let (server, address) = start(true).await;
+            let mut client = Client::new(&server, &address, ROOT, 1).await;
+            client.run(shift(ROOT, 1, 100)).await.unwrap();
+            if is_half_saved {
+                let error = client.run(save()).await.unwrap_err();
+                assert!(error.contains("1 of 3 files were saved. "), "{error}");
+            }
+            assert_eq!(client.info().await.unsaved, unsaved);
+        });
+        runtime.shutdown_timeout(Duration::from_secs(5));
 
-    Runtime::new().unwrap().block_on(async {
-        let (server, address) = start(false).await;
-        let mut client = Client::new(&server, &address, ROOT, 2).await;
-        let error = client.run(save()).await.unwrap_err();
-        assert!(error.contains("nothing was saved") && error.contains(SECRET), "{error}");
-        assert_eq!(client.info().await.unsaved, [PROJECT, ROOT, SECRET]);
-        client.run(Command::Discard).await.unwrap();
-        assert!(read_text(&*storage, ROOT).await.contains("R42"));
-    });
+        let runtime = Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (server, address) = start(false).await;
+            let mut client = Client::new(&server, &address, ROOT, 2).await;
+            let error = client.run(save()).await.unwrap_err();
+            assert!(error.contains("nothing was saved") && error.contains(SECRET), "{error}");
+            assert_eq!(client.info().await.unsaved, unsaved);
+            if !is_half_saved {
+                client.run(Command::Discard).await.unwrap();
+                assert!(read_text(&*storage, ROOT).await.contains("R42"));
+            }
+        });
+        runtime.shutdown_timeout(Duration::from_secs(5));
+    }
 }
 
 /// A project with changes can be closed while nobody looks at it.

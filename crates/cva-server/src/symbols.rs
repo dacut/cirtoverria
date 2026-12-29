@@ -445,8 +445,6 @@ impl Table {
                 _ => {}
             }
         }
-        // One with the same name is used in its place.
-        table.outside.retain(|name| !names.contains(name));
         table
     }
 }

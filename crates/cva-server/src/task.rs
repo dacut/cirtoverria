@@ -526,7 +526,8 @@ impl Task {
             && let Some(error) = edited.keys().find_map(|path| storage.check(path).err())
         {
             return Err(format!(
-                "nothing was saved, as all files of this project have to be saved together: {error}"
+                "nothing was saved, as all files of this project have to be saved together: {error}. \
+                 Discard the changes, or ask whoever runs the server to allow it"
             ));
         }
         let mut conflicts = Vec::new();
@@ -552,7 +553,15 @@ impl Task {
         }
 
         let mut errors = Vec::new();
-        for ((path, file), was) in edited.iter().zip(expected) {
+        let mut files: Vec<_> = edited.iter().zip(expected).collect();
+        // The project file is last, and stays among those that are not saved until all others are,
+        // so that it is still known that they belong together.
+        files.sort_by_key(|((path, _), _)| **path == self.path);
+        for ((path, file), was) in files {
+            if *path == self.path && !errors.is_empty() {
+                errors.push(format!("{path} is only saved after all others"));
+                continue;
+            }
             let contents = file.text.as_bytes().to_vec();
             match storage.write(path, contents, was.as_ref()).await {
                 Ok(Written::Done(version)) => {
