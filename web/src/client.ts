@@ -75,13 +75,15 @@ async function fetchSession(network: Network): Promise<SessionInfo> {
   return session;
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 /** Which revision a scene is of. Fails if the server, or something on the way, left that out. */
 function positionOf({ headers }: Response): Position {
   const instance = headers.get(INSTANCE_HEADER);
   const revision = headers.get(REVISION_HEADER);
   const number = revision && /^\d+$/.test(revision) ? Number(revision) : NaN;
   // Without this, changes could not be told from those that the scene already has.
-  if (!instance || !Number.isSafeInteger(number)) {
+  if (!instance || !UUID.test(instance) || !Number.isSafeInteger(number)) {
     throw new Error(
       "The drawing could not be loaded: the server did not say which revision it is.",
     );

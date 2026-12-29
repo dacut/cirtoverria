@@ -111,11 +111,14 @@ async function returnServer() {
 }
 
 /**
- * Whether this is about a request or connection that failed. The rest of it, which says why, is
- * different in each browser.
+ * Whether this is about a request or connection that failed, unless it is because the server
+ * refused a request. The rest of it, which says why, is different in each browser.
  */
 function isFailedConnection(message: string): boolean {
-  return /^(Failed to load resource|WebSocket connection to '[^']*' failed): /.test(message);
+  return (
+    /^(Failed to load resource|WebSocket connection to '[^']*' failed): /.test(message) &&
+    !message.includes("the server responded with a status")
+  );
 }
 
 before(async () => {
@@ -148,7 +151,7 @@ beforeEach(async () => {
   // Refusals of the content policy are only told here.
   page.on("console", (message) => {
     if (message.type() !== "error") return;
-    // While there is no server, these cannot be about what it answered.
+    // These are only expected while there is no server.
     if (!(isServerAway && isFailedConnection(message.text()))) errors.push(message.text());
   });
 });
@@ -478,7 +481,10 @@ test("the page connects again after the server was away", async () => {
   // Until now, it can be the drawing of another test.
   await expectColor(100, 50, RED);
   await loseServer();
-  await page.getByText("The connection to the server was lost.").waitFor();
+  // The first of these is soon followed by the second.
+  await page
+    .getByText(/^The (connection to the server was lost|server cannot be reached)\./)
+    .waitFor();
   await expectColor(100, 50, RED);
 
   write("demo.kicad_sch", schematic(1, 80));

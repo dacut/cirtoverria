@@ -16,6 +16,7 @@ function example(name: string): Uint8Array<ArrayBuffer> {
 }
 
 const PROJECT = "demo/demo.kicad_pro";
+const INSTANCE = "a6498aff-3f2e-46ca-b23f-1e271db5243b";
 
 function info(revision: number, ...ids: string[]): ProjectInfo {
   const drawings = ids.map((id) => ({
@@ -28,7 +29,7 @@ function info(revision: number, ...ids: string[]): ProjectInfo {
     parent: null,
   }));
   const rest = { error: null, problems: [], unsaved: [], conflicts: [] };
-  return { instance: "i", revision, name: "demo", ...rest, drawings };
+  return { instance: INSTANCE, revision, name: "demo", ...rest, drawings };
 }
 
 class FakeSocket {
@@ -48,7 +49,7 @@ class FakeSocket {
   }
   /** Says that the project has changed. */
   announce(revision: number) {
-    this.tell({ type: "project", instance: "i", revision });
+    this.tell({ type: "project", instance: INSTANCE, revision });
   }
   tell(message: ServerMessage) {
     this.onmessage({ data: JSON.stringify(message) });
@@ -73,7 +74,7 @@ class FakeServer implements Network {
   sceneError: string | null = null;
   /** What it says about which revision a scene is of. */
   position = (): Record<string, string> => ({
-    "cirtoverria-instance": "i",
+    "cirtoverria-instance": INSTANCE,
     "cirtoverria-revision": String(this.revision),
   });
   readonly requests: string[] = [];
@@ -87,7 +88,13 @@ class FakeServer implements Network {
     }
     if (path.startsWith("/api/item")) {
       if (!path.endsWith("item=x")) return Response.json({ error: "none" }, { status: 404 });
-      return Response.json({ instance: "i", revision: 1, kind: "wire", text: null, fields: [] });
+      return Response.json({
+        instance: INSTANCE,
+        revision: 1,
+        kind: "wire",
+        text: null,
+        fields: [],
+      });
     }
     if (path.startsWith("/api/symbols")) {
       return Response.json([{ library: "L", name: "R", description: "", units: 1 }]);
@@ -142,7 +149,7 @@ function start(context: TestContext, server: FakeServer) {
 const watch = (drawing: string, revision: number) => ({
   type: "watch",
   drawing,
-  instance: "i",
+  instance: INSTANCE,
   revision,
 });
 
@@ -418,13 +425,16 @@ test("a drawing of an unknown revision is a problem, and not asked for over and 
   const [instance, revision] = ["cirtoverria-instance", "cirtoverria-revision"] as const;
   const incomplete: Record<string, string>[] = [
     {},
-    { [instance]: "i" },
+    { [instance]: INSTANCE },
     { [revision]: "1" },
     { [instance]: "", [revision]: "1" },
-    { [instance]: "i", [revision]: "" },
-    { [instance]: "i", [revision]: "new" },
-    { [instance]: "i", [revision]: "-1" },
-    { [instance]: "i", [revision]: "9".repeat(20) },
+    { [instance]: "none", [revision]: "1" },
+    // The header twice.
+    { [instance]: `${INSTANCE}, ${INSTANCE}`, [revision]: "1" },
+    { [instance]: INSTANCE, [revision]: "" },
+    { [instance]: INSTANCE, [revision]: "new" },
+    { [instance]: INSTANCE, [revision]: "-1" },
+    { [instance]: INSTANCE, [revision]: "9".repeat(20) },
   ];
   const { fetch } = server;
   const answers: Response[] = [];
