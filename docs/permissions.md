@@ -27,6 +27,11 @@ change what on a shared server. **Nothing here is built yet.**
   them.
 - **There are two built-in groups,** Everyone and AuthenticatedUsers. Everyone includes people who
   have not signed in. A PCB house can show its designs that way.
+- **Everyone can view at most,** or has nothing.
+- **Whoever can view a project can view all of it:** changes that are not saved, earlier versions,
+  and the files, which they can download. There are no options for less. See
+  [what View includes](#what-view-includes).
+- **Editors can delete a project,** and restore it.
 - **There is a group Administrators,** as in Windows. A claim in the token marks its members. Being
   in it gives nothing by itself: they have to sign in again to act as one, and what they do can be
   seen.
@@ -418,14 +423,12 @@ schematic, a board, or a directory in a project. So:
   should not show them in the same way.
 - Whoever can see a project can see all of it, and whoever can edit it can edit all of it.
 - Nothing in a project can point to a file in another one. It works the same wherever it is moved.
-- Moving a schematic to another project is copying what is in it. It needs `export` here, and `edit`
+- Moving a schematic to another project is copying what is in it. It needs `view` here, and `edit`
   there.
 
 | Permission | Viewer | Commenter | Editor | Admin | Allows |
 | --- | --- | --- | --- | --- | --- |
-| `view` | yes | yes | yes | yes | Seeing the project as it is now, with changes that are not saved |
-| `history` | option | option | yes | yes | Seeing earlier versions, and who made them |
-| `export` | option | option | yes | yes | Downloading files, and exporting to other formats |
+| `view` | yes | yes | yes | yes | Seeing the project, with changes that are not saved and earlier versions, and downloading or exporting it |
 | `comment` | | yes | yes | yes | Adding highlights and comments, and deleting one's own |
 | `edit` | | | yes | yes | Changing, saving, renaming, deleting, and restoring the project |
 | `admin` | | | | yes | Changing grants, moving the project, and deleting anybody's comments |
@@ -440,6 +443,20 @@ schematic, a board, or a directory in a project. So:
   saves, need `comment` as well.
 - **Losing `edit` undoes nothing.** The user's unsaved changes stay in the live document, since
   others may have built on them.
+- **Editors can delete,** as a deleted project [can be restored](#deleting).
+
+#### What View includes
+
+- **Changes that are not saved.** There is one live document, and everybody sees the same. So
+  viewers, and Everyone if they can view, also see what somebody is in the middle of changing.
+- **Earlier versions,** and who made them, but [Everyone](#built-in-groups) sees no names. Whoever
+  shares a project also shares what was removed from it. To share a design without its past, copy it
+  to a new project, and share that. If something must not be seen by anybody, it has to be
+  [erased](#deleting).
+- **Downloading and exporting.** Whoever can see a design can copy it, if only with screenshots. To
+  forbid downloads would only look like protection, and trying to make it real leads to DRM.
+
+The page says this when somebody shares a project, above all with Everyone.
 
 ### Folders
 
@@ -999,8 +1016,9 @@ Each part is useful on its own and can be a pull request of its own, or several.
 7. **Inactive users:** the report, disabling, and removing. When somebody last signed in is kept
    from part 4 on, or everybody would look new when this comes.
 
-With **step 7** of the architecture (S3): `history`, restoring, erasing, and safe discarding. With
-**step 9**: `comment`. Until then, the page must not offer them.
+With **step 7** of the architecture (S3): earlier versions, deleting and restoring, erasing, and safe
+discarding. With **step 9**: `comment`. Until then, the page must not offer them. Editors can delete
+because it can be undone, which needs the trash.
 
 How to know that it works: for every request and command, a test with each role and without any,
 which fails if a new request is not in the table. And tests that take access away while somebody is
@@ -1008,17 +1026,8 @@ connected.
 
 ## 10. Open questions
 
-| | Question | Assumed here | If not |
-| --- | --- | --- | --- |
-| 1 | How can somebody act as an Administrator with Google, which is to be one of the main login servers? | Nothing yet. See [below](#google) | |
-| 2 | Can Everyone have more than View? | No | Comments without names, which somebody has to clean up |
-| 3 | Does View include the history? | Only if chosen for the grant | Simpler, but whoever shares a board also shares what was removed from it |
-| 4 | Does View include downloading the files? | Only if chosen for the grant | Every viewer can copy the design as KiCad files |
-| 5 | Do viewers see changes that are not saved? | Yes | A second document for each project, with more memory and work |
-| 6 | Can an Editor delete a project? | Yes, since it can be restored | Only Admins |
-
-Question 1 is needed before part 6. The rest can wait until part 5. Question 5 matters more now,
-since Everyone would also see what somebody is in the middle of changing.
+Only one is left: how can somebody act as an Administrator with Google, which is to be one of the
+main login servers? This has to be answered before part 6.
 
 ### Google
 
@@ -1086,7 +1095,7 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | A new project at the path of an old one would get its permissions and unsaved changes | Both are kept by the ID of the project. Without a catalog, the user is [asked](#project-ids-without-a-catalog) |
 | The same group has different names in different places | The issuer is part of a group |
 | Everybody in the world may be able to sign in | They are let in, but see nothing without a grant. AuthenticatedUsers can be turned off |
-| View included the whole history, and nothing was said about downloading | Options of a grant |
+| View included the whole history, and nothing was said about downloading | View includes both, [on purpose](#what-view-includes), and the page says so |
 | Discarding destroys the changes of others, which are in no history | Stored first. Until then, needs Admin |
 | Access that is taken away, while a connection is open | At once for grants. Connections have to be renewed for the rest |
 | Creating without List still tells which names are taken | Creating includes `list` |
