@@ -14,8 +14,8 @@ The page that `cva-server` serves: a list of projects, and a viewer that follows
 | `src/dom.ts`                   | Makes parts of the page                                                 |
 | `src/viewer.ts`                | Shows a drawing in an element of any page, to look around in            |
 | `src/client.ts`                | Follows a project on the server, and connects again when that is needed |
-| `src/protocol.ts`              | What the server sends, as `crates/cva-protocol` has it                |
-| `src/scene.ts`                 | Drawings and their transfer format, as `crates/cva-scene` has them    |
+| `src/protocol.ts`              | What the server sends, as `crates/cva-protocol` has it                  |
+| `src/scene.ts`                 | Drawings and their transfer format, as `crates/cva-scene` has them      |
 | `src/drawing.ts`, `src/arc.ts` | Turns drawings into lines and triangles                                 |
 | `src/renderer.ts`              | Draws those with WebGL2                                                 |
 
