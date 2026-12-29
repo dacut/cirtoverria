@@ -115,7 +115,7 @@ jobs:
       - run: npm run test:browser
         working-directory: web
         env:
-          KANGA_BROWSER: webkit
+          CIRTOVERRIA_BROWSER: webkit
 
   desktop:
     name: Desktop application

@@ -3,8 +3,8 @@
 /** The only version of the protocol that this speaks. */
 export const PROTOCOL_VERSION = 1;
 
-export const INSTANCE_HEADER = "kanga-instance";
-export const REVISION_HEADER = "kanga-revision";
+export const INSTANCE_HEADER = "cirtoverria-instance";
+export const REVISION_HEADER = "cirtoverria-revision";
 
 export interface SessionInfo {
   readonly protocolVersion: number;

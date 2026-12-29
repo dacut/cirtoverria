@@ -1,6 +1,6 @@
 # Instructions for reviews
 
-kanga-ecad is a KiCad-compatible electronic CAD toolset in Rust, with a server and a web viewer.
+Cirtoverria is a KiCad-compatible electronic CAD toolset in Rust, with a server and a web viewer.
 `docs/architecture.md` has the plan.
 
 ## How to review

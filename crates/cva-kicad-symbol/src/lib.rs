@@ -71,7 +71,7 @@ pub type LineEnding = cva_kicad_common::SchLineEnding;
 pub type Margins = cva_kicad_common::SchMargins;
 
 /// The generator name written for libraries created with [`SymbolLib::new`].
-pub const GENERATOR: &str = "kanga-ecad";
+pub const GENERATOR: &str = "cirtoverria";
 
 /// A symbol library file: `(kicad_symbol_lib (version ...) (generator ...) (symbol ...) ...)`.
 #[derive(Clone, Debug, PartialEq)]

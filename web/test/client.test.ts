@@ -85,7 +85,7 @@ class FakeServer implements Network {
     if (path.startsWith("/api/projects")) return Response.json([{ path: PROJECT, name: "demo" }]);
     if (path.startsWith("/api/project?")) return Response.json(this.project);
     if (this.sceneError) return Response.json({ error: this.sceneError }, { status: 503 });
-    const headers = { "kanga-instance": "i", "kanga-revision": String(this.revision) };
+    const headers = { "cirtoverria-instance": "i", "cirtoverria-revision": String(this.revision) };
     return new Response(example("before"), { headers });
   }
   connect(): WebSocket {

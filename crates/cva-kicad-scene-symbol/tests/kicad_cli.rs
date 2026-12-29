@@ -191,7 +191,7 @@ fn compare_symbols(name: &str, bodies: &[String], arguments: &[&str], options: &
         .collect();
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.kicad_sym"));
     let source = format!(
-        "(kicad_symbol_lib (version {SCHEMATIC_VERSION}) (generator \"kanga-ecad\") {symbols})"
+        "(kicad_symbol_lib (version {SCHEMATIC_VERSION}) (generator \"cirtoverria\") {symbols})"
     );
     fs::write(&path, source).unwrap();
 

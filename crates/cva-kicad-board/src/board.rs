@@ -31,7 +31,7 @@ use {
 };
 
 /// The generator name written for boards created with [`Board::new`].
-pub const GENERATOR: &str = "kanga-ecad";
+pub const GENERATOR: &str = "cirtoverria";
 
 /// The first version whose items all read the same in the current format. Before it, bold text was
 /// wider (20260826), footprint items were placed differently (20260616), nets could be numbers
@@ -1272,7 +1272,7 @@ mod tests {
         let board = Board::new();
         let text = written(&board);
         assert!(text.starts_with(&format!(
-            "(kicad_pcb (version {BOARD_VERSION}) (generator \"kanga-ecad\") (generator_version"
+            "(kicad_pcb (version {BOARD_VERSION}) (generator \"cirtoverria\") (generator_version"
         )));
         assert!(text.contains("(general (thickness 1.6) (legacy_teardrops no)) (paper \"A4\")"));
         assert!(text.ends_with("(embedded_fonts no))"));

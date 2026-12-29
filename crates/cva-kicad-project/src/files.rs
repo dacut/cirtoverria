@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn directories() {
-        let root = std::env::temp_dir().join(format!("kanga-files-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("cva-files-{}", std::process::id()));
         let mut files = DirectoryFiles::new(&root);
 
         assert_eq!(files.read("sub/a.bin"), Ok(None));

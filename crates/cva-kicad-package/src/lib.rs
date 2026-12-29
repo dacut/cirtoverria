@@ -81,9 +81,9 @@ pub use fs::PackOptions;
 pub use zip::DateTime;
 
 /// The media type in a package's `mimetype` entry.
-pub const MEDIA_TYPE: &str = "application/vnd.kanga.kicad-project+zip";
+pub const MEDIA_TYPE: &str = "application/vnd.cirtoverria.kicad-project+zip";
 
-/// The file name extension for packages (KiCad/Kanga Project ZIP), without the dot.
+/// The file name extension for packages, without the dot.
 pub const EXTENSION: &str = "kpz";
 
 /// The Unix file type of a regular file, in a mode.

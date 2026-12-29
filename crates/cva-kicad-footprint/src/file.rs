@@ -10,7 +10,7 @@ use {
 };
 
 /// The generator name written for footprint files created with [`FootprintFile::new`].
-pub const GENERATOR: &str = "kanga-ecad";
+pub const GENERATOR: &str = "cirtoverria";
 
 /// A footprint library file (`.kicad_mod`): one footprint, with the format version and the
 /// program that wrote it.

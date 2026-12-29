@@ -80,7 +80,7 @@ pub use {
 };
 
 /// The generator name written for schematics created with [`Schematic::new`].
-pub const GENERATOR: &str = "kanga-ecad";
+pub const GENERATOR: &str = "cirtoverria";
 
 /// A schematic sheet file: `(kicad_sch (version ...) (generator ...) (uuid ...) ...)`.
 #[derive(Clone, Debug, PartialEq)]

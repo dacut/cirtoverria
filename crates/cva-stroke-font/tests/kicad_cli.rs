@@ -102,7 +102,7 @@ fn position(index: usize) -> (i32, i32) {
 
 fn schematic(cases: &[Case]) -> String {
     let mut out = String::from(
-        "(kicad_sch (version 20250114) (generator \"kanga\")\n\
+        "(kicad_sch (version 20250114) (generator \"cirtoverria\")\n\
          (uuid \"00000000-0000-4000-8000-000000000000\") (paper \"A1\") (lib_symbols)\n",
     );
 
@@ -260,7 +260,7 @@ fn wrapping_matches_kicad() {
 
     let Some(cli) = kicad_cli(env!("CARGO_TARGET_TMPDIR")) else { return };
     let mut source = String::from(
-        "(kicad_sch (version 20250114) (generator \"kanga\")\n\
+        "(kicad_sch (version 20250114) (generator \"cirtoverria\")\n\
          (uuid \"00000000-0000-4000-8000-000000000000\") (paper \"User\" 1300 900) (lib_symbols)\n",
     );
 

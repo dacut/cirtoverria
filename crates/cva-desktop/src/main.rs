@@ -50,7 +50,7 @@ fn run(web: PathBuf, directory: &Path) -> Result<(), Box<dyn Error>> {
     // To Tauri this is a page from elsewhere, which cannot call into the application. It does not
     // have to.
     WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(address))
-        .title("kanga-ecad")
+        .title("Cirtoverria")
         .inner_size(1_200.0, 800.0)
         .on_navigation(move |url| url.origin() == origin)
         .build()?;

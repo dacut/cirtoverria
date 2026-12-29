@@ -10,10 +10,10 @@
 //! link between when it is checked and when it is read, or with a pipe, which reading would wait
 //! for.
 //!
-//! Files are written beside the old ones, with names such as `.kanga-0123456789abcdef.tmp`, and
-//! then take their places. One can be left over if the computer stops meanwhile. The new file has
-//! the permissions of the old one, but belongs to whoever runs the server. Changes that others make
-//! are noticed up to the moment before the old file is replaced.
+//! Files are written beside the old ones, with names such as `.cirtoverria-0123456789abcdef.tmp`,
+//! and then take their places. One can be left over if the computer stops meanwhile. The new file
+//! has the permissions of the old one, but belongs to whoever runs the server. Changes that others
+//! make are noticed up to the moment before the old file is replaced.
 
 use {
     cva_kicad_project::{FileError, FileErrorKind},
@@ -268,7 +268,7 @@ fn write(
         },
     };
 
-    let name = format!(".kanga-{:016x}.tmp", RandomState::new().hash_one(path));
+    let name = format!(".cirtoverria-{:016x}.tmp", RandomState::new().hash_one(path));
     let temporary = real.with_file_name(name);
     let replace = || {
         let mut options = File::options();

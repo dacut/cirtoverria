@@ -118,7 +118,7 @@ mod macos {
     <key>CFBundleExecutable</key>
     <string>kicad-cli</string>
     <key>CFBundleIdentifier</key>
-    <string>org.kanga.ecad.kicad-cli</string>
+    <string>com.cirtoverria.kicad-cli</string>
     <key>CFBundleName</key>
     <string>kicad-cli</string>
     <key>CFBundlePackageType</key>
@@ -186,7 +186,7 @@ mod macos {
 
         #[test]
         fn makes_one_bundle() {
-            let dir = std::env::temp_dir().join(format!("kanga-kicad-cli-{}", process::id()));
+            let dir = std::env::temp_dir().join(format!("cva-kicad-cli-{}", process::id()));
             let contents = dir.join("KiCad.app/Contents");
             for name in ["MacOS", "SharedSupport", "_CodeSignature"] {
                 fs::create_dir_all(contents.join(name)).unwrap();

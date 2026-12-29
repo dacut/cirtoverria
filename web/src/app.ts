@@ -10,7 +10,7 @@ import type { Command, DrawingInfo, Edit, ProjectInfo, SheetInfo, Turn } from ".
 import type { Layer, Scene } from "./scene.ts";
 import { DARK, LIGHT, Viewer } from "./viewer.ts";
 
-const TITLE = "kanga-ecad";
+const TITLE = "Cirtoverria";
 
 /** The address of a project, or of one of its drawings. */
 function address(project: string, drawing?: string): string {

@@ -4,7 +4,7 @@
 //! boards are those in a KiCad source checkout, which is found through `KICAD_SOURCE_DIR`, or in a
 //! `kicad` directory next to this workspace. The tests skip themselves where these are not
 //! available. The boards in `tests/boards` are ours, for what KiCad's do not have. To compare only
-//! some boards, set `KANGA_BOARDS` to a part of their paths.
+//! some boards, set `CIRTOVERRIA_BOARDS` to a part of their paths.
 
 use {
     cva_kicad_board::{Board, BoardDrawing, BoardLayer},
@@ -286,7 +286,7 @@ fn kicad_boards_match() {
     // at their ends.
     let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/boards");
     paths.extend(copy_boards(&ours, &temp.join("ours")).unwrap());
-    if let Ok(part) = env::var("KANGA_BOARDS") {
+    if let Ok(part) = env::var("CIRTOVERRIA_BOARDS") {
         paths.retain(|path| path.to_str().unwrap().contains(&part));
     }
 

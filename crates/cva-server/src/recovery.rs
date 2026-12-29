@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn what_was_written_last_is_read() {
-        let root = std::env::temp_dir().join(format!("kanga-recovery-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("cva-recovery-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let store = RecoveryStore::open(&root, "designs").unwrap();
         let reopened = || store.project("é/a.kicad_pro").read().unwrap();

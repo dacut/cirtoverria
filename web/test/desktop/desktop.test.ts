@@ -2,9 +2,9 @@
  * Runs the trial of the desktop application on Linux, and looks at what is on the screen. That is
  * more than asking the webview for an image, which can be fine even if the window stays empty.
  *
- * Needs `npm run build`; the application, whose path is in `KANGA_DESKTOP` if it is not where Cargo
- * puts it; WebKitGTK's driver, whose path is in `WEBKIT_DRIVER` if it is not in the search path;
- * ImageMagick; and an X server with nothing else on it, such as from `xvfb-run`.
+ * Needs `npm run build`; the application, whose path is in `CIRTOVERRIA_DESKTOP` if it is not where
+ * Cargo puts it; WebKitGTK's driver, whose path is in `WEBKIT_DRIVER` if it is not in the search
+ * path; ImageMagick; and an X server with nothing else on it, such as from `xvfb-run`.
  */
 
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ import { PAGE, RED, isNear, placeInDrawing, schematic } from "../kicad-files.ts"
 import { Application } from "./webdriver.ts";
 
 const web = join(import.meta.dirname, "../..");
-const program = process.env["KANGA_DESKTOP"] ?? join(web, "../target/debug/cva-desktop");
+const program = process.env["CIRTOVERRIA_DESKTOP"] ?? join(web, "../target/debug/cva-desktop");
 const driver = process.env["WEBKIT_DRIVER"] ?? "WebKitWebDriver";
 
 let directory: string;

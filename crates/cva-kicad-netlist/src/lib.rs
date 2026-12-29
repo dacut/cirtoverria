@@ -131,7 +131,7 @@ impl Default for NetlistOptions {
             flavor: Flavor::default(),
             source: String::new(),
             date: String::new(),
-            tool: concat!("kanga-ecad ", env!("CARGO_PKG_VERSION")).to_owned(),
+            tool: concat!("cirtoverria ", env!("CARGO_PKG_VERSION")).to_owned(),
             library_uris: BTreeMap::new(),
         }
     }

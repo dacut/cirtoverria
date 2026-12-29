@@ -80,10 +80,10 @@ use {
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The header with the [instance](Position::instance) of a scene.
-pub const INSTANCE_HEADER: &str = "kanga-instance";
+pub const INSTANCE_HEADER: &str = "cirtoverria-instance";
 
 /// The header with the [revision](Position::revision) of a scene.
-pub const REVISION_HEADER: &str = "kanga-revision";
+pub const REVISION_HEADER: &str = "cirtoverria-revision";
 
 /// What a server says about itself and what its user can do.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

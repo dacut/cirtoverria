@@ -89,7 +89,7 @@ export class Viewer {
     const { canvas } = this;
     this.container = container;
     this.renderer = new Renderer(canvas, LIGHT, () => this.redraw());
-    canvas.className = "kanga-viewer";
+    canvas.className = "cirtoverria-viewer";
     canvas.tabIndex = 0;
     canvas.setAttribute("role", "img");
     canvas.style.cssText = "display: block; width: 100%; height: 100%; touch-action: none";

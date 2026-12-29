@@ -21,7 +21,7 @@ pub(crate) fn preview(
     options: &DesignOptions,
 ) -> Result<Arc<[u8]>, ApiError> {
     let failed = |error: String| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error);
-    let sheet = r#"(kicad_sch (version 20251028) (generator "kanga")
+    let sheet = r#"(kicad_sch (version 20251028) (generator "cirtoverria")
         (uuid "c3a1f0de-8c5e-4d0b-9f43-6a5f2f8f6d17") (paper "A4") (lib_symbols)
         (sheet_instances (path "/" (page "1"))))"#;
     let files: MemoryFiles = [(PROJECT, "{}"), (SHEET, sheet)].into_iter().collect();

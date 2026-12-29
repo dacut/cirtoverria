@@ -1,9 +1,9 @@
 # The viewer protocol
 
-This document describes how a kanga-ecad server and its viewers talk to each other, in enough detail
-to write either side in any language without looking at our code. It covers the HTTP requests, the
-WebSocket, every message and its fields, the order in which things can arrive, and what to do when
-something fails.
+This document describes how a Cirtoverria server and its viewers talk to each other, in enough
+detail to write either side in any language without looking at our code. It covers the HTTP requests,
+the WebSocket, every message and its fields, the order in which things can arrive, and what to do
+when something fails.
 
 What is easy to get wrong is marked like this:
 
@@ -364,8 +364,8 @@ The scene of a drawing as it is now. The body is the encoded scene. Its position
 ```
 HTTP/1.1 200 OK
 content-type: application/octet-stream
-kanga-instance: a6498aff-3f2e-46ca-b23f-1e271db5243b
-kanga-revision: 1
+cirtoverria-instance: a6498aff-3f2e-46ca-b23f-1e271db5243b
+cirtoverria-revision: 1
 ```
 
 The revision is the project's latest, even if the drawing last changed long before.
@@ -1191,7 +1191,7 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 ← {"type":"project","instance":"a649…","revision":1}
                                                  The viewer has this, and does nothing.
 → GET /api/scene?project=demo%2Fdemo.kicad_pro&drawing=demo%2Fdemo.kicad_sch
-← 200, kanga-instance: a649…, kanga-revision: 1, and the scene
+← 200, cirtoverria-instance: a649…, cirtoverria-revision: 1, and the scene
 
 → {"type":"watch","drawing":"demo/demo.kicad_sch","instance":"a649…","revision":1}
 

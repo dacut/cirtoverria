@@ -1,7 +1,7 @@
 /**
  * Runs the server and looks at its page in a browser. Needs `npm run build`, the server's program,
- * whose path is in `KANGA_SERVER` if it is not where Cargo puts it, and a browser from Playwright,
- * whose name can be in `KANGA_BROWSER`.
+ * whose path is in `CIRTOVERRIA_SERVER` if it is not where Cargo puts it, and a browser from
+ * Playwright, whose name can be in `CIRTOVERRIA_BROWSER`.
  */
 
 import assert from "node:assert/strict";
@@ -30,8 +30,8 @@ import {
 import type { ProjectInfo } from "../../src/protocol.ts";
 
 const web = join(import.meta.dirname, "../..");
-const program = process.env["KANGA_SERVER"] ?? join(web, "../target/debug/cva-server");
-const kind = process.env["KANGA_BROWSER"] === "webkit" ? webkit : chromium;
+const program = process.env["CIRTOVERRIA_SERVER"] ?? join(web, "../target/debug/cva-server");
+const kind = process.env["CIRTOVERRIA_BROWSER"] === "webkit" ? webkit : chromium;
 
 /** A blue pixel, stretched over 20 mm. */
 const IMAGE = `(image (at 50 150) (scale 236.2) (uuid "00000000-0000-0000-0000-000000000003")
@@ -94,7 +94,7 @@ async function stop() {
 }
 
 before(async () => {
-  directory = mkdtempSync(join(tmpdir(), "kanga-web-"));
+  directory = mkdtempSync(join(tmpdir(), "cva-web-"));
   mkdirSync(join(directory, ".symbols"));
   writeFileSync(join(directory, ".symbols/Test.kicad_sym"), LIBRARY);
   await serve();

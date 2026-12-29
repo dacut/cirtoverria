@@ -3,7 +3,7 @@
 use {crate::Netlist, serde::Serialize};
 
 /// The name of the JSON format, in its `format` member.
-pub const JSON_FORMAT: &str = "kanga-netlist";
+pub const JSON_FORMAT: &str = "cirtoverria-netlist";
 
 /// The version of the JSON format, in its `version` member. It changes when the format changes
 /// in a way readers would notice.
@@ -44,7 +44,7 @@ mod tests {
         };
         let json = to_json(&netlist);
         assert!(json.starts_with(
-            "{\n  \"format\": \"kanga-netlist\",\n  \"version\": 1,\n  \"flavor\": \"generic\","
+            "{\n  \"format\": \"cirtoverria-netlist\",\n  \"version\": 1,\n  \"flavor\": \"generic\","
         ));
     }
 }

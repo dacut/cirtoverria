@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let src = "(title_block (title \"Amp\") (date \"2026-11-29\") (rev \"B\") (company \"Kanga\") \
+        let src = "(title_block (title \"Amp\") (date \"2026-11-29\") (rev \"B\") (company \"Cirtoverria\") \
                    (comment 1 \"Draft\") (comment 9 \"Last\"))";
         let block = decode(src).unwrap();
         assert_eq!(block.comments[0], "Draft");

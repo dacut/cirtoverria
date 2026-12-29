@@ -38,7 +38,10 @@ impl Manifest {
     pub(crate) fn to_json(&self) -> String {
         let mut json = Json::object();
         json.set(&["format"], self.format.into());
-        json.set(&["generator"], concat!("kanga-kicad-package ", env!("CARGO_PKG_VERSION")).into());
+        json.set(
+            &["generator"],
+            concat!("cirtoverria-kicad-package ", env!("CARGO_PKG_VERSION")).into(),
+        );
 
         if let Some(project) = &self.project {
             json.set(&["project"], project.as_str().into());
@@ -61,7 +64,7 @@ mod tests {
             files: vec!["demo.kicad_pro".into(), "sub/a.kicad_sch".into()],
         };
         let text = manifest.to_json();
-        assert!(text.contains("\"generator\": \"kanga-kicad-package"));
+        assert!(text.contains("\"generator\": \"cirtoverria-kicad-package"));
         assert_eq!(Manifest::parse(&text), Ok(manifest));
 
         assert!(Manifest::parse("{}").is_err());
