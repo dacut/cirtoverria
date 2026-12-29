@@ -39,7 +39,8 @@ change what on a shared server. **Nothing here is built yet.**
   [the catalog](#6-the-catalog).
 - **A project is known by a random ID,** never by its path. What belongs to a project, such as its
   permissions and unsaved changes, is kept by that ID. A new project at the path of an old one gets
-  nothing of it.
+  nothing of it. On the desktop, which has no catalog, the ID is only kept in memory, and the user is
+  [asked](#project-ids-without-a-catalog) about changes that no longer fit.
 - **Shared mode only runs on Linux,** with a directory that tells upper from lower case. See
   [shared mode](#shared-mode).
 - **Symbolic links are treated as if they were not there,** in every mode. See
@@ -944,6 +945,34 @@ file system. Two things to be careful about:
   users, the others can do that too. So the secret that the page needs, now in step 8, has to be
   there when the desktop application is first given to people.
 
+#### Project IDs without a catalog
+
+The server gives a project a random ID when it is first opened, and only keeps it in memory, until
+the server stops. So the protocol is the same as in shared mode. Before it gives an ID, it looks up
+how the path is spelled on the disk. Then two spellings are one project on macOS and Windows too.
+
+**Unsaved changes have to outlast the server,** and the ID does not. After a restart, only the path
+says which project they may belong to. But they are kept with the versions of the files that they
+were made to, which shows whether these are still the same:
+
+| The files on the disk | What happens |
+| --- | --- |
+| Are as they were when the changes were made | The changes are back, as today |
+| Are others by now, or another project's | The changes are set aside, and the user is asked whether to restore or discard them. Today, they are applied at once, as a conflict |
+
+So a new project at the path of an old one does not open with changes that were made to the old one,
+and nothing is lost if it is the same project after all.
+
+**The same goes for a project that disappears and comes back** while the server runs. That it is
+gone does not end its ID, and discards nothing: a checkout with Git or a disk that was unplugged
+looks the same as a deleted project.
+
+If somebody puts an exact copy of the old project at its path, it still gets the changes. That does
+no harm, as they fit it.
+
+An ID in a file in the project was the other possibility. It would be copied along with the project,
+and end up in Git.
+
 ## 9. Order of work
 
 Each part is useful on its own and can be a pull request of its own, or several.
@@ -955,7 +984,8 @@ Each part is useful on its own and can be a pull request of its own, or several.
 2. **Project IDs and the catalog,** with folders, and the new protocol version. It starts with a
    trial of the tables and queries on Aurora DSQL, before anything depends on them. Contents stay on
    the local disk for now, but the layout for S3 is decided here, by project ID. The command on the
-   server starts here, with the first grant.
+   server starts here, with the first grant. So do
+   [project IDs without a catalog](#project-ids-without-a-catalog).
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
@@ -986,11 +1016,9 @@ connected.
 | 4 | Does View include downloading the files? | Only if chosen for the grant | Every viewer can copy the design as KiCad files |
 | 5 | Do viewers see changes that are not saved? | Yes | A second document for each project, with more memory and work |
 | 6 | Can an Editor delete a project? | Yes, since it can be restored | Only Admins |
-| 7 | How is a project known without a catalog, on the desktop? | By its path, as today. A new project at an old path still gets the unsaved changes of the old one, but as a conflict, so nothing is overwritten unless the user says so | An ID in a file in the project, which is copied along with it |
 
-Question 1 is needed before part 6, and question 7 with part 2. The rest can wait until part 5.
-Question 5 matters more now, since Everyone would also see what somebody is in the middle of
-changing.
+Question 1 is needed before part 6. The rest can wait until part 5. Question 5 matters more now,
+since Everyone would also see what somebody is in the middle of changing.
 
 ### Google
 
@@ -1055,7 +1083,7 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | Something can be created in a folder while it is being deleted | Both write to the row of the folder |
 | Users are typed as addresses, but addresses are given to others | Invitations, tied at the first sign-in |
 | A path can have two spellings, or lead through a link | Shared mode needs Linux and a directory that tells upper from lower case. Links are treated as if they were not there |
-| A new project at the path of an old one would get its permissions and unsaved changes | Both are kept by the ID of the project |
+| A new project at the path of an old one would get its permissions and unsaved changes | Both are kept by the ID of the project. Without a catalog, the user is [asked](#project-ids-without-a-catalog) |
 | The same group has different names in different places | The issuer is part of a group |
 | Everybody in the world may be able to sign in | They are let in, but see nothing without a grant. AuthenticatedUsers can be turned off |
 | View included the whole history, and nothing was said about downloading | Options of a grant |
