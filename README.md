@@ -1,5 +1,11 @@
 # Cirtoverria
-KiCad compatible libraries and frameworks in Rust
+
+Cirtoverria is a respin of the popular [KiCad](https://kicad.org/) electronic computer aided
+engineering (ECAD) suite for distributed systems.
+
+Although Cirtoverria is written in Rust, we consider it a derivative work of KiCad and, therefore,
+carries the same license as KiCad. The exception is the Newstroke
+glyphs in [`cva-stroke-font`](crates/cva-stroke-font/data/README.md), which are under CC0.
 
 ## Trying the viewer
 
@@ -37,6 +43,16 @@ cargo run --release -p cva-desktop -- web/dist path/to/projects
 On Linux it needs the development files of WebKitGTK (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu).
 Without them, leave it out of builds of everything with `--workspace --exclude cva-desktop`.
 
-[docs/architecture.md](docs/architecture.md) has the plan, and
-[the protocol](crates/cva-protocol/src/lib.rs) is for other viewers. [web/](web/README.md) is the
-page.
+[docs/architecture.md](docs/architecture.md) has the plan, and [web/](web/README.md) is the page.
+
+[docs/protocol.md](docs/protocol.md) describes how the server and its viewers talk to each other,
+for writing other viewers or servers in any language.
+[docs/scene-protocol.md](docs/scene-protocol.md) describes the drawings that they send, and the
+changes to them.
+
+[docs/kicad-file-formats.md](docs/kicad-file-formats.md) describes KiCad's file formats and their
+quirks, for writing your own readers and writers in any language.
+[docs/kicad-behavior-quirks.md](docs/kicad-behavior-quirks.md) does the same for how KiCad's editors
+behave: selecting, moving, wiring, and drawing.
+[docs/kicad-entity-component-design.md](docs/kicad-entity-component-design.md) proposes a data model
+of entities and components, unlike KiCad's, that still allows for import and export.

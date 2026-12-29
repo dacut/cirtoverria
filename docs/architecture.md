@@ -32,11 +32,11 @@ Server, or the same code inside Tauri
         └─ Storage: local disk or S3
 ```
 
-| Server | Browser |
-|---|---|
-| Load, parse, save, export | Draw, pan, zoom, show and hide layers |
-| Apply commands, undo, work out nets | Hover, select, snap to the grid |
-| Produce scenes and changes to them | Preview drags and wires being drawn |
+| Server                              | Browser                               |
+| ----------------------------------- | ------------------------------------- |
+| Load, parse, save, export           | Draw, pan, zoom, show and hide layers |
+| Apply commands, undo, work out nets | Hover, select, snap to the grid       |
+| Produce scenes and changes to them  | Preview drags and wires being drawn   |
 
 Nothing that follows the pointer waits for the network. While something is dragged, the browser
 moves its drawing; on release it sends one command, such as "move these items by this much".
@@ -63,21 +63,21 @@ of running commands in the browser too, if waiting for the server ever feels slo
 Core crates do no waiting: no async runtime, no network, and no UI. They also take times and new
 UUIDs from their caller, so that the same input always gives the same result.
 
-| Crate | Purpose |
-|---|---|
-| `cva-scene` | A drawing as shapes on layers, with the ID of the item each belongs to, what differs between two drawings, and a compact, versioned transfer format for both |
-| `cva-stroke-font` | KiCad's text shapes and measurements |
-| `cva-kicad-scene-*` | Scenes from symbols, schematics, footprints, and boards |
-| `cva-image-header` | The size and resolution of images, without decoding them |
-| `cva-point-tree` | Finding the points on a line among many others |
-| `cva-scene-svg` | SVG from scenes, for export and for tests without a browser |
-| `cva-kicad-edit` | Commands, how they apply, and undo |
-| `cva-kicad-symbol-search` | Finding symbols in libraries |
-| `cva-live` | Projects as viewers see them, drawn, with numbered revisions and the changes between them |
-| `cva-storage` | The async storage interface, with local disk (`cva-storage-disk`) and S3 in crates of their own |
-| `cva-protocol` | What the server and its viewers send each other, with examples that both sides are tested with |
-| `cva-server` | HTTP and live updates, sessions, sign-in hook, and permissions |
-| `web/` | The TypeScript UI, including an embeddable viewer |
+| Crate                       | Purpose                                                                                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cva-scene`               | A drawing as shapes on layers, with the ID of the item each belongs to, what differs between two drawings, and a compact, versioned transfer format for both |
+| `cva-stroke-font`         | KiCad's text shapes and measurements                                                                                                                         |
+| `cva-kicad-scene-*`         | Scenes from symbols, schematics, footprints, and boards                                                                                                      |
+| `cva-image-header`        | The size and resolution of images, without decoding them                                                                                                     |
+| `cva-point-tree`          | Finding the points on a line among many others                                                                                                               |
+| `cva-scene-svg`           | SVG from scenes, for export and for tests without a browser                                                                                                  |
+| `cva-kicad-edit`            | Commands, how they apply, and undo                                                                                                                           |
+| `cva-kicad-symbol-search`   | Finding symbols in libraries                                                                                                                                 |
+| `cva-live`                | Projects as viewers see them, drawn, with numbered revisions and the changes between them                                                                    |
+| `cva-storage`             | The async storage interface, with local disk (`cva-storage-disk`) and S3 in crates of their own                                                            |
+| `cva-protocol`            | What the server and its viewers send each other, with examples that both sides are tested with                                                               |
+| `cva-server`              | HTTP and live updates, sessions, sign-in hook, and permissions                                                                                               |
+| `web/`                      | The TypeScript UI, including an embeddable viewer                                                                                                            |
 
 This repository is under the GPL, version 3 or later, except for the glyphs in `cva-stroke-font`. They
 are under CC0, as the font's author intended. KiCad's `newstroke_font.cpp` is under the GPL, so the
@@ -103,11 +103,11 @@ much", not "replace this sheet". It also carries an ID, so that sending it again
 connection does not apply it twice. The revision its sender had seen is not needed: a command says
 what it needs to find, and is rejected if that is gone.
 
-| What two people do | Result |
-|---|---|
-| Change different properties of an item | Both changes stay |
-| Change the same property | The later command wins |
-| Change an item someone just deleted | Rejected, with the reason |
+| What two people do                     | Result                    |
+| -------------------------------------- | ------------------------- |
+| Change different properties of an item | Both changes stay         |
+| Change the same property               | The later command wins    |
+| Change an item someone just deleted    | Rejected, with the reason |
 
 **Undo is per person.** Undo is a new command that reverses that person's last one. It never goes
 back to a snapshot, which would undo other people's work. If someone has since changed the same
@@ -213,31 +213,31 @@ Electron can run the server as a separate process instead.
 
 ## Order of work
 
-1. **Core preparation.** *Done:* `ProjectLoader`, which loads a project without doing the reading;
+1. **Core preparation.** _Done:_ `ProjectLoader`, which loads a project without doing the reading;
    file access by bytes, with kinds of errors and removal; lenient board reading, which keeps items
    it cannot read; and a WebAssembly build in CI.
-2. **Scenes.** *Done:* the transfer format, the font, symbols, and schematics, with the colors,
+2. **Scenes.** _Done:_ the transfer format, the font, symbols, and schematics, with the colors,
    widths, and dashes of net classes, and SVG output compared with `kicad-cli`'s. The frame around
    the page is still missing.
 3. **Viewer.** A read-only server on local disk and the web viewer. The protocol has revision numbers
-   and live changes from the start. *Done:* the server, which has no sign-in yet and so only listens
+   and live changes from the start. _Done:_ the server, which has no sign-in yet and so only listens
    on its own computer unless told otherwise, the web viewer, and a trial of Tauri on Linux.
-4. **Footprints and boards** in the viewer. *Done:* scenes of both, compared with `kicad-cli`'s
+4. **Footprints and boards** in the viewer. _Done:_ scenes of both, compared with `kicad-cli`'s
    output, and boards in the server and the viewer, with a limit on the memory for reading them.
    Footprints are only shown on boards until there are libraries to open.
 5. **Editing** of schematics, in four parts, with one pull request each. Tests run several simulated
    clients with interleaved commands, undo, and dropped connections, and check that all end with the
    same document.
-   1. **Commands.** *Done:* moving, deleting, wires, properties, how commands apply, and undo per
+   1. **Commands.** _Done:_ moving, deleting, wires, properties, how commands apply, and undo per
       person, in `cva-kicad-edit`, without a server.
-   2. **Server.** *Done:* edits over the live connection, unsaved changes on the local disk, saving,
+   2. **Server.** _Done:_ edits over the live connection, unsaved changes on the local disk, saving,
       and conflicts. Anyone who can reach a server with editing can edit, as there is no sign-in
       yet, so this is off unless the server is started with `--edit`. KiCad's lock files are not
       looked at.
-   3. **Web viewer.** *Done:* selecting, dragging, properties, wires, undo, and saving. The page
+   3. **Web viewer.** _Done:_ selecting, dragging, properties, wires, undo, and saving. The page
       asks the server for the fields of an item when it is selected, as scenes only have what is
       drawn.
-   4. **Placing symbols.** *Done:* symbols from the libraries of the project and of the server
+   4. **Placing symbols.** _Done:_ symbols from the libraries of the project and of the server
       (`--symbols`), annotating them, rotating and mirroring, labels, and cutting out the wire under
       a symbol with two pins. The server draws what something will look like before it is placed.
 6. **S3.**
