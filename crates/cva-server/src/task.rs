@@ -8,7 +8,9 @@ use {
         error::ApiError,
         load::{Files, Loaded, LoadedBoard, compute, design_options, load, version},
         open::{Entry, Revision, Shared, State, is_used},
+        project_storage::ProjectStorage,
         recovery::EditedFiles,
+        symbols::table_path,
     },
     axum::http::StatusCode,
     cva_kicad_common::Uuid,
@@ -67,6 +69,10 @@ impl Work {
 struct Task {
     shared: Arc<Shared>,
     path: String,
+
+    /// The files that the project can use.
+    storage: ProjectStorage,
+
     state: watch::Sender<State>,
     latest: Arc<Revision>,
 
@@ -91,6 +97,9 @@ struct Task {
 
     /// Whether that says something about the project, so that what is shown is out of date.
     is_outdated: bool,
+
+    /// What to say about symbol libraries that the project cannot use.
+    library_problem: Option<String>,
 
     /// What it takes to edit the project, if somebody can.
     editing: Option<Editing>,
@@ -150,6 +159,7 @@ impl Task {
         path: String,
         state: &watch::Sender<State>,
     ) -> Result<Self, ApiError> {
+        let storage = shared.storage(&path);
         let turn = shared.loading.acquire().await;
         let mut recovered = None;
         if let Some(store) = &shared.options.editing {
@@ -166,8 +176,7 @@ impl Task {
         let mut board = None;
         let edited = recovered.as_ref().map(|(unsaved, _)| &unsaved.files);
         let limits = &shared.options.limits;
-        let (mut files, mut loaded) =
-            load(&*shared.storage, &path, limits, &mut board, edited).await;
+        let (mut files, mut loaded) = load(&storage, &path, limits, &mut board, edited).await;
         let mut error = None;
         if let (Err(failed), Some(edited)) = (&loaded, edited)
             && !edited.is_empty()
@@ -177,12 +186,12 @@ impl Task {
             // whether to save that anyway or to discard it.
             let failed = format!("with the changes that are not saved: {}", failed.message);
             let without = Some(&EditedFiles::new());
-            (files, loaded) = load(&*shared.storage, &path, limits, &mut board, without).await;
+            (files, loaded) = load(&storage, &path, limits, &mut board, without).await;
             if let Ok(Loaded { source: Some(source), .. }) = &mut loaded {
                 source.edited = edited.clone();
                 for path in edited.keys() {
                     if !files.contains(path) {
-                        files.set(path, version(&*shared.storage, path).await?);
+                        files.set(path, version(&storage, path).await?);
                     }
                 }
                 error = Some(failed);
@@ -194,7 +203,9 @@ impl Task {
         if let (Some(source), Some((unsaved, recovery))) = (loaded.source, recovered) {
             editing = Some(Editing::new(recovery, unsaved, source, &files));
         }
-        let status = status_of(error.as_deref(), editing.as_ref(), &files);
+        let library_problem = loaded.library_problem;
+        let status =
+            status_of(error.as_deref(), library_problem.as_deref(), editing.as_ref(), &files);
         let (view, instance) = (loaded.view.with_status(status), new_instance()?);
         let max_info = limits.info_bytes;
         let latest = move || Revision::new(LiveProject::new(instance, view), max_info);
@@ -205,6 +216,7 @@ impl Task {
         let mut task = Self {
             shared: shared.clone(),
             path,
+            storage,
             state: state.clone(),
             latest,
             board,
@@ -214,6 +226,7 @@ impl Task {
             try_again: false,
             is_outdated: error.is_some(),
             error,
+            library_problem,
             editing,
         };
         task.share();
@@ -222,8 +235,8 @@ impl Task {
     }
 
     async fn load(&mut self, edited: Option<&EditedFiles>) -> (Files, Result<Loaded, ApiError>) {
-        let Shared { storage, options, .. } = &*self.shared;
-        load(&**storage, &self.path, &options.limits, &mut self.board, edited).await
+        let limits = &self.shared.options.limits;
+        load(&self.storage, &self.path, limits, &mut self.board, edited).await
     }
 
     /// Looks for changes that others made to the files, and loads the project again once they are
@@ -236,7 +249,7 @@ impl Task {
             self.keep_unsaved().await;
         }
 
-        let now = match self.files.now(&*shared.storage).await {
+        let now = match self.files.now(&self.storage).await {
             Ok(now) => now,
             Err(error) => {
                 // This can be so for all projects at once, and each makes a new description.
@@ -259,7 +272,7 @@ impl Task {
         let _turn = shared.loading.acquire().await;
         // That can take long, and somebody may be writing again by now. If the files cannot be
         // looked at, loading them says why.
-        if let Ok(later) = self.files.now(&*shared.storage).await
+        if let Ok(later) = self.files.now(&self.storage).await
             && later != now
         {
             self.changed = Some(later);
@@ -298,7 +311,7 @@ impl Task {
     /// Refuses it if a file could be read before but no longer can. Otherwise, its drawings would
     /// be empty until somebody repairs it.
     async fn show(&mut self, loaded: Loaded, is_discarded: bool) -> Result<(), ApiError> {
-        let Loaded { view, read, broken, source } = loaded;
+        let Loaded { view, read, broken, library_problem, source } = loaded;
         if let Some((_, problem)) = broken.iter().find(|(file, _)| self.read.contains(*file)) {
             return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, problem));
         }
@@ -307,13 +320,14 @@ impl Task {
             if is_discarded || self.is_outdated {
                 editing.replace(source, &self.files);
             } else {
-                editing.update(source, &self.files);
+                editing.update(source, &self.files, &table_path(&self.path));
             }
         }
-        let before = (self.error.take(), self.is_outdated);
+        let libraries = replace(&mut self.library_problem, library_problem);
+        let before = (self.error.take(), self.is_outdated, libraries);
         self.is_outdated = false;
         if let Err(error) = self.publish(Some(view)).await {
-            (self.error, self.is_outdated) = before;
+            (self.error, self.is_outdated, self.library_problem) = before;
             return Err(error);
         }
         // The drawings can be the same even if something else is not.
@@ -341,7 +355,8 @@ impl Task {
     }
 
     async fn next_revision(&self, view: Option<View>) -> Result<Option<Revision>, ApiError> {
-        let status = status_of(self.error.as_deref(), self.editing.as_ref(), &self.files);
+        let (error, libraries) = (self.error.as_deref(), self.library_problem.as_deref());
+        let status = status_of(error, libraries, self.editing.as_ref(), &self.files);
         // Without a view, this is only longer than that of the last revision by the status, which
         // is short.
         let max_info =
@@ -502,13 +517,18 @@ impl Task {
 
     /// Writes what is not saved to the storage.
     async fn save(&mut self, id: Uuid, overwrite: &[String]) -> Result<(), String> {
-        let shared = self.shared.clone();
+        let storage = &self.storage;
         let Some(editing) = &mut self.editing else { return Err("this cannot be saved".into()) };
         let edited = editing.edited().clone();
         let mut conflicts = Vec::new();
         let mut expected = Vec::new();
         for (path, file) in &edited {
-            let now = version(&*shared.storage, path).await.map_err(|error| error.to_string())?;
+            if storage.check(path).is_err() {
+                // Writing it says why it cannot be, and does not keep the others from being saved.
+                expected.push(None);
+                continue;
+            }
+            let now = version(storage, path).await.map_err(|error| error.to_string())?;
             let is_known = now == Ok(file.base.clone())
                 // Only what the user could know of is overwritten.
                 || overwrite.contains(path) && self.files.has(path, &now);
@@ -525,7 +545,7 @@ impl Task {
         let mut errors = Vec::new();
         for ((path, file), was) in edited.iter().zip(expected) {
             let contents = file.text.as_bytes().to_vec();
-            match shared.storage.write(path, contents, was.as_ref()).await {
+            match storage.write(path, contents, was.as_ref()).await {
                 Ok(Written::Done(version)) => {
                     self.files.set(path, Ok(Some(version)));
                     editing.saved(path, &self.files);
@@ -575,10 +595,16 @@ impl Task {
 }
 
 /// What there is to say about a project besides what is in its files.
-fn status_of(error: Option<&str>, editing: Option<&Editing>, files: &Files) -> Status {
+fn status_of(
+    error: Option<&str>,
+    library_problem: Option<&str>,
+    editing: Option<&Editing>,
+    files: &Files,
+) -> Status {
     let mut status = Status { error: error.map(str::to_owned), ..Status::default() };
     if let Some(editing) = editing {
-        status.problems = editing.problem().map(str::to_owned).into_iter().collect();
+        status.problems =
+            [editing.problem(), library_problem].into_iter().flatten().map(str::to_owned).collect();
         status.unsaved = editing.edited().keys().cloned().collect();
         status.conflicts = editing.conflicts(files).cloned().collect();
     }

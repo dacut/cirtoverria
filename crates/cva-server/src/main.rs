@@ -15,7 +15,7 @@ use {
 
 const USAGE: &str = "\
 Usage: cva-server [--listen ADDRESS:PORT] [--host NAME]... [--https] [--web DIRECTORY]
-                    [--edit DIRECTORY] [--symbols DIRECTORY] DIRECTORY
+                    [--edit DIRECTORY] [--symbols DIRECTORY] [--share-files] DIRECTORY
 
 Serves the KiCad projects in DIRECTORY to web viewers. Without --edit, files are only read.
 
@@ -34,6 +34,11 @@ Serves the KiCad projects in DIRECTORY to web viewers. Without --edit, files are
                          time, use the same one.
   --symbols DIRECTORY    The symbol libraries (.kicad_sym) that can be used in all projects, such as
                          those that come with KiCad. Projects can also have their own next to them.
+  --share-files          Lets projects use schematics and symbol libraries that are in DIRECTORY but
+                         outside of their own directories. Whoever can add or edit a project can
+                         then read those of all others, and change their schematics with --edit.
+
+Symbolic links in DIRECTORY and in that of --symbols are treated as if they were not there.
 ";
 
 struct Arguments {
@@ -43,13 +48,14 @@ struct Arguments {
     web: Option<PathBuf>,
     edit: Option<PathBuf>,
     symbols: Option<PathBuf>,
+    share_files: bool,
     directory: String,
 }
 
 /// Reads the arguments, or gives `None` if they ask for help.
 fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Arguments>, String> {
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8017));
-    let (mut hosts, mut https) = (Vec::new(), false);
+    let (mut hosts, mut https, mut share_files) = (Vec::new(), false, false);
     let (mut web, mut edit, mut symbols, mut directory) = (None, None, None, None);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
@@ -71,13 +77,14 @@ fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Argum
             "--web" => web = Some(value()?.into()),
             "--edit" => edit = Some(value()?.into()),
             "--symbols" => symbols = Some(value()?.into()),
+            "--share-files" => share_files = true,
             option if option.starts_with('-') => return Err(format!("unknown option: {option}")),
             _ if directory.is_some() => return Err("only one directory can be served".to_owned()),
             _ => directory = Some(argument),
         }
     }
     let directory = directory.ok_or("no directory given")?;
-    Ok(Some(Arguments { listen, hosts, https, web, edit, symbols, directory }))
+    Ok(Some(Arguments { listen, hosts, https, web, edit, symbols, share_files, directory }))
 }
 
 /// An address as it is in the URLs that lead to it.
@@ -113,7 +120,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(arguments: Arguments) -> Result<(), String> {
-    let Arguments { listen, hosts, https, web, edit, symbols, directory } = arguments;
+    let Arguments { listen, hosts, https, web, edit, symbols, share_files, directory } = arguments;
     let storage = DiskStorage::new(&directory).map_err(|e| format!("{directory}: {e}"))?;
     let root = storage.root().display().to_string();
     // Otherwise every page would just be missing.
@@ -131,7 +138,8 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         RecoveryStore::open(&edit, &root).map_err(|error| format!("{}: {error}", edit.display()))
     };
     let editing = edit.map(open).transpose()?;
-    let mut options = ServerOptions { https, web, editing, symbols, ..ServerOptions::default() };
+    let mut options =
+        ServerOptions { https, web, editing, symbols, share_files, ..ServerOptions::default() };
     options.hosts.push(host(listen.ip()));
     options.hosts.extend(hosts);
 
@@ -163,6 +171,7 @@ mod tests {
         assert_eq!((all.edit, plain.edit), (Some("d".into()), None));
         assert_eq!((all.symbols, plain.symbols), (Some("e".into()), None));
         assert!(!all.https && read_all("--https a").https);
+        assert!(!all.share_files && read_all("--share-files a").share_files);
         assert_eq!(read_all("--host [::2] a").hosts, ["[::2]"]);
         assert_eq!(host(all.listen.ip()), "[::]");
         assert_eq!(host(plain.listen.ip()), "127.0.0.1");

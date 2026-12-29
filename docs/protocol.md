@@ -437,6 +437,10 @@ of names, keywords, and descriptions.
 
 If a library of the project has the same name as one of the server, only the project's is used.
 
+A server can refuse libraries that are outside of the project's directory. The reference server does
+so unless it is told otherwise. Then they are not used here, and the `problems` in the
+[project](#get-apiproject) name them.
+
 ### `GET /api/preview`
 
 A scene of a sheet that only has one new item, to show it at the pointer before it is placed. Only

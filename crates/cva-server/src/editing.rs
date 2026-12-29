@@ -204,15 +204,18 @@ impl Editing {
     }
 
     /// Goes on with the project as it was just loaded again, with what is not saved. If only the
-    /// board is another one, everybody can still undo what they did.
-    pub(crate) fn update(&mut self, source: Source, files: &Files) {
+    /// board or the file at `library_table` is another one, everybody can still undo what they did.
+    pub(crate) fn update(&mut self, source: Source, files: &Files, library_table: &str) {
         let now = &mut self.now;
         let project = now.document.project();
         let board = project.board_path();
         // A sheet can have the name that the board would have.
         let has_board = !project.hierarchy.iter().any(|sheet| sheet.file == board);
+        let has_table = !project.hierarchy.iter().any(|sheet| sheet.file == library_table);
         let is_same = files.is_same_except(&now.loaded, |path| {
-            has_board && path == board || now.unsaved.files.contains_key(path)
+            has_board && path == board
+                || has_table && path == library_table
+                || now.unsaved.files.contains_key(path)
         });
         if !is_same {
             return self.replace(source, files);

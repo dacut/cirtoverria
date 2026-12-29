@@ -31,6 +31,9 @@ cargo run --release -p cva-server -- --web web/dist --edit path/to/unsaved \
 
 [web/README.md](web/README.md) says how to edit.
 
+Projects can only use files in their own directories, unless the server is started with
+`--share-files`. Symbolic links are treated as if they were not there.
+
 It has no sign-in yet, so by default only the computer it runs on can reach it. See `--help` for
 other options.
 

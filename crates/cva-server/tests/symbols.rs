@@ -7,7 +7,8 @@ use {
     axum::Router,
     cva_kicad_schematic::{Item, Schematic},
     cva_protocol::{
-        ClientMessage, Command, Edit, LabelKind, Mirror, NewItem, ServerMessage, SymbolInfo, Turn,
+        ClientMessage, Command, Edit, LabelKind, Mirror, NewItem, ProjectInfo, ServerMessage,
+        SymbolInfo, Turn,
     },
     cva_scene::Scene,
     cva_server::{Limits, RecoveryStore, ServerOptions, router},
@@ -16,7 +17,9 @@ use {
         fs,
         path::{Path, PathBuf},
         sync::Arc,
+        time::Duration,
     },
+    tokio::time::{sleep, timeout},
     tokio_tungstenite::tungstenite::Message,
 };
 
@@ -49,6 +52,15 @@ fn table(rows: &[String]) -> String {
 
 /// A server whose own libraries are `Device` and `Other`, and the directory of these.
 fn start(name: &str, storage: Arc<MemoryStorage>, limits: Limits) -> (Router, PathBuf) {
+    start_with(name, storage, ServerOptions { limits, ..options() })
+}
+
+/// The same with other options.
+fn start_with(
+    name: &str,
+    storage: Arc<MemoryStorage>,
+    options: ServerOptions,
+) -> (Router, PathBuf) {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("symbols-{name}"));
     let _ = fs::remove_dir_all(&directory);
     let shared = directory.join("shared");
@@ -59,7 +71,7 @@ fn start(name: &str, storage: Arc<MemoryStorage>, limits: Limits) -> (Router, Pa
     fs::write(shared.join("Broken.kicad_sym"), "(").unwrap();
     fs::write(shared.join("README"), "nothing").unwrap();
     let editing = Some(RecoveryStore::open(directory.join("edits"), "test").unwrap());
-    let options = ServerOptions { editing, symbols: Some(shared.clone()), limits, ..options() };
+    let options = ServerOptions { editing, symbols: Some(shared.clone()), ..options };
     (router(storage, options), shared)
 }
 
@@ -132,7 +144,9 @@ fn symbols(schematic: &Schematic) -> Vec<(String, String)> {
 #[tokio::test]
 async fn finding_symbols() {
     let storage = storage();
-    let (server, shared) = start("finding", storage.clone(), Limits::default());
+    // With files that are shared, a library can be anywhere in the storage.
+    let sharing = ServerOptions { share_files: true, ..options() };
+    let (server, shared) = start_with("finding", storage.clone(), sharing);
     assert_eq!(search(&server, "").await, ["Device:R", "Device:C", "Other:X"]);
     assert_eq!(search(&server, "resistor").await, ["Device:R"]);
     let path = format!("/api/symbols?project={PROJECT}&search=crystal");
@@ -168,6 +182,86 @@ async fn finding_symbols() {
     assert_eq!(search(&server, "").await, ["Own:Mine", "Own:New", "Device:R2", "Zero:Z"]);
     storage.insert(TABLE, "(");
     assert_eq!(search(&server, "").await, ["Device:R", "Device:C", "Zero:Z"]);
+}
+
+/// Unless files are shared, a project only has the libraries in its own directory, and says so.
+#[tokio::test]
+async fn libraries_of_others() {
+    let storage = storage();
+    let hidden = library(&[("Hidden", "Secret")]);
+    storage.insert("secret/parts.kicad_sym", hidden.clone());
+    storage.insert("demo2/parts.kicad_sym", hidden);
+    storage.insert(OWN, library(&[("Mine", "A resistor")]));
+    let rows = [
+        row("Parts", "${KIPRJMOD}/../secret/parts.kicad_sym"),
+        row("Similar", "${KIPRJMOD}/../demo2/parts.kicad_sym"),
+        row("Device", "${KIPRJMOD}/parts/../../secret/parts.kicad_sym"),
+        row("None", "${KIPRJMOD}/../secret/none.kicad_sym"),
+        row("Own", "${KIPRJMOD}/../demo/parts/own.kicad_sym"),
+    ];
+    storage.insert(TABLE, table(&rows));
+    let (server, _) = start("others", storage.clone(), Limits::default());
+    // The server's own are not hidden by one that cannot be used.
+    assert_eq!(search(&server, "").await, ["Own:Mine", "Device:R", "Device:C", "Other:X"]);
+
+    let info =
+        async || -> ProjectInfo { get(&server, &format!("/api/project?project={PROJECT}")).await };
+    let problems = info().await.problems;
+    let [problem] = &problems[..] else { panic!("{problems:?}") };
+    assert!(problem.contains("outside of the project's directory"), "{problem}");
+    assert!(problem.ends_with(": Parts, Similar, Device, None"), "{problem}");
+
+    let mut socket = connect(&listen(server.clone()).await, None).await.unwrap();
+    // It is the same whether there is such a library or not.
+    let mut errors = Vec::new();
+    for (number, library) in [(10, "Parts"), (11, "None")] {
+        let command = add(vec![symbol(100, library, "Hidden", [0, 0])]);
+        let error = run(&mut socket, number, command).await.unwrap_err();
+        assert!(error.contains("outside of the project's directory"), "{error}");
+        errors.push(error.replace(library, ""));
+    }
+    assert_eq!(errors[0], errors[1]);
+
+    // Once the table is repaired, nothing is said any longer, and what was done can be undone.
+    let command = add(vec![symbol(100, "Own", "Mine", [0, 0])]);
+    assert_eq!(run(&mut socket, 12, command).await, Ok(()));
+    storage.insert(TABLE, table(&rows[4..]));
+    let repaired = async {
+        while !info().await.problems.is_empty() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(LONG, repaired).await.unwrap();
+    assert_eq!(run(&mut socket, 13, Command::Undo).await, Ok(()));
+}
+
+/// Tables can come from strangers, so what is said about them stays short.
+#[tokio::test]
+async fn many_libraries_of_others() {
+    let storage = storage();
+    let rows: Vec<_> = (0..100)
+        .map(|n| row(&format!("{n}{}", "é".repeat(1_000)), "${KIPRJMOD}/../x.kicad_sym"))
+        .collect();
+    storage.insert(TABLE, table(&rows));
+    let (server, _) = start("many-others", storage, Limits::default());
+    let info: ProjectInfo = get(&server, &format!("/api/project?project={PROJECT}")).await;
+    let [problem] = &info.problems[..] else { panic!("{:?}", info.problems) };
+    assert!(problem.len() < 1_000 && problem.ends_with("more"), "{problem}");
+}
+
+/// Links in the server's directory of libraries are as if they were not there.
+#[cfg(unix)]
+#[tokio::test]
+async fn linked_libraries() {
+    let (server, shared) = start("linked", storage(), Limits::default());
+    let outside = shared.with_file_name("outside.kicad_sym");
+    fs::write(&outside, library(&[("Linked", "")])).unwrap();
+    std::os::unix::fs::symlink(&outside, shared.join("Linked.kicad_sym")).unwrap();
+    assert_eq!(search(&server, "").await, ["Device:R", "Device:C", "Other:X"]);
+    let mut socket = connect(&listen(server).await, None).await.unwrap();
+    let command = add(vec![symbol(100, "Linked", "Linked", [0, 0])]);
+    let error = run(&mut socket, 10, command).await.unwrap_err();
+    assert!(error.contains("there is no library Linked"), "{error}");
 }
 
 #[tokio::test]

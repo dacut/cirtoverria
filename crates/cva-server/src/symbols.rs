@@ -2,10 +2,16 @@
 //!
 //! A project has those in its `sym-lib-table` that are stored next to it, and all projects have
 //! those in the server's directory. As in KiCad, a library of the project hides another one with
-//! the same name.
+//! the same name. Unless [files are shared](ServerOptions::share_files), those outside of the
+//! project's directory are left out.
 
 use {
-    crate::{error::ApiError, load::compute},
+    crate::{
+        ServerOptions,
+        error::ApiError,
+        load::compute,
+        project_storage::{OUTSIDE, ProjectStorage},
+    },
     axum::http::StatusCode,
     cva_kicad_lib_table::{LibTable, LibTableKind},
     cva_kicad_project::{FileError, FileErrorKind, into_text, resolve_path},
@@ -30,7 +36,7 @@ const MAX_FOUND: usize = 100;
 const MAX_LIBRARIES: usize = 1_000;
 
 /// The most bytes in the table of a project's libraries.
-const MAX_TABLE_BYTES: usize = 1 << 20;
+pub(crate) const MAX_TABLE_BYTES: usize = 1 << 20;
 
 /// For how many projects it is known what is in their libraries.
 const MAX_PROJECTS: usize = 8;
@@ -53,6 +59,7 @@ pub(crate) struct Symbols(Arc<Shared>);
 
 struct Shared {
     storage: Arc<dyn Storage>,
+    share_files: bool,
 
     /// Where the libraries are that all projects have.
     directory: Option<PathBuf>,
@@ -103,13 +110,33 @@ enum Place {
     Stored { path: String, version: Version },
 }
 
+/// The libraries of a project.
+struct Libraries {
+    /// Those that are there, its own first.
+    usable: Vec<Library>,
+
+    /// The names of those that it [cannot use](OUTSIDE), whether they are there or not.
+    outside: Vec<String>,
+}
+
+/// What a project has in the table of its libraries.
+pub(crate) struct Table {
+    /// The names and paths of those that it can use, whether they are there or not.
+    usable: Vec<(String, String)>,
+
+    /// The names of those that it [cannot use](OUTSIDE).
+    pub(crate) outside: Vec<String>,
+}
+
 impl Symbols {
-    pub(crate) fn new(
-        storage: Arc<dyn Storage>,
-        directory: Option<PathBuf>,
-        max_bytes: usize,
-    ) -> Self {
-        Self(Arc::new(Shared { storage, directory, max_bytes, kept: Arc::default() }))
+    pub(crate) fn new(storage: Arc<dyn Storage>, options: &ServerOptions) -> Self {
+        Self(Arc::new(Shared {
+            storage,
+            share_files: options.share_files,
+            directory: options.symbols.clone(),
+            max_bytes: options.limits.symbol_bytes,
+            kept: Arc::default(),
+        }))
     }
 
     /// Reads the server's own libraries, so that nobody has to wait for that later.
@@ -153,19 +180,29 @@ impl Symbols {
                 format!("more than {MAX_WANTED} different symbols cannot be added at once");
             return Err(ApiError::new(StatusCode::BAD_REQUEST, message));
         }
-        let libraries = self.0.libraries(project).await?;
+        let storage = self.0.storage(project);
+        let Libraries { usable, outside } = self.0.libraries(&storage, project).await?;
         for (library, name) in wanted {
-            let Some(of) = libraries.iter().find(|of| of.name == library) else {
-                let message = format!("there is no library {library}");
+            let Some(of) = usable.iter().find(|of| of.name == library) else {
+                let message = if outside.contains(&library) {
+                    format!("the library {library} is {OUTSIDE}")
+                } else {
+                    format!("there is no library {library}")
+                };
                 return Err(ApiError::new(StatusCode::NOT_FOUND, message));
             };
-            let definition = self.definition(of, &name).await?;
+            let definition = self.definition(&storage, of, &name).await?;
             found.insert((library, name), definition);
         }
         Ok(found)
     }
 
-    async fn definition(&self, library: &Library, name: &str) -> Result<Arc<Symbol>, ApiError> {
+    async fn definition(
+        &self,
+        storage: &ProjectStorage,
+        library: &Library,
+        name: &str,
+    ) -> Result<Arc<Symbol>, ApiError> {
         let mut kept = self.0.kept.clone().lock_owned().await;
         let known = kept.definitions.iter().position(|(of, own, _)| of == library && own == name);
         if let Some(known) = known.and_then(|known| kept.definitions.remove(known)) {
@@ -173,7 +210,7 @@ impl Symbols {
             kept.definitions.push_back(known);
             return Ok(definition);
         }
-        let contents = self.0.read(library, self.0.max_bytes).await?;
+        let contents = self.0.read(storage, library, self.0.max_bytes).await?;
         let (library, name) = (library.clone(), name.to_owned());
         // This goes on if whoever asked is gone, so that no other starts before it is done.
         compute(move || {
@@ -200,18 +237,19 @@ impl Symbols {
         // In a task of its own, this goes on if whoever asked gives up. Others need it as well.
         let look = tokio::spawn(async move {
             let mut kept = shared.kept.clone().lock_owned().await;
-            let libraries = shared.libraries(&project).await?;
+            let storage = shared.storage(&project);
+            let libraries = shared.libraries(&storage, &project).await?.usable;
             let is_own = |library: &Library| matches!(library.place, Place::Stored { .. });
             let (own, others): (Vec<_>, Vec<_>) = libraries.into_iter().partition(is_own);
 
             // Libraries that others hide are left out here, but still there for other projects.
             let hidden = std::mem::take(&mut kept.shared);
-            let (others, rest) = shared.index(others, hidden, None).await?;
+            let (others, rest) = shared.index(&storage, others, hidden, None).await?;
             let mut indexes: Vec<Arc<Index>> = Vec::new();
             let old = kept.projects.iter().position(|(path, _)| *path == project);
             let old = old.and_then(|old| kept.projects.remove(old));
             let old = old.map_or_else(Vec::new, |(_, old)| old);
-            let own = shared.index(own, old, Some(shared.max_bytes)).await;
+            let own = shared.index(&storage, own, old, Some(shared.max_bytes)).await;
             let shown = others.iter().map(|indexed| indexed.index.clone()).collect::<Vec<_>>();
             kept.shared = others;
             kept.shared.extend(rest.into_iter().filter(Indexed::is_there));
@@ -246,13 +284,28 @@ impl Indexed {
 }
 
 impl Shared {
-    /// The libraries of a project as they are now, its own first. For no project, the path is
-    /// empty.
-    async fn libraries(&self, project: &str) -> Result<Vec<Library>, ApiError> {
-        let mut libraries = Vec::new();
+    /// The files that the project at `path` can use.
+    fn storage(&self, path: &str) -> ProjectStorage {
+        ProjectStorage::new(self.storage.clone(), path, self.share_files)
+    }
+
+    /// The libraries of a project as they are now. For no project, the path is empty.
+    async fn libraries(
+        &self,
+        storage: &ProjectStorage,
+        project: &str,
+    ) -> Result<Libraries, ApiError> {
+        let (mut libraries, mut outside) = (Vec::new(), Vec::new());
         if !project.is_empty() {
-            for (name, path) in self.table(project).await? {
-                match self.storage.version(&path).await {
+            let table = match storage.read(&table_path(project), MAX_TABLE_BYTES).await {
+                Ok(file) => file.map(|file| file.contents),
+                Err(error) if error.kind == FileErrorKind::Unavailable => return Err(error.into()),
+                Err(_) => None,
+            };
+            let table = Table::parse(storage, project, table.unwrap_or_default());
+            outside = table.outside;
+            for (name, path) in table.usable {
+                match storage.version(&path).await {
                     Ok(Some(version)) => {
                         libraries.push(Library { name, place: Place::Stored { path, version } });
                     }
@@ -273,32 +326,7 @@ impl Shared {
             let own: HashSet<String> = libraries.iter().map(|of| of.name.clone()).collect();
             libraries.extend(shared.into_iter().filter(|library| !own.contains(&library.name)));
         }
-        Ok(libraries)
-    }
-
-    /// The names and paths of the libraries that are stored with a project.
-    async fn table(&self, project: &str) -> Result<Vec<(String, String)>, ApiError> {
-        let directory = project.rsplit_once('/').map_or("", |(directory, _)| directory);
-        let path = resolve_path(directory, LibTableKind::Symbol.file_name());
-        let table = match self.storage.read(&path, MAX_TABLE_BYTES).await {
-            Ok(Some(file)) => file.contents,
-            Err(error) if error.kind == FileErrorKind::Unavailable => return Err(error.into()),
-            Ok(None) | Err(_) => return Ok(Vec::new()),
-        };
-        // One that is broken does not keep anybody from using the server's libraries.
-        let table = into_text(&path, table).ok().and_then(|text| LibTable::parse(&text).ok());
-        let rows = table.into_iter().flat_map(|table| table.rows);
-        let rows = rows.filter(|row| !row.disabled && row.library_type == "KiCad");
-        let mut names = HashSet::new();
-        let stored = rows.filter_map(|row| {
-            let file = row.uri.strip_prefix("${KIPRJMOD}")?.trim_start_matches(['/', '\\']);
-            let path = resolve_path(directory, file);
-            let is_library = Path::new(&path).extension().is_some_and(|end| end == EXTENSION);
-            let is_usable = is_library && check_path(&path).is_ok();
-            // The first with a name counts.
-            (is_usable && names.insert(row.name.clone())).then_some((row.name, path))
-        });
-        Ok(stored.take(MAX_LIBRARIES).collect())
+        Ok(Libraries { usable: libraries, outside })
     }
 
     /// Finds out what is in some libraries. `old` are those that are known, of which this gives
@@ -306,6 +334,7 @@ impl Shared {
     /// after that are empty.
     async fn index(
         &self,
+        storage: &ProjectStorage,
         libraries: Vec<Library>,
         old: Vec<Indexed>,
         max_bytes: Option<usize>,
@@ -322,10 +351,11 @@ impl Shared {
             let indexed = match known {
                 Some(known) => known,
                 None => {
-                    let contents = match self.read(&library, left.unwrap_or(self.max_bytes)).await {
-                        Err(error) if error.is_temporary() => return Err(error),
-                        contents => contents.ok(),
-                    };
+                    let contents =
+                        match self.read(storage, &library, left.unwrap_or(self.max_bytes)).await {
+                            Err(error) if error.is_temporary() => return Err(error),
+                            contents => contents.ok(),
+                        };
                     let bytes = contents.as_ref().map(Vec::len);
                     compute(move || {
                         let index = parse(&library, contents.unwrap_or_default());
@@ -341,10 +371,15 @@ impl Shared {
         Ok((all, old.into_values().collect()))
     }
 
-    async fn read(&self, library: &Library, max_bytes: usize) -> Result<Vec<u8>, ApiError> {
+    async fn read(
+        &self,
+        storage: &ProjectStorage,
+        library: &Library,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ApiError> {
         match &library.place {
             Place::Stored { path, .. } => {
-                let file = self.storage.read(path, max_bytes).await?;
+                let file = storage.read(path, max_bytes).await?;
                 let gone = || {
                     let message = format!("the library {} is gone", library.name);
                     ApiError::new(StatusCode::NOT_FOUND, message)
@@ -366,6 +401,49 @@ impl Shared {
                 .await?
             }
         }
+    }
+}
+
+/// Where the table of a project's libraries is.
+pub(crate) fn table_path(project: &str) -> String {
+    resolve_path(directory(project), LibTableKind::Symbol.file_name())
+}
+
+fn directory(project: &str) -> &str {
+    project.rsplit_once('/').map_or("", |(directory, _)| directory)
+}
+
+impl Table {
+    /// Reads the table of the project at `project`. One that is broken has nothing, as that does
+    /// not keep anybody from using the server's libraries.
+    pub(crate) fn parse(storage: &ProjectStorage, project: &str, contents: Vec<u8>) -> Self {
+        let text = into_text(project, contents).ok();
+        let table = text.and_then(|text| LibTable::parse(&text).ok());
+        let rows = table.into_iter().flat_map(|table| table.rows);
+        let stored = rows.filter_map(|row| {
+            if row.disabled || row.library_type != "KiCad" {
+                return None;
+            }
+            let file = row.uri.strip_prefix("${KIPRJMOD}")?.trim_start_matches(['/', '\\']);
+            let path = resolve_path(directory(project), file);
+            let is_library = Path::new(&path).extension().is_some_and(|end| end == EXTENSION);
+            is_library.then_some((row.name, path))
+        });
+        let mut names = HashSet::new();
+        let mut table = Self { usable: Vec::new(), outside: Vec::new() };
+        for (name, path) in stored.take(MAX_LIBRARIES) {
+            match storage.check(&path) {
+                Err(error) if error.kind == FileErrorKind::PermissionDenied => {
+                    table.outside.push(name);
+                }
+                // The first with a name counts.
+                Ok(()) if check_path(&path).is_ok() && names.insert(name.clone()) => {
+                    table.usable.push((name, path));
+                }
+                _ => {}
+            }
+        }
+        table
     }
 }
 
@@ -397,8 +475,9 @@ fn shared_libraries(directory: &Path) -> io::Result<Vec<Library>> {
     Ok(libraries)
 }
 
+/// Fails for links, as if they were not there.
 fn shared_place(path: &Path) -> io::Result<Place> {
-    let file = fs::metadata(path)?;
+    let file = fs::symlink_metadata(path)?;
     if !file.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }

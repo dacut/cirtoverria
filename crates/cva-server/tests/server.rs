@@ -669,6 +669,43 @@ async fn unreadable_file() {
     timeout(LONG, wait).await.unwrap();
 }
 
+/// A sheet or board outside of the project's directory is refused in the same way whether it is
+/// there or not, and not tried again and again.
+#[tokio::test]
+async fn files_of_others() {
+    const SECRET: &str = "demo2/secret.kicad_sch";
+    let project = |file: &str| {
+        let id = "00000000-0000-0000-0000-000000000001";
+        format!(
+            r#"{{"schematic": {{"top_level_sheets":
+                [{{"uuid": "{id}", "name": "a", "filename": "{file}"}}]}}}}"#
+        )
+    };
+    let mut problems = Vec::new();
+    for name in ["secret", "none"] {
+        let storage = Arc::new(BadStorage { storage: storage(), ..BadStorage::default() });
+        storage.storage.insert(SECRET, schematic(&[10]));
+        storage.storage.insert(PROJECT, project(&format!("../demo2/{name}.kicad_sch")));
+        let server = router(storage.clone(), options());
+        let mut socket = connect(&listen(server.clone()).await, None).await.unwrap();
+        let info = receive_project(&server, &mut socket).await;
+        let of_file = info.problems.iter().find(|problem| problem.contains("demo2/"));
+        let problem = of_file.unwrap_or_else(|| panic!("{:?}", info.problems));
+        assert!(problem.contains("outside of the project's directory"), "{problem}");
+        problems.push(problem.replace(name, ""));
+        for drawing in &info.drawings {
+            assert!(get_scene_of(&server, &drawing.id).await.0.items.is_empty());
+        }
+
+        let reads = || storage.reads.load(Ordering::Relaxed);
+        let before = reads();
+        storage.storage.insert(SECRET, schematic(&[20]));
+        sleep(options().poll_interval * 20).await;
+        assert_eq!(reads(), before);
+    }
+    assert_eq!(problems[0], problems[1]);
+}
+
 /// Many who ask for the projects at the same time are answered together.
 #[tokio::test]
 async fn projects_are_looked_for_once() {

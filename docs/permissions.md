@@ -1,7 +1,8 @@
 # Permissions
 
 This is the plan for step 6 of [the architecture](architecture.md#order-of-work): who can see and
-change what on a shared server. **Nothing here is built yet.**
+change what on a shared server. Only the first part of the [order of work](#9-order-of-work) is
+built.
 
 1. [What is decided](#1-what-is-decided)
 2. [What the server does today](#2-what-the-server-does-today)
@@ -54,21 +55,33 @@ change what on a shared server. **Nothing here is built yet.**
 ## 2. What the server does today
 
 All but the last were tried on a running server with two projects, `team` and `secret`. They do no
-harm as long as everybody can do everything. With permissions, each is a way around them.
+harm as long as everybody can do everything. With permissions, each is a way around them. The first
+two and symbolic links are fixed since, by [part 1](#9-order-of-work).
 
 | What happens | Why it matters |
 | --- | --- |
-| A sheet in `team` can have the file `../secret/secret.kicad_sch`. Whoever opens `team` then sees that schematic. Editing and saving it in `team` **overwrites the file in `secret`** | Whoever can upload a project can read and change any schematic whose path they can guess |
-| The library table of `team` can name `${KIPRJMOD}/../secret/parts.kicad_sym`. Searching for symbols in `team` then finds those of `secret` | The same, for libraries |
+| _Fixed:_ A sheet in `team` can have the file `../secret/secret.kicad_sch`. Whoever opens `team` then sees that schematic. Editing and saving it in `team` **overwrites the file in `secret`** | Whoever can upload a project can read and change any schematic whose path they can guess |
+| _Fixed:_ The library table of `team` can name `${KIPRJMOD}/../secret/parts.kicad_sym`. Searching for symbols in `team` then finds those of `secret` | The same, for libraries |
 | On macOS, `secret/…` and `SECRET/…` open the same files as two separate live documents | A permission on one path does not cover the other |
-| A symbolic link in `team` that leads to `secret` opens `secret` under a path in `team`, as another separate live document | The same, on every system. Looking at paths alone does not show that the files are outside of `team` |
+| _Fixed:_ A symbolic link in `team` that leads to `secret` opens `secret` under a path in `team`, as another separate live document | The same, on every system. Looking at paths alone does not show that the files are outside of `team` |
 | After a project was deleted, and another was put at the same path, the new one had the unsaved edits of the old one | A path is not an identity. Permissions kept by path would be passed on in the same way |
 | Undo belongs to an `author` that the viewer makes up. Another connection that sent the same ID could undo the edit | The ID is only a label. It has to be tied to who is signed in |
 | Files are named by their path from the root of the storage, such as in the IDs of drawings | Somebody with access to one project learns the names of the folders that it is in |
 | `GET /api/projects` makes one list for everybody, and shares its bytes | The list has to differ for each user |
 
-The first two, and the symbolic links, are worth fixing before anything else, and do not depend on
-the rest of this plan.
+### A project's own directory
+
+The server only lets a project use files in its own directory, which is the one that its project
+file is in, with all that is below. This is so for sheets and for the libraries in its
+`sym-lib-table`. Others are refused in the same way whether they are there or not, and the project
+says which and why. The server's own libraries (`--symbols`) are for all projects.
+
+`--share-files` turns this off, for projects that share sheets with others on purpose. The desktop
+application always does, as everything there belongs to the user.
+
+**Two projects in the same directory, or one below the other, are not kept apart** by this. A
+project at the root of the storage can use everything in it. So each project should have a directory
+of its own. Permissions will need that to be so, which is for the [catalog](#6-the-catalog).
 
 ## 3. Signing in
 
@@ -942,11 +955,12 @@ were not there, in every mode and on every system:
 - Nothing is read or written through one. It is not enough to look first and open the file then, as
   somebody could put a link there in between. Opening has to refuse links itself.
 
-Only the directory that the server is started with can be reached through links. Whoever runs the
-server has chosen it.
+Only the directory that the server is started with can be reached through links, and that of
+`--symbols`. Whoever runs the server has chosen them. Links to single libraries in the latter are
+left out as well.
 
-**Today, links work** if they lead to something in the server's directory. Projects that rely on this
-will miss files, as if those had been deleted.
+This is built. Projects that relied on links to something in the server's directory now miss files,
+as if those had been deleted.
 
 ### Desktop and local use
 
@@ -994,10 +1008,10 @@ and end up in Git.
 
 Each part is useful on its own and can be a pull request of its own, or several.
 
-1. **Keep projects apart.** Refuse files and libraries outside of a project's directory, and leave
-   out [symbolic links](#symbolic-links), which could lead there. This fixes
-   [today's problem](#2-what-the-server-does-today) and does not depend on the rest. Projects that
-   share sheets with others on purpose stop working on a shared server, which has to say so.
+1. **Keep projects apart.** _Done:_ files and libraries outside of
+   [a project's own directory](#a-projects-own-directory) are refused, and
+   [symbolic links](#symbolic-links), which could lead there, are left out. Projects that share
+   sheets with others on purpose need `--share-files`, and say so without it.
 2. **Project IDs and the catalog,** with folders, and the new protocol version. It starts with a
    trial of the tables and queries on Aurora DSQL, before anything depends on them. Contents stay on
    the local disk for now, but the layout for S3 is decided here, by project ID. The command on the

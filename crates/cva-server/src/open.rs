@@ -5,6 +5,7 @@ use {
         ServerOptions,
         api::project_info,
         error::ApiError,
+        project_storage::ProjectStorage,
         task::{self, Work},
     },
     axum::{body::Bytes, http::StatusCode},
@@ -31,7 +32,7 @@ use {
 pub(crate) struct Projects(Arc<Shared>);
 
 pub(crate) struct Shared {
-    pub(crate) storage: Arc<dyn Storage>,
+    storage: Arc<dyn Storage>,
     pub(crate) options: ServerOptions,
 
     /// One for each project that can still be loaded at the same time.
@@ -135,6 +136,11 @@ impl Projects {
 }
 
 impl Shared {
+    /// The files that the project at `path` can use.
+    pub(crate) fn storage(&self, path: &str) -> ProjectStorage {
+        ProjectStorage::new(self.storage.clone(), path, self.options.share_files)
+    }
+
     fn open(&self) -> MutexGuard<'_, HashMap<String, Listed>> {
         // Nothing can panic halfway through a change.
         self.open.lock().unwrap_or_else(PoisonError::into_inner)

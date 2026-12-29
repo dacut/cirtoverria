@@ -1,7 +1,13 @@
 //! Loading projects from a storage.
 
 use {
-    crate::{Limits, error::ApiError, recovery::EditedFiles},
+    crate::{
+        Limits,
+        error::ApiError,
+        project_storage::{OUTSIDE, ProjectStorage},
+        recovery::EditedFiles,
+        symbols::{MAX_TABLE_BYTES, Table, table_path},
+    },
     axum::http::StatusCode,
     cva_kicad_board::Board,
     cva_kicad_design::DesignOptions,
@@ -9,7 +15,7 @@ use {
     cva_kicad_project::{FileError, FileErrorKind, LoadOptions, Problem, ProjectLoader, into_text},
     cva_kicad_scene_board::BoardInfo,
     cva_live::{BoardView, View},
-    cva_storage::{Storage, Version, too_large},
+    cva_storage::{Version, too_large},
     std::collections::{BTreeMap, BTreeSet},
     tokio::task::spawn_blocking,
 };
@@ -21,7 +27,7 @@ pub(crate) struct Files(BTreeMap<String, FileState>);
 
 impl Files {
     /// The same files as they are now.
-    pub(crate) async fn now(&self, storage: &dyn Storage) -> Result<Self, ApiError> {
+    pub(crate) async fn now(&self, storage: &ProjectStorage) -> Result<Self, ApiError> {
         let mut files = BTreeMap::new();
         for path in self.0.keys() {
             files.insert(path.clone(), version(storage, path).await?);
@@ -67,7 +73,7 @@ impl Files {
 pub(crate) type FileState = Result<Option<Version>, FileErrorKind>;
 
 /// What a file is like now. It is an error if that cannot be told.
-pub(crate) async fn version(storage: &dyn Storage, path: &str) -> Result<FileState, FileError> {
+pub(crate) async fn version(storage: &ProjectStorage, path: &str) -> Result<FileState, FileError> {
     match storage.version(path).await {
         Err(error) if error.kind == FileErrorKind::Unavailable => Err(error),
         version => Ok(version.map_err(|error| error.kind)),
@@ -83,6 +89,10 @@ pub(crate) struct Loaded {
 
     /// Those that are there but could not be read, and why.
     pub(crate) broken: BTreeMap<String, String>,
+
+    /// What to say about symbol libraries that the project [cannot use](OUTSIDE), if somebody can
+    /// edit it.
+    pub(crate) library_problem: Option<String>,
 
     /// What it takes to edit the project, if somebody can.
     pub(crate) source: Option<Source>,
@@ -147,7 +157,7 @@ impl DrawnBoard {
 /// If the project can be edited, `edited` has the files that are not saved, which take the place of
 /// those in the storage.
 pub(crate) async fn load(
-    storage: &dyn Storage,
+    storage: &ProjectStorage,
     path: &str,
     limits: &Limits,
     board: &mut Option<LoadedBoard>,
@@ -167,7 +177,7 @@ pub(crate) async fn load(
 
 /// Reads the files of a project as far as its limits allow.
 struct Reader<'a> {
-    storage: &'a dyn Storage,
+    storage: &'a ProjectStorage,
     limits: &'a Limits,
     bytes_left: usize,
 
@@ -210,6 +220,10 @@ impl Reader<'_> {
 
     /// Gives what is not saved of a file, if there is something.
     async fn read_edited(&mut self, path: &str) -> Result<Option<Contents>, ApiError> {
+        if self.storage.check(path).is_err() {
+            // It could be used when it was edited, but nobody should see it here now.
+            return Ok(None);
+        }
         let Some(edited) = &mut self.edited else { return Ok(None) };
         let Some(file) = edited.get(path) else { return Ok(None) };
         let now = version(self.storage, path).await?;
@@ -256,13 +270,13 @@ impl Reader<'_> {
 
 async fn load_files(
     reader: &mut Reader<'_>,
-    path: &str,
+    project_path: &str,
     board: &mut Option<LoadedBoard>,
 ) -> Result<Loaded, ApiError> {
     let limits = reader.limits;
     // A sheet that is not quite right should not keep the others from being seen.
     let options = LoadOptions::default().lenient(true).limits(limits.design);
-    let mut loader = ProjectLoader::new(path, &options);
+    let mut loader = ProjectLoader::new(project_path, &options);
 
     while !loader.wanted().is_empty() {
         let mut supplies = Vec::new();
@@ -271,9 +285,9 @@ async fn load_files(
             let contents = reader.read(&wanted).await?;
             match &contents {
                 Err(error) if error.kind == FileErrorKind::TooLarge => {
-                    return Err(too_large(path, limits.project_bytes).into());
+                    return Err(too_large(project_path, limits.project_bytes).into());
                 }
-                Ok(None) if wanted == path => {
+                Ok(None) if wanted == project_path => {
                     return Err(ApiError::new(StatusCode::NOT_FOUND, "there is no such project"));
                 }
                 _ => supplies.push((wanted, contents)),
@@ -313,6 +327,7 @@ async fn load_files(
             view: View::new(&project, &design_options)?,
             read: project.schematics.keys().cloned().collect(),
             broken,
+            library_problem: None,
             source: None,
         };
         let board = BoardOf {
@@ -326,6 +341,9 @@ async fn load_files(
     };
     let (mut loaded, of, document, is_whole) = compute(draw).await??;
 
+    if can_edit {
+        loaded.library_problem = library_problem(reader, project_path).await?;
+    }
     let sizes = reader.sizes.clone();
     let path = of.path.clone();
     let drawn = load_board(reader, of, board).await?;
@@ -341,6 +359,48 @@ async fn load_files(
         }
     }
     Ok(loaded)
+}
+
+/// Says which symbol libraries a project [cannot use](OUTSIDE), if there are any. Nobody would know
+/// why their symbols are not found otherwise.
+async fn library_problem(
+    reader: &mut Reader<'_>,
+    project: &str,
+) -> Result<Option<String>, ApiError> {
+    /// More would be hard to read, and strangers can choose the names.
+    const MAX_NAMES: usize = 5;
+    const MAX_NAME_CHARS: usize = 50;
+
+    let path = table_path(project);
+    // A sheet can have any name.
+    if reader.storage.is_shared() || reader.files.contains(&path) {
+        return Ok(None);
+    }
+    // This is not a part of the design, so it does not count towards its size.
+    let before = version(reader.storage, &path).await?;
+    let read = reader.storage.read(&path, MAX_TABLE_BYTES).await;
+    let (state, contents) = match read {
+        Ok(Some(file)) => (Ok(Some(file.version)), file.contents),
+        Ok(None) => (Ok(None), Vec::new()),
+        Err(error) if error.kind == FileErrorKind::Unavailable => return Err(error.into()),
+        // It is not tried again until it changes.
+        Err(_) => (before, Vec::new()),
+    };
+    reader.files.set(&path, state);
+    let (storage, project) = (reader.storage.clone(), project.to_owned());
+    let table = compute(move || Table::parse(&storage, &project, contents)).await?;
+    let shorten = |name: &String| match name.char_indices().nth(MAX_NAME_CHARS) {
+        Some((end, _)) => format!("{}…", &name[..end]),
+        None => name.clone(),
+    };
+    let mut names: Vec<_> = table.outside.iter().take(MAX_NAMES).map(shorten).collect();
+    if names.is_empty() {
+        return Ok(None);
+    }
+    if table.outside.len() > MAX_NAMES {
+        names.push(format!("and {} more", table.outside.len() - MAX_NAMES));
+    }
+    Ok(Some(format!("these symbol libraries are {OUTSIDE}: {}", names.join(", "))))
 }
 
 /// How to draw the sheets of a project.
@@ -434,7 +494,7 @@ pub(crate) async fn compute<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use {super::*, cva_storage::MemoryStorage};
+    use {super::*, cva_storage::MemoryStorage, std::sync::Arc};
 
     /// What is kept of a board takes memory, so it has to go when there is no such board any
     /// longer.
@@ -442,21 +502,22 @@ mod tests {
     async fn boards_that_are_gone_are_not_kept() {
         const PROJECT: &str = "a.kicad_pro";
         const BOARD: &str = "a.kicad_pcb";
-        let storage = MemoryStorage::default();
+        let files = Arc::new(MemoryStorage::default());
+        let storage = ProjectStorage::new(files.clone(), PROJECT, false);
         let limits = Limits::default();
         let mut kept = None;
         let sheet = r#"{"uuid": "00000000-0000-0000-0000-000000000001", "name": "a",
             "filename": "a.kicad_pcb"}"#;
         let same_name = format!(r#"{{"schematic": {{"top_level_sheets": [{sheet}]}}}}"#);
         for (project, has_board) in [("{}", false), (&*same_name, true)] {
-            storage.insert(PROJECT, "{}");
-            storage.insert(BOARD, r#"(kicad_pcb (version 20261031) (generator "a"))"#);
+            files.insert(PROJECT, "{}");
+            files.insert(BOARD, r#"(kicad_pcb (version 20261031) (generator "a"))"#);
             let (_, loaded) = load(&storage, PROJECT, &limits, &mut kept, None).await;
             assert!(loaded.is_ok_and(|loaded| loaded.broken.is_empty()) && kept.is_some());
 
-            storage.insert(PROJECT, project);
+            files.insert(PROJECT, project);
             if !has_board {
-                storage.remove(BOARD);
+                files.remove(BOARD);
             }
             let (_, loaded) = load(&storage, PROJECT, &limits, &mut kept, None).await;
             assert!(loaded.is_ok() && kept.is_none());

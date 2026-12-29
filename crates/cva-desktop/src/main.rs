@@ -38,7 +38,8 @@ fn start_server(web: PathBuf, directory: &Path) -> Result<Url, Box<dyn Error>> {
     // will do.
     let listener = async_runtime::block_on(TcpListener::bind("127.0.0.1:0"))?;
     let address = Url::parse(&format!("http://{}/", listener.local_addr()?))?;
-    let options = ServerOptions { web: Some(web), ..ServerOptions::default() };
+    // The files belong to whoever runs this, so projects can share them, as in KiCad.
+    let options = ServerOptions { web: Some(web), share_files: true, ..ServerOptions::default() };
     async_runtime::spawn(serve(listener, Arc::new(storage), options));
     Ok(address)
 }

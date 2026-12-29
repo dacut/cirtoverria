@@ -28,6 +28,10 @@
 //! names in [`ServerOptions::hosts`], and WebSockets only from its own pages. Without that, any web
 //! page that its user visits could do the same.
 //!
+//! A project can name any file as one of its sheets or libraries. Only those in its own directory
+//! are used, unless [`ServerOptions::share_files`] says otherwise. Otherwise, whoever can add a
+//! project could read and overwrite the schematics of others with it.
+//!
 //! Projects can come from strangers. [`Limits`] keep them from using too much memory. Viewers
 //! cannot either: what is sent to many is shared, and connections that do not accept it are closed.
 //!
@@ -49,6 +53,7 @@ mod live_socket;
 mod load;
 mod open;
 mod preview;
+mod project_storage;
 mod recovery;
 mod symbols;
 mod task;
@@ -98,8 +103,17 @@ pub struct ServerOptions {
 
     /// The directory with the symbol libraries (`.kicad_sym`) for all projects, such as those that
     /// come with KiCad. Projects can also have their own next to them. As long as nobody can edit,
-    /// nobody needs them.
+    /// nobody needs them. Symbolic links in it are treated as if they were not there.
     pub symbols: Option<PathBuf>,
+
+    /// Whether projects can use schematics and symbol libraries outside of their own directories,
+    /// anywhere in the storage. Saving a project then also changes such schematics. This is for a
+    /// server whose users can all change every project anyway.
+    ///
+    /// Without this, such files are refused, whether they are there or not. The directory of a
+    /// project is the one that its project file is in, with all that is below, so a project at the
+    /// root of the storage can still use everything.
+    pub share_files: bool,
 
     /// How much projects can use.
     pub limits: Limits,
@@ -177,6 +191,7 @@ impl Default for ServerOptions {
             idle_time: Duration::from_secs(60),
             editing: None,
             symbols: None,
+            share_files: false,
             limits: Limits::default(),
             web: None,
         }
@@ -246,7 +261,7 @@ pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
     let (https, can_edit) = (options.https, options.editing.is_some());
     let listing = Listing::new(storage.clone());
     let limits = options.limits;
-    let symbols = Symbols::new(storage.clone(), options.symbols.clone(), limits.symbol_bytes);
+    let symbols = Symbols::new(storage.clone(), &options);
     if can_edit && options.symbols.is_some() {
         let symbols = symbols.clone();
         tokio::spawn(async move { symbols.prepare().await });

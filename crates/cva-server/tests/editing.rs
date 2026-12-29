@@ -488,6 +488,66 @@ fn a_server_that_stops() {
     });
 }
 
+/// A sheet of another project, which [`with_secret`] uses.
+const SECRET: &str = "secret/secret.kicad_sch";
+
+/// The same as [`two_sheets`], but the sheet in the other is that of another project.
+async fn with_secret() -> Arc<MemoryStorage> {
+    let storage = two_sheets();
+    let root = read_text(&*storage, ROOT).await;
+    storage.insert(ROOT, root.replace("child.kicad_sch", "../secret/secret.kicad_sch"));
+    storage.insert("secret/secret.kicad_pro", "{}");
+    storage.insert(SECRET, schematic(&[10, 20]));
+    storage
+}
+
+/// If files are not shared, a sheet that is outside of the project's directory is not read, even
+/// if it was edited when they were. It is not written either, but others are.
+#[test]
+fn sheets_of_others() {
+    let directory = directory("sheets-of-others");
+    let child = child_drawing();
+    let runtime = Runtime::new().unwrap();
+    let storage = runtime.block_on(with_secret());
+    let start = async |share_files| {
+        let options = ServerOptions { share_files, ..editable(&directory) };
+        let server = router(storage.clone(), options);
+        (server.clone(), listen(server).await)
+    };
+    runtime.block_on(async {
+        let (server, address) = start(true).await;
+        let mut client = Client::new(&server, &address, &child, 1).await;
+        assert!(!client.scene.items.is_empty() && client.info().await.problems.is_empty());
+        client.run(shift(&child, 1, 50)).await.unwrap();
+        client.run(save()).await.unwrap();
+        assert_eq!(stored_height(&*storage, SECRET, 1).await, Some(51));
+        client.run(shift(&child, 1, 50)).await.unwrap();
+        client.run(shift(ROOT, 1, 100)).await.unwrap();
+    });
+    // The next server uses the same changes, so this one has to be gone.
+    runtime.shutdown_timeout(Duration::from_secs(5));
+
+    Runtime::new().unwrap().block_on(async {
+        let before = storage.version(SECRET).await.unwrap();
+        let (server, address) = start(false).await;
+        let mut client = Client::new(&server, &address, &child, 2).await;
+        assert!(client.scene.items.is_empty());
+        let info = client.info().await;
+        assert_eq!(info.unsaved, [ROOT, SECRET]);
+        let [problem] = &info.problems[..] else { panic!("{:?}", info.problems) };
+        assert!(problem.contains(SECRET) && problem.contains("outside of the project's directory"));
+
+        let overwrite = vec![SECRET.to_owned()];
+        let error = client.run(Command::Save { overwrite }).await.unwrap_err();
+        assert!(error.contains("1 of 2 files were saved. ") && error.contains(SECRET), "{error}");
+        assert!(error.contains("outside of the project's directory"), "{error}");
+        assert_eq!(stored_height(&*storage, ROOT, 1).await, Some(101));
+        assert_eq!(storage.version(SECRET).await.unwrap(), before);
+        client.run(Command::Discard).await.unwrap();
+        assert!(client.info().await.unsaved.is_empty());
+    });
+}
+
 /// A project with changes can be closed while nobody looks at it.
 #[tokio::test]
 async fn closed_with_changes() {
