@@ -1,6 +1,6 @@
 # Architecture
 
-This is the plan for serving kanga-ecad through a web UI: what runs where, how editing and storage
+This is the plan for serving Cirtoverria through a web UI: what runs where, how editing and storage
 work, and the order things get built in. The `cva-kicad-*` crates exist today. Everything else
 named here is planned unless [Order of work](#order-of-work) says it is done.
 
