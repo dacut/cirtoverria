@@ -520,8 +520,8 @@ impl Task {
         let storage = &self.storage;
         let Some(editing) = &mut self.editing else { return Err("this cannot be saved".into()) };
         let edited = editing.edited().clone();
-        // Files can belong together: in old projects, the root has the references of all symbols until
-        // all files are saved. So the others are not saved either.
+        // Files can belong together: in old projects, the root has the references of all symbols
+        // until all files are saved. So the others are not saved either.
         if let Some(error) = edited.keys().find_map(|path| storage.check(path).err()) {
             return Err(format!(
                 "nothing was saved: {error}. Discard the changes, or ask whoever runs the server to \
