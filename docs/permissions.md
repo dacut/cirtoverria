@@ -1,0 +1,1075 @@
+# Permissions
+
+This is the plan for step 6 of [the architecture](architecture.md#order-of-work): who can see and
+change what on a shared server. **Nothing here is built yet.**
+
+1. [What is decided](#1-what-is-decided)
+2. [What the server does today](#2-what-the-server-does-today)
+3. [Signing in](#3-signing-in)
+4. [Who somebody is](#4-who-somebody-is)
+5. [What somebody can do](#5-what-somebody-can-do)
+6. [The catalog](#6-the-catalog)
+7. [Where this is checked](#7-where-this-is-checked)
+8. [Desktop and local use](#8-desktop-and-local-use)
+9. [Order of work](#9-order-of-work)
+10. [Open questions](#10-open-questions)
+11. [Holes that were found](#11-holes-that-were-found)
+12. [Sources](#12-sources)
+
+## 1. What is decided
+
+- **Grants on a folder apply to everything below it,** unless the grant is for this folder only, or
+  an item below does not inherit. Both are switches, as in Windows. See [Inheritance](#inheritance).
+- **There are only grants.** Nothing denies a permission to somebody.
+- **Sharing with an email address** makes an invitation. It is tied to the identity of whoever first
+  signs in with that address.
+- **Everybody who can sign in is let in.** They see nothing until somebody shares something with
+  them.
+- **There are two built-in groups,** Everyone and AuthenticatedUsers. Everyone includes people who
+  have not signed in. A PCB house can show its designs that way.
+- **There is a group Administrators,** as in Windows. A claim in the token marks its members. Being
+  in it gives nothing by itself: they have to sign in again to act as one, and what they do can be
+  seen.
+- **A proxy signs users in** with OpenID Connect. SAML is left out for now. Nginx is in front of it
+  on every shared server.
+- **When a session ends, the page stays open,** and signing in again happens in another window.
+- **Versions are kept in S3 or something compatible.** Git on another server is an option for later.
+- **A server that is hardly used should cost next to nothing,** on AWS too.
+- **Permissions are kept in PostgreSQL,** which on AWS is Aurora DSQL. See
+  [the catalog](#6-the-catalog).
+
+## 2. What the server does today
+
+All but the last were tried on a running server with two projects, `team` and `secret`. They do no
+harm as long as everybody can do everything. With permissions, each is a way around them.
+
+| What happens | Why it matters |
+| --- | --- |
+| A sheet in `team` can have the file `../secret/secret.kicad_sch`. Whoever opens `team` then sees that schematic. Editing and saving it in `team` **overwrites the file in `secret`** | Whoever can upload a project can read and change any schematic whose path they can guess |
+| The library table of `team` can name `${KIPRJMOD}/../secret/parts.kicad_sym`. Searching for symbols in `team` then finds those of `secret` | The same, for libraries |
+| On macOS, `secret/…` and `SECRET/…` open the same files as two separate live documents | A permission on one path does not cover the other |
+| After a project was deleted, and another was put at the same path, the new one had the unsaved edits of the old one | A path is not an identity. Permissions kept by path would be passed on in the same way |
+| Undo belongs to an `author` that the viewer makes up. Another connection that sent the same ID could undo the edit | The ID is only a label. It has to be tied to who is signed in |
+| Files are named by their path from the root of the storage, such as in the IDs of drawings | Somebody with access to one project learns the names of the folders that it is in |
+| `GET /api/projects` makes one list for everybody, and shares its bytes | The list has to differ for each user |
+
+The first two are worth fixing before anything else, and do not depend on the rest of this plan.
+
+## 3. Signing in
+
+### A proxy in front
+
+```
+Browser
+   │ HTTPS
+Nginx            certificates, limits, compression
+   │
+oauth2-proxy     signs users in ────── OpenID Connect ────── the login server
+   │ with a signed token for those who are signed in
+cva-server ───── the catalog, S3
+```
+
+The **login server** is where a company keeps its accounts, such as Microsoft Entra, Okta, or
+Google. It is not part of this project.
+
+Our server needs no code for signing in, no client secret, and no sessions. Mistakes there are the
+worst kind, and others have already made and fixed them.
+
+**The proxy finds out who somebody is. Our server decides what they can do.** The proxy cannot do
+the second part: it does not know folders or grants, and it sees a WebSocket open but not the
+commands in it.
+
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) comes first, since it is small, is made
+for this, and needs no database. But our server should not depend on it. Any proxy will do that:
+
+1. adds a signed token (JWT) in a header to the requests of signed-in users,
+2. either refuses other requests, or passes them on without a token, as
+   [configured](#without-signing-in),
+3. passes on WebSockets, and `Host` with its port,
+4. ends a session after a [fixed time](#how-long-a-session-lasts),
+5. brings users back to the whole address that they wanted, and
+6. can send a user to sign in again who already is signed in. Only
+   [Administrators](#administrators) need this.
+
+The configuration of our server then has the name of the header, the issuer, the audience, and where
+the keys are.
+
+| Proxy | Token for our server | When to use it |
+| --- | --- | --- |
+| oauth2-proxy | The login server's ID token | The default |
+| Apache with [mod_auth_openidc](https://github.com/OpenIDC/mod_auth_openidc) | The same, in `OIDC_id_token` | Where Apache is already in use. See [below](#nginx-or-apache) |
+| [Pomerium](https://www.pomerium.com/docs/capabilities/getting-users-identity) | Its own | Where a company has it for other services |
+| [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/) | Its own | Free for up to 50 users, with nothing to run. But it leaves out groups without an error if there are too many |
+| [AWS load balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html) | Its own, in its own format | If there is one anyway. It costs more than the rest of a small server |
+
+Only oauth2-proxy was tried. The others are from their documentation. With those that make their own
+token, it has to be checked whether it says when the user last signed in, or nobody can act as an
+Administrator.
+
+Open-source Nginx cannot do this alone. Its module for OpenID Connect (OIDC) only comes with the
+commercial version. It can _ask_ oauth2-proxy about each request (`auth_request`) instead of sending
+requests through it. That works too, but has traps that go away with the proxy in the path: in
+tests, the usual redirect lost half of the address, and headers that Nginx was not told to clear
+came through.
+
+### Nginx or Apache
+
+They do the same job for plain files, but differ in two ways that matter here.
+
+**Apache can sign users in by itself.** The module mod_auth_openidc does what oauth2-proxy does, so
+there is one program less to run. Another, mod_auth_mellon, does SAML. It gives the application the
+user's name but no signed token, so our server would have to believe a header.
+
+**Apache needs a thread for each open WebSocket,** and every open page has one. In a test, Apache
+2.4 with 10 threads answered nobody any more once 10 pages were connected. Nginx, with a single
+process, had 40 connected and went on. An option in Apache for this is only in its development
+version, and is called experimental there. More threads help, but take memory, which is what a small
+server is short of.
+
+So Nginx with oauth2-proxy stays the default. Apache is fine for a few dozen users, and where people
+know it already. Whether its module also renews the ID token, and not only the access token, has to
+be tried first.
+
+### No SAML for now
+
+SAML is not dead, but it is hard to do safely. It signs parts of an XML document, and the program
+that checks the signature and the one that reads the name can disagree on which part that is. Many
+of the holes in SAML software came from this. Good implementations exist, but they are large or tied
+to one web server: Shibboleth, mod_auth_mellon for Apache, and Keycloak.
+
+The login servers that companies use most also have OIDC, so ask for that first. If a customer only
+has SAML, something can translate it to OIDC, and nothing changes in our server:
+
+- **Amazon Cognito** on AWS. There is nothing to run. 50 users a month are free, and each one after
+  that costs $0.015.
+- **[Keycloak](https://www.keycloak.org)** elsewhere. It also reads groups from LDAP. It needs about
+  1.25 GB of memory, which is more than the rest of a small server.
+- **Not Dex,** although it is small. Its own documentation says that its SAML part is unmaintained
+  and likely lets attackers in.
+
+**OAuth2 alone does not say who signed in.** OIDC, which is built on it, does. A provider with only
+OAuth2, such as GitHub for users, gives us no signed token, and would need Keycloak in between.
+
+### What is left for our server
+
+**It checks the token itself:** the signature, the issuer, the audience, and the time. It believes
+no other header, except for [groups from the proxy](#groups-from-the-proxy). In a test, oauth2-proxy
+was told not to send the user's name in headers, and then **passed on an `X-Forwarded-User` that the
+client had made up**. It did replace a made-up `Authorization` header with the real token.
+
+A token also has groups as a list. In headers, they are one text with commas in between, and names
+from LDAP have commas of their own.
+
+**It ends connections.** The proxy only checks when a connection opens. In a test, the login server
+stopped renewing a session. Ordinary requests were refused a few seconds later, but **a WebSocket
+that was open could still edit**. It can stay open for days. So:
+
+1. Every five minutes, the page sends an ordinary request that names its connection. It goes through
+   the proxy, so it only arrives if there still is a session.
+2. If its token is good and for the same user, the connection goes on with the groups that it has.
+3. If there was no such request for 15 minutes, or the session has reached its
+   [longest time](#how-long-a-session-lasts), the server says "sign in again" and closes the
+   connection.
+
+**It treats a bad token as an error, and not as nobody.** A request without a token is from
+Everyone. One with a token that is not valid means that the configuration is wrong. The server says
+so, and does not send the user to sign in again, which would not help and could go on forever.
+
+### How it goes
+
+If the server does not use the group Everyone, the proxy sends whoever has no session to the login
+server, and then back to their link. If it does, the page loads for everybody. When our server
+answers 401, the page itself goes to `/oauth2/start?rd=…` with its own address, encoded. Both were
+tried with an address with a project and a drawing in it, and both came back.
+
+If the session ends while the page is open:
+
+1. The page keeps its commands, and says that nothing is being saved. It shows a button to sign in.
+   Browsers block windows that open without a click.
+2. The button opens a small window, which ends on a page of ours that tells the first one and
+   closes. They have to use a `BroadcastChannel`, since some login pages cut the tie between
+   windows.
+3. If it is the same user, the page connects again and sends its commands. For another user, it
+   drops them, or they would be carried out in the wrong name.
+
+What to watch out for in the configuration, which we should provide and test:
+
+- **`Host` has to be `$http_host` in Nginx.** With `$host`, which has no port, our server refused
+  WebSockets unless the port is the usual one.
+- **oauth2-proxy keeps sessions for 168 hours** unless told otherwise. Set `cookie-expire` to the
+  [longest time for a session](#how-long-a-session-lasts), and leave `cookie-refresh` off.
+- **The session cookie reaches our server too.** It must not be in any log.
+- **Tokens with many groups are large.** Nginx needs larger buffers for headers then, and
+  oauth2-proxy should keep its sessions in Redis, not in cookies.
+- **Only the proxy may reach the server.** Checking tokens protects who somebody is, but not against
+  somebody who reads the traffic or skips the limits.
+
+### Without signing in
+
+oauth2-proxy can pass on requests without a session (`skip-auth-route`). In a test, it still added
+the token for those who have one, and removed a made-up token from those who have none. So our
+server can always tell them apart. This is only turned on together with the group
+[Everyone](#built-in-groups).
+
+**A session that ends then looks like somebody who never signed in.** In the test, the login server
+refused to renew a session, and the proxy went on answering, just without a token. A user would
+quietly see less, or lose what they were doing. So a connection belongs to one user until it closes.
+If its renewal comes without a token, the server says "sign in again". The page remembers that
+somebody was signed in, and says the same.
+
+A copy can also be published as static files, as the [architecture](architecture.md#permissions)
+says. That needs no server, and always shows the version that was published.
+
+### How long a session lasts
+
+**Whoever runs the server sets the longest time for a session.** 8 hours is the default. It counts
+from signing in, whether or not the page is in use. The page warns shortly before, and keeps what
+was not sent yet, as [above](#how-it-goes).
+
+**This only works if the proxy does not renew sessions.** oauth2-proxy has a limit of its own
+(`cookie-expire`), but each renewal starts it again. In a test with a limit of 8 seconds and
+renewing every 3, a page in use was still signed in after 20. Without renewing, the session ended on
+time.
+
+| | Renewing off (the default) | Renewing on |
+| --- | --- | --- |
+| Longest time | Set here, and always kept | Only if the login server has one, as Keycloak does |
+| Somebody is deleted, or leaves a group | Noticed at the next sign-in, so after 8 hours at most | Noticed when the token is renewed, often within an hour |
+
+- **An Administrator can block somebody at once,** so waiting 8 hours is not the only way.
+- **Our server checks the limit too,** as only it can close open WebSockets. Without renewing, the
+  token is always the one from signing in, so the time in it (`iat`) is when the session began.
+- **The token expires before the session,** for Google after about an hour. In a test, oauth2-proxy
+  went on sending it. So our server accepts an expired token until the limit, but only from the
+  proxy, which proves itself with the [secret](#groups-from-the-proxy). Otherwise, a token that
+  leaked would be good for 8 hours.
+- **Signing in again may not ask for anything.** If the login server still knows the user, it sends
+  them straight back. How often it asks for a password or a passkey is set there. For Google
+  Workspace, that is the session length in its admin console.
+
+### How long access lasts
+
+| What changes | When it takes effect |
+| --- | --- |
+| A grant, or somebody is blocked | At once, for open connections too |
+| The groups of a user, or whether they exist | When they next sign in, so after 8 hours at most |
+| Nothing at all | After 8 hours, everybody signs in again |
+
+Nobody tells us when a user is deleted. These limits are the only guarantee, so the longest time is
+worth looking at in each deployment.
+
+## 4. Who somebody is
+
+### States
+
+| State | What they get |
+| --- | --- |
+| Not signed in | What is shared with Everyone. If the server does not use that group, nothing, and the proxy sends them to the login server |
+| Signed in | Whatever they have grants for. At first, that is an empty page that says so, and with which account |
+| Session has ended | Nothing new, but an open page keeps its state |
+
+**"Everybody who can sign in" depends on the login server.** If it is one for the public, or shared
+between companies, this is everybody in the world. That is safe as long as they have no grants. But
+AuthenticatedUsers then means the whole world too. So:
+
+- Register the server for a single tenant.
+- If that is not possible, limit [who can use the server](#who-can-use-the-server).
+- AuthenticatedUsers can be turned off in the configuration.
+
+### Principals
+
+| Principal | Identified by |
+| --- | --- |
+| User | An ID of our own, which belongs to an issuer and a subject |
+| Group | The issuer and the ID in the token |
+| AuthenticatedUsers | Built in. Whoever has a valid token |
+| Everyone | Built in. All of the above, and whoever has none |
+
+The type is part of the principal, so that a group cannot be named after a user.
+[Administrators](#administrators) are not in this list, as nothing can be shared with them.
+
+A user is the pair of `iss` and `sub` in the token. The OIDC standard says that no other claims
+identify a user reliably. For Microsoft Entra, it is `tid` and `oid`: there, `sub` differs between
+applications, so registering this server again would lose all users.
+
+Grants refer to our own ID. When a company moves to another login server, all subjects change. The
+[command on the server](#the-command-on-the-server) can then link the new ones to the existing
+users. Without that, every grant would be void.
+
+> **Pitfall:** Some proxies, and everything that translates SAML, make tokens of their own. Then the
+> issuer and the subjects are theirs. Changing from one to another, or adding one later, makes
+> everybody somebody new until they are linked. With Keycloak, that also happens if its
+> database is lost.
+
+### Users and invitations
+
+We cannot list users, but we can remember those who have signed in.
+
+1. If exactly one known user has the address, the grant is to that user. The page shows their name
+   and whether they are [inactive](#inactive-users), so that whoever shares can notice a stale
+   account.
+2. Otherwise, it is an **invitation** for the address. It allows nothing yet.
+3. When somebody first signs in with that address, their invitations become grants to _that user_.
+   From then on, the address does not matter.
+4. An invitation that nobody has claimed after 30 days expires. This limits how long an address that
+   is given to somebody else can be a problem.
+
+An address only counts if the token says that it is verified (`email_verified`), or if the
+configuration says that this login server can be trusted for its domain. In Entra, the claim `email`
+can have addresses that nobody has checked, and applications that relied on it could be taken over.
+
+A known user is only suggested to somebody who types the full address. Otherwise, the field lists
+everybody who uses the server.
+
+### Groups
+
+Groups are whatever the token says. Our server does not ask LDAP or any other directory.
+
+- **"No groups" and "could not find out" are different.** With more than 200 groups, Entra sends
+  _none_, and a hint to ask elsewhere. Then the server has to tell the user, and write it to its
+  log. Otherwise, somebody just loses access, and nobody knows why. The better fix is in Entra: only
+  send groups that are assigned to the application. Cloudflare Access leaves out groups that do not
+  fit _without_ any hint, so grants to groups are unreliable with it.
+- **Use IDs, not names,** where the login server has them. A name can be given to another group.
+- **We cannot check that a group exists.** The page offers the groups that the user is in, which
+  avoids most typing errors. For others, it says if nobody with that group has signed in yet.
+- **We cannot say who is in a group.** So the server can show which grants a project has, but not
+  who can see it. If a customer has to prove that, their directory has to answer it.
+
+### Groups from the proxy
+
+Some login servers, such as Google, do not put groups in the token. Then the proxy can look them up,
+and send them in a header. A header is not signed, so there is a second one with a secret that only
+the proxy and our server know. **Without the right secret, our server ignores the groups.**
+
+This was tried with oauth2-proxy and a stand-in for the login server:
+
+- It replaced headers with these names that the client had made up, also when they were spelled
+  differently, and removed them for somebody who was not signed in.
+- **It joins groups with commas.** The groups `a,b` and `c` arrived as `a,b,c`. So this must not be
+  used where the name of a group can have a comma, as in LDAP. Groups in Google are addresses, and
+  those in Entra are IDs, which have none.
+
+Everything else treats these groups like those in a token, Administrators too. So we do not need
+groups of our own.
+
+### Who can use the server
+
+This is a setting in the configuration, for login servers that let in more people than they should:
+
+| Setting | Who counts as signed in |
+| --- | --- |
+| Everybody | Whoever the login server lets in. Right for Entra with a single tenant, and Google with _Internal_ |
+| Domains | Whoever has one of these domains in the token (`hd` for Google) |
+| Invited | Whoever has an invitation, or used one before |
+
+The last two can be combined. All others are treated like somebody who is not signed in, with a
+message that says why.
+
+- **Domains are in the configuration,** since they hardly ever change, and a mistake lets in
+  everybody.
+- **People are in the database.** There is no separate list of who is allowed, as the invitations
+  are that list already. A second one would have to be kept in step with it.
+- **An Administrator can block a user,** which is kept in the database as well. Somebody from
+  outside keeps their Google account when a project ends, so nobody else turns it off. This is not a
+  denial in a grant: it is for the whole server, and for one user by their ID, which is in every
+  token. It takes effect at once.
+- **Blocking does not help with the setting "Everybody"** if anybody can make an account. They just
+  make another. That one has no grants, but it is in AuthenticatedUsers.
+
+### Built-in groups
+
+| | Everyone | AuthenticatedUsers |
+| --- | --- | --- |
+| Who | Anybody who can reach the server | Anybody who can sign in |
+| In the configuration | Off by default | On by default |
+| Most that it can have | `list`, and Viewer | Any folder permission but `admin`, and Editor |
+
+- **When a group is off, its grants do nothing.** So one switch closes a server to the public.
+- **Everyone cannot comment or edit.** There would be no name for the history, nobody to undo for,
+  and nobody to stop. If a PCB house wants comments from its customers, they sign in.
+- **Neither can be Admin.** Otherwise, a stranger could take a project from its owner.
+- **They do not appear in "shared with me".** That list would have everything that anybody made
+  public. Such projects are found by their folder or by a link. When somebody shares with Everyone,
+  the page says whether the folder can be listed by them too.
+- **Everyone sees no names** of users, neither in the history nor of who else is here.
+- **Strangers must not use up the server.** They have their own, smaller limits on connections and
+  open projects, for each address and together. Users who are signed in are served first.
+
+## 5. What somebody can do
+
+### Projects
+
+**For permissions, a project is what a file is in Windows,** and never a folder. It has files and
+directories inside, but that is like the inside of a ZIP file. No grant and no switch can be on a
+schematic, a board, or a directory in a project. So:
+
+- Folders of the catalog and directories in a project have nothing to do with each other. The page
+  should not show them in the same way.
+- Whoever can see a project can see all of it, and whoever can edit it can edit all of it.
+- Nothing in a project can point to a file in another one. It works the same wherever it is moved.
+- Moving a schematic to another project is copying what is in it. It needs `export` here, and `edit`
+  there.
+
+| Permission | Viewer | Commenter | Editor | Admin | Allows |
+| --- | --- | --- | --- | --- | --- |
+| `view` | yes | yes | yes | yes | Seeing the project as it is now, with changes that are not saved |
+| `history` | option | option | yes | yes | Seeing earlier versions, and who made them |
+| `export` | option | option | yes | yes | Downloading files, and exporting to other formats |
+| `comment` | | yes | yes | yes | Adding highlights and comments, and deleting one's own |
+| `edit` | | | yes | yes | Changing, saving, renaming, deleting, and restoring the project |
+| `admin` | | | | yes | Changing grants, moving the project, and deleting anybody's comments |
+
+- **Each role includes those before it.** An Admin who cannot edit would be no safeguard, as they
+  could grant it to themselves.
+- **A grant has a role, not a list of permissions.** When a later version adds a permission, it only
+  has to be added to a role, and not to all grants.
+- **There is no `save` without `edit`.** Everybody sees a change once it is made, saving writes
+  everybody's changes, and those who may only edit could never finish anything.
+- **Highlights** here are those that are saved with comments. Live ones, which others see but nobody
+  saves, need `comment` as well.
+- **Losing `edit` undoes nothing.** The user's unsaved changes stay in the live document, since
+  others may have built on them.
+
+### Folders
+
+| Permission | Allows |
+| --- | --- |
+| `list` | Seeing the names of what is in the folder |
+| `createProject` | Creating projects in it |
+| `createSubfolder` | Creating folders in it |
+| `delete` | Removing the folder if it is empty |
+| `admin` | All of the above, renaming, moving, and changing grants |
+
+A grant on a folder has any of these, a role for projects, or both: "the group Hardware can create
+projects in this folder and below, and is Editor of everything in it". Everything but `delete`
+includes `list`, since a name that is taken would otherwise tell that something is there.
+
+Whoever creates something gets a grant as its Admin.
+
+### Inheritance
+
+Windows has two switches for this, and both are useful here:
+
+| Switch | Where | Default |
+| --- | --- | --- |
+| **Inherits from its folder** | On each folder and project | On |
+| **Applies to everything below,** or to this folder only | On each grant on a folder | Everything below |
+
+With them, **the root is a folder like any other**. A usual first grant on it is "AuthenticatedUsers
+have `list`, this folder only". Then everybody sees what is at the top, and nothing of what
+is inside. The root only differs in that it has no parent, so it has nothing to inherit, and cannot
+be moved or deleted.
+
+- **Permissions add up.** Somebody has whatever any grant gives them, as a user or through any
+  group.
+- **To check a request,** take the grants on the item. As long as it inherits, go to its folder, and
+  add the grants there that apply to everything below. If anything is missing or broken, such as a
+  folder that is not there, the answer is no.
+- **Inherited access is worked out when it is needed.** Windows copies it to every item instead, so
+  a change at the top has to be written to everything below.
+- **A role for projects always applies below,** since a folder itself has nothing to edit. If a
+  group should have `list` here only, but a role further down, those are two grants.
+
+**Switching inheritance off is not a denial.** It stops grants, and never takes away one that is on
+the item itself. This matters because group membership is unreliable here. A denial for a group
+fails open when the group is missing from a token, while a missing grant fails closed. So private
+projects in shared folders are possible, and there are still no negative permissions.
+
+What follows from it:
+
+- **It needs `admin` on the item.** The page lists the inherited grants and asks which to keep.
+  Those become grants on the item. Whoever does it always stays Admin, or they would shut themselves
+  out.
+- **It can shut out the Admins of the folder above.** If the only Admin of the item leaves, an
+  [Administrator](#administrators) has to help. To make that rare, the page suggests a second one.
+- **The name can still be seen** by whoever can list the folder. The names of what is in it have to
+  be unique, so they could find out anyway. A project whose name is secret has to be in a folder
+  that is private.
+- **A folder with something private in it cannot be deleted** by an Admin who cannot see into it, as
+  it is not empty. The page has to say why.
+- **Later grants higher up do not arrive.** When a new colleague gets access to the folder, they do
+  not get it to the private project. The page marks such items, and says how many there are when
+  somebody shares a folder.
+- **Moving** an item that inherits changes who has access. The page shows who gains and who loses it
+  first. An item that does not inherit keeps its grants.
+
+**Shared with me** is a list of what somebody has access to but cannot reach by going down from the
+root, because they cannot list a folder on the way.
+
+### Rules for Admins
+
+**1. Nobody can give more than they have.** Somebody with `admin` for this folder only can only make
+grants for this folder only. Otherwise, an Admin of the root could give themselves everything below
+it. So the root's Admins decide who can see and create folders at the top, but not what is in them.
+Whoever creates a folder at the top is its first Admin.
+
+**2. Everything has an Admin.** Apart from the root, each folder and project has at least one, by a
+grant on it or an inherited one that applies to everything below. A change that would leave none is
+refused, whether it removes a grant, moves something, or switches inheritance off. It is enough to
+check the item that is changed, as whatever inherits from it then has one too.
+
+The Admin that counts has to be a user who has signed in before, or a group that whoever makes the
+change is in. An invitation, or a group with a typing error in its name, may be nobody at all.
+
+**3. An Admin of a folder can be shut out** of something in it that does not inherit, as in Windows.
+They still see its name. When the last Admin of something has left the company, which we cannot
+notice, an Administrator helps.
+
+### Administrators
+
+**Who is one** is decided at the login server. The configuration of our server names a _claim_,
+which is a statement in the token, and the value that it has to have. For example: the claim
+`groups` contains this ID, or the claim `roles` contains `cirtoverria-administrator`. Nobody can
+join from the page. If nothing is configured, there are no Administrators.
+
+**Being one gives nothing by itself.** Administrators are ordinary users until they say otherwise,
+as with `sudo`:
+
+1. They choose "Act as Administrator" on the page and give a reason.
+2. Our server notes the time, for this connection.
+3. A small window opens, and the login server asks them to sign in again, with whatever it demands:
+   a passkey, a code, or both.
+4. The page sends the new token. The server checks that it is for the same user, that it has the
+   claim, and that **they signed in after step 2**.
+5. They are an Administrator in this one tab, for 15 minutes. The page shows that all the time.
+   Renewing the connection does not make it longer, and other tabs do not have it.
+
+**What an Administrator can do then:**
+
+- see the names of all folders and projects, and who has access to them,
+- block a user, and let them in again,
+- see the report about [inactive users](#inactive-users), and enable them again, and
+- make somebody an Admin of an item, or of the root. That can be themselves, but it does not have to
+  be. If somebody has left, their team gets the project, and the Administrator never sees it.
+
+They cannot open a project that way, or change or erase one. If they make themselves an Admin, that
+is a grant like any other, which stays until somebody removes it. The record of changes has the
+reason, and the item's other Admins are told.
+
+**With most login servers, we do not have to build passkeys or codes.** OpenID Connect has this
+already. The page asks the login server to check the user again (`prompt=login`, `max_age=0`), and
+the token says when that was (`auth_time`). What we have to write is steps 2, 4, and 5. Google is
+the exception, and [an open question](#google).
+
+In a test with oauth2-proxy and a stand-in for the login server, this worked for a user who was
+signed in all along: the request was passed on, and the token with the new time reached our side.
+What to watch out for:
+
+- **The request to sign in again proves nothing.** It is in the address of the login page, where the
+  user, or whoever took over their session, can remove it. Only `auth_time` counts. If it is not in
+  the token, the answer is no.
+- **How they signed in is up to the login server.** If it accepts a password again, so do we. Its
+  rules can demand a second factor from this group. If it reports a level (`acr`), our configuration
+  can name the one that is needed, and the page asks for it (`acr_values`).
+- **Not all login servers can do this:**
+
+  | | Asks again | Says when |
+  | --- | --- | --- |
+  | Microsoft Entra | Yes | `auth_time` has to be turned on as an optional claim |
+  | Keycloak | Yes | Yes |
+  | Amazon Cognito | Yes | Yes |
+  | Okta | Has levels (`acr_values`) | Yes |
+  | Google | Its documentation has no way to ask. See [Google](#google) | Only if turned on and asked for |
+
+- **oauth2-proxy only passes this on in its new configuration format,** which is still called alpha.
+  It has a list of what the page may ask for. In the test, anything else was dropped. The format can
+  change with a new version, so the version has to be fixed.
+
+This protects against a stolen session, a computer that was left open, and mistakes. It does not
+protect against somebody who can sign in as an Administrator, second factor and all, nor against
+whoever manages the login server.
+
+### Inactive users
+
+Grants to somebody who has left do no harm by themselves, as nobody can sign in to use them. But
+auditors ask for them to be removed, and they are right: the list of who has access should be true.
+NIST SP 800-53, which many organizations have to follow, asks for inactive accounts to be disabled
+(AC-2(3)), and for permissions to be reviewed, and removed if nobody needs them any more (AC-6(7)).
+
+**Inactive means that somebody has not signed in for X days.** Whoever runs the server sets X.
+Nobody tells us when a user is deleted at the login server, so this is the only sign that we get. It
+is a reliable one, as a session has a [longest time](#how-long-a-session-lasts): whoever uses the
+server has to sign in again and again. If X is not set, nothing is removed, and the report still
+works.
+
+**The report** is for Administrators, and can be saved as a file for an audit. It has:
+
+- each user, when they last signed in, and what they have grants for,
+- who becomes inactive soon, and where they are the only Admin,
+- who was inactive, what was removed, and when,
+- who was an Administrator when they last signed in, and
+- grants to groups that no active user was in when they last signed in. These may be out of date
+  too, but we cannot be sure, so an Administrator or an Admin has to decide.
+
+**When somebody becomes inactive,** the server does this without being asked:
+
+1. The user is disabled. From then on, nothing that they have counts, not even through a group.
+2. Their grants are removed, and so are the groups that we remember for them.
+3. The record of changes gets each grant that was removed, with the reason. The Admins of the items
+   are told.
+
+If they come back, they can sign in, but only see what Everyone sees, and a message that says why.
+An Administrator can enable them again, with or without the grants that were removed. That has to be
+a decision, and not happen by signing in, or disabling them would mean nothing.
+
+What to watch out for:
+
+- **They may be the last Admin of something.** That must not stop the removal, though a person could
+  not do the same ([rule 2](#rules-for-admins)). The item is then without an Admin, is at the top of
+  the report, and stays there until an Administrator names one. The report warns 14 days before, so
+  that it does not come to that.
+- **It must not depend on a task that runs every night.** If that fails, nobody notices. So the
+  server also looks at the last time when somebody signs in, before it writes the new one. Whoever
+  comes back too late is disabled at that moment.
+- **After a long outage, everybody looks inactive,** or with a wrong clock. If more than a quarter
+  of all users would be removed at once, the server disables them, but waits for an Administrator
+  before it removes grants.
+- **The user stays in the database,** without grants. Otherwise, the history of projects would have
+  changes by nobody, and the audit would have no proof.
+- **When somebody last signed in is personal.** Only Administrators can see it for everybody, and it
+  is not in any log. Whoever shares with somebody only sees if they are inactive.
+
+Some login servers can tell others when a user is deleted, with a protocol called SCIM. That would
+be faster than waiting X days, and may come later. X would still be needed for the others.
+
+### The command on the server
+
+Some things are too rare, or too dangerous, for the page:
+
+- erasing something for good,
+- linking users after a change of the login server, and
+- naming an Admin for an item, enabling a user, and the report about inactive users, for servers
+  without Administrators, or where they are all inactive themselves.
+
+It cannot be reached over the network, and needs access to the database. The record of changes has
+what it did, and Admins of the item can see that.
+
+Whoever runs the server, the database, or the AWS account can read all designs, whatever we build.
+The server has to read them to draw them.
+
+### No owner
+
+In Windows, every item also has an owner, at first whoever created it. The owner can always change
+the permissions, even if they are denied everything else. Administrators can make themselves the
+owner. We leave this out, as each of its uses is covered:
+
+| What an owner is for in Windows | Here |
+| --- | --- |
+| Nobody can lock everybody out by mistake | Rule 2 |
+| Whoever creates something can control it | They get a grant as its Admin, which can be seen and removed like any other |
+| Administrators can get back in | They can here too, without being an owner |
+
+An owner would not help when people leave, as that is when the owner is gone too. It would also be a
+second way to have access, which is not in the list of grants. The page can still show who created
+something, but that allows nothing.
+
+### How close to Windows
+
+Many people who manage servers know the permissions of Windows, and those of SharePoint work in a
+similar way. What they know should be right here too. The danger is not in what is missing, as they
+notice that. It is in what looks the same and does something else.
+
+| Windows | Here | |
+| --- | --- | --- |
+| Grants to users and groups, which add up | The same | |
+| Everyone, and Authenticated Users | The same | |
+| Inheritance can be switched off for an item, and inherited grants are kept or dropped | The same | The Admins of the folder can be shut out in both |
+| A grant can be for this folder only | The same | |
+| Administrators can take control of anything | The same | They have to sign in again first, and can also give it to somebody else |
+| A list of who has access, and why | The same | Only for users who have signed in, with the groups that they had then |
+| Full control, Modify, Read | Admin, Editor, Viewer | Commenter has no counterpart |
+| Denials | None | Left out on purpose. Group membership can be missing from a token, and then a denial does nothing |
+| Many special permissions for each item | Four roles, and five permissions for folders | Simpler, and nothing to unlearn |
+| An owner | None | Whoever creates something is its Admin |
+| Whoever can change permissions can give any | Nobody can give more than they have | Stricter. The page has to say why it refuses |
+
+The words on the page can be the usual ones, such as "inheritance" and "this folder only". But the
+texts have to be our own, as `LIC-01` in [AGENTS.md](../AGENTS.md) demands.
+
+### Deleting
+
+1. **Deleting a project** moves it to the trash. Everybody who has it open is told, and its unsaved
+   changes are kept. Those with `edit` can restore it. It does not count as being in the folder.
+2. **Deleting a folder** leaves a tombstone with its parent and grants. So projects in the trash
+   still have the same people who can restore them. If the folder is gone, restoring asks for
+   another.
+3. **Erasing** needs the [command on the server](#the-command-on-the-server), removes all versions,
+   and cannot be undone. Somebody will upload a confidential file by mistake.
+4. **Discarding** unsaved changes first stores them as a version. Until there are versions, only an
+   Admin can discard changes that are not all their own.
+
+## 6. The catalog
+
+The catalog has folders, projects, grants, users, invitations, and a record of changes. The storage
+only has contents. This also solves the lack of folders in S3: they are not there at all.
+
+### Which database
+
+The aim is a database that costs nothing while nobody uses it, and that is not only on AWS. No
+single service is both. But PostgreSQL runs everywhere, and **Aurora DSQL** on AWS understands the
+same language, and charges for use only.
+
+| | On AWS, hardly used | Elsewhere | Implementations |
+| --- | --- | --- | --- |
+| **PostgreSQL, with Aurora DSQL on AWS** | Nothing, up to 100,000 units of work and 1 GB a month. Then $8 for a million units, and $0.33 per GB | A container | **One** |
+| DynamoDB, and PostgreSQL elsewhere | Cents | A container | Two, that work in very different ways |
+| PostgreSQL on Amazon RDS | About $12 a month and storage, for the smallest | A container | One |
+| Aurora Serverless | Pauses when it is not used, but only without open connections, and then takes a while to wake up | A container | One |
+| SQLite on the server's disk | Nothing | Nothing | One, but only ever for one server process, and we have to take care of backups |
+
+Prices are for `us-east-1` in December 2026.
+
+**The first is what we use.** It costs as little as DynamoDB for a small server. One implementation
+also means that the tests that everybody can run are for the code that runs on AWS. DynamoDB Local
+would not help elsewhere: Amazon says that it is only for development and testing, and its license
+does not allow passing it on.
+
+**DSQL is not quite PostgreSQL,** so our SQL has to keep to what both can do:
+
+- **Transactions can fail when they are committed,** if another one changed the same rows. The
+  server has to run them again from the start. DSQL always works like this. In PostgreSQL, we use
+  the isolation level `REPEATABLE READ`, so that the tests find mistakes there too.
+- **A transaction changes at most 3,000 rows,** which is more than anything here needs.
+- **Changes to the tables** are made one at a time, each in a transaction of its own, and indexes
+  are built in the background. The program that updates the tables has to know that.
+- **It signs in with AWS credentials** instead of a password. Amazon has a crate for that,
+  `aurora-dsql-sqlx-connector`, for `sqlx`. Both have licenses that we can use.
+- **There is no local version.** So besides the tests with PostgreSQL, some have to run on a real
+  cluster before a release.
+
+DSQL itself was not tried. If it turns out not to work for us, a server on AWS can run PostgreSQL in
+a container, next to the others.
+
+### What a small server costs
+
+The database is not the largest part. With one small machine that runs Nginx, oauth2-proxy, and our
+server, it is about this on AWS, for a month:
+
+| | |
+| --- | --- |
+| Machine with 2 GB of memory and a public address (Lightsail) | $12 |
+| Catalog in Aurora DSQL | Nothing, if it stays in the free tier |
+| Contents in S3 | Cents |
+| **Not needed:** load balancer | $16, and more with use |
+| **Not needed:** Amazon RDS | $12 and storage |
+| **Not needed:** Keycloak | A machine with more memory |
+
+Whether 2 GB is enough depends on the size of the projects, and has to be measured. The server
+cannot be switched off while nobody uses it, since it has the open projects and unsaved changes.
+Starting it only when somebody comes would save the most, but needs those to be elsewhere first.
+
+### The tables
+
+| Table | Has |
+| --- | --- |
+| Items | Folders and projects: ID, parent, name, whether it inherits, whether it is in the trash |
+| Grants | Item, principal, whether it applies below, folder permissions, role |
+| Users and identities | Our own ID and name, when they last signed in, their groups at that time, whether they are blocked or disabled, and the issuers and subjects that belong to them |
+| Invitations | Address, item, the same as in a grant, when it expires |
+| Changes | Who changed which grant or switch, and when |
+
+One query finds the grants that count for an item, and another finds what is shared with a user and
+their groups.
+
+**Checking first and then writing is not enough.** Two transactions can each check something that
+the other is about to change, and both succeed. These were tried with PostgreSQL 17:
+
+| At the same time | With checks only | What prevents it |
+| --- | --- | --- |
+| A folder is moved below another, and that one below the first | Both succeed. **The two folders are in a loop, cut off from the root, with everything in them** | Every move also writes to the row of the root |
+| Something is created in a folder that is put in the trash | Both succeed, and it is in a folder that is gone | Creating also writes to the row of the folder |
+| Two Admins remove each other | Both succeed, and nobody is left | Changing a grant also writes to the row of the item |
+| Two items get the same name | One is refused | A unique key |
+
+In the first three cases, one of the two was refused once both wrote to the same row.
+
+- **An item in the trash gives up its name,** so that a new one can have it.
+- **Folders are at most 32 deep,** so that a mistake in the data cannot make a check run forever.
+- **The server keeps grants in memory.** That is safe with one process, as all changes go through
+  it. It also keeps the database idle, which is what makes it cheap. With several, they have to tell
+  each other.
+- **Expired** invitations are ignored by the server, whether or not they have been removed.
+- **Backups:** turn on point-in-time recovery, which is not in the free tier of DSQL but costs
+  cents. If the catalog is lost, nobody has access until an Administrator gives it, and not
+  everybody.
+
+### What follows for the rest
+
+- **A project has a random ID,** which is used in links, in S3, for recovery, and in the protocol.
+  Its name and folder can change without breaking links.
+- **Names** are unique in a folder, for projects and folders together. They are compared without
+  regard to case and to different encodings of the same letter.
+- **Permissions have no versions.** Going back to an old revision of a project does not bring back
+  who had access then. The record of changes has that.
+- **A project is a directory** and everything in it. No other project can be in it, or next to it in
+  the same directory. KiCad allows both, and then two projects share files.
+- **Contents come first.** A new project is written to S3, and then to the catalog. If the server
+  stops in between, there is something in S3 that nobody sees, and not a project without contents.
+- **S3-compatible is not enough.** The storage has to support conditional writes. The server tries
+  one when it starts, and refuses to run if it does not work.
+- **Unsaved changes still need a disk that lasts,** as they are not in S3. A container needs a
+  volume for them, and a second container must not start with the same one.
+- **Shared libraries** must not be a way around all this. When somebody places a symbol, its
+  definition is copied into the schematic. So it is enough to check, at that moment, that _this
+  user_ can read the library. That can come later. Until then, there are the project's own and the
+  server's.
+
+The record of changes has who changed which grant, who acted as Administrator and why, and what the
+command on the server did. It uses our own IDs for users. Names and addresses stay in the catalog,
+and out of logs, as `SEC-02` in [AGENTS.md](../AGENTS.md) demands.
+
+**Git on another server** could take the place of S3 for contents later. It has versions, but three
+things are harder: all changes would come from one account of our server, unless users link theirs;
+everybody with access to the repository can go around our permissions; and erasing means rewriting
+history that others may have copied.
+
+## 7. Where this is checked
+
+The rules are in a crate of their own, `cva-access`, which only computes: from grants, principals,
+and folders to permissions. It has no network, no database, and no clock, and can be tested
+thoroughly.
+
+In the server, `Projects::open` only accepts a value that the check returns. Then forgetting the
+check is an error at compile time, not a hole.
+
+| Request | Needs |
+| --- | --- |
+| The page, `/api/session` | Nothing, if the server uses the group Everyone. Otherwise, being signed in |
+| `/api/projects` | Shows what the user can see. Becomes a listing of one folder, and what is shared with the user |
+| `/api/project`, `/api/scene`, `/api/live` | `view` |
+| `/api/item` | `view`. Today, it only works where projects can be edited |
+| `/api/symbols`, `/api/preview` | `edit` |
+| Commands `edit`, `annotate`, `undo`, `redo`, `save` | `edit` |
+| Command `discard` | `edit`, and `admin` if others have unsaved changes, until there are versions |
+
+- **Check before opening.** Loading a project takes time and memory. Otherwise, somebody without
+  access can use up the 64 places for open projects, and can tell from the time whether a project
+  exists.
+- **Check each command when it is carried out,** not only when it arrives or when the connection
+  opens.
+- **Tell open connections.** When a grant changes, the server checks them again. It closes those
+  that have lost `view`, and tells the others what they can do now.
+- **401 means "sign in", and nothing else.** It is the answer to somebody who is not signed in, both
+  for "no" and for "not there". Whoever is signed in gets 404 for both, with "There is no such
+  project, or you do not have access. You are signed in as …". Somebody with the wrong account would
+  otherwise be sent to the login server and back forever.
+- **Tie authors to users.** An `author` belongs to whoever used it first. Others cannot undo with
+  it.
+- **Know who made unsaved changes.** One person's save has everybody's changes. The history has to
+  name all of them, not just whoever saved. So the recovery store has to keep that as well.
+- **Requests that change something** outside of the WebSocket, such as sharing, need a check of
+  `Origin`, as the WebSocket has one. So far, all others only read.
+- **Acting as Administrator belongs to a connection,** and is only kept in memory. It ends when the
+  connection closes or the server starts again.
+- **Limits for each user** on connections and open projects, so that one cannot shut out the others.
+  Nginx can only count addresses, and a whole company can have the same.
+
+The [protocol](protocol.md) changes in ways that old viewers cannot handle, so its version goes up:
+
+- `project` is an opaque ID instead of a path, and file names are relative to the project.
+- Permissions are those of a project, not of the session, and can change while it is open.
+- There is a request to renew a connection, one to act as Administrator, and messages for "sign in
+  again" and "no longer allowed". Today, the server just drops the connection, and the viewer would
+  try again forever.
+
+**Embedding.** A viewer inside another site's page gets no session, as such pages could trick users
+into clicking something. So `cookie-samesite` in oauth2-proxy is `lax`. What is embedded is seen as
+Everyone sees it, or is a published copy.
+
+## 8. Desktop and local use
+
+There is no proxy, no sign-in, and no catalog. The desktop application uses the permissions of the
+file system. Two things to be careful about:
+
+- **"Off" has to be said, and not be what happens without configuration.** A shared server whose
+  configuration is missing must not let everybody in. So there is an explicit choice between sign-in
+  and none, and without sign-in the server refuses addresses that others can reach, unless it is
+  told otherwise. Today, `--listen` is enough.
+- **File system permissions only protect the files.** The desktop application's server reads them as
+  the user who runs it, and hands them to whatever program connects. On a computer with several
+  users, the others can do that too. So the secret that the page needs, now in step 8, has to be
+  there when the desktop application is first given to people.
+
+## 9. Order of work
+
+Each part is useful on its own and can be a pull request of its own, or several.
+
+1. **Keep projects apart.** Refuse files and libraries outside of a project's directory. This fixes
+   [today's problem](#2-what-the-server-does-today) and does not depend on the rest. Projects that
+   share sheets with others on purpose stop working on a shared server, which has to say so.
+2. **Project IDs and the catalog,** with folders, and the new protocol version. It starts with a
+   trial of the tables and queries on Aurora DSQL, before anything depends on them. Contents stay on
+   the local disk for now, but the layout for S3 is decided here, by project ID. The command on the
+   server starts here, with the first grant.
+3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
+   slower version for many random folders and grants.
+4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
+   connections. The configuration is tested with a real Nginx and oauth2-proxy, and a stand-in for
+   the login server.
+5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
+   should not be shared before this is done.
+6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And
+   acting as Administrator. Until then, the command on the server does it.
+7. **Inactive users:** the report, disabling, and removing. When somebody last signed in is kept
+   from part 4 on, or everybody would look new when this comes.
+
+With **step 7** of the architecture (S3): `history`, restoring, erasing, and safe discarding. With
+**step 9**: `comment`. Until then, the page must not offer them.
+
+How to know that it works: for every request and command, a test with each role and without any,
+which fails if a new request is not in the table. And tests that take access away while somebody is
+connected.
+
+## 10. Open questions
+
+| | Question | Assumed here | If not |
+| --- | --- | --- | --- |
+| 1 | How can somebody act as an Administrator with Google, which is to be one of the main login servers? | Nothing yet. See [below](#google) | |
+| 2 | Can Everyone have more than View? | No | Comments without names, which somebody has to clean up |
+| 3 | Does View include the history? | Only if chosen for the grant | Simpler, but whoever shares a board also shares what was removed from it |
+| 4 | Does View include downloading the files? | Only if chosen for the grant | Every viewer can copy the design as KiCad files |
+| 5 | Do viewers see changes that are not saved? | Yes | A second document for each project, with more memory and work |
+| 6 | Can an Editor delete a project? | Yes, since it can be restored | Only Admins |
+
+Question 1 is needed before part 6. The rest can wait until part 5. Question 5 matters more now,
+since Everyone would also see what somebody is in the middle of changing.
+
+### Google
+
+Signing in with Google works like any other, but some things that the plan relies on are missing,
+going by its documentation. Only the first is open.
+
+**It cannot be asked to check a user again.** So nobody could act as an Administrator. We may need a
+second factor of our own for this. The possibilities so far:
+
+| | For | Against |
+| --- | --- | --- |
+| Passkeys in our server | Works with every login server. There is a crate, `webauthn-rs`, with a license that we can use | We have to store them, and handle lost ones |
+| Codes from an app in our server | The same, and simpler | Can be phished, and we have to store secrets |
+| Keycloak or similar between Google and us | Nothing to build | One more program to run, with more memory than the rest |
+| No Administrators with Google | Nothing to build | Only the command on the server can help |
+
+Whatever we build must not be set up from an ordinary session. Otherwise, whoever has stolen one
+adds a passkey of their own, and is an Administrator. The first one could need a code from the
+command on the server.
+
+**Its token does not say which groups a user is in.** oauth2-proxy can ask Google Workspace, and
+send them in a [header of their own](#groups-from-the-proxy). That it gets the groups from Google is
+from its documentation, and still has to be tried. In Google, a group is known by its address, which
+can be given to another group later.
+
+**Everybody in the world can have a Google account.** There are two cases:
+
+- **A server for one company.** The application is set to _Internal_ in Google Cloud. Then Google
+  only lets in members of that organization, and we need no list. But nobody else can sign in
+  either, such as a customer or a contractor. They only see what is shared with Everyone.
+- **A server for people from anywhere.** The application is _External_, and
+  [who can use the server](#who-can-use-the-server) decides.
+
+**A verified address is not always proof.** Google says that it only vouches for addresses at
+`gmail.com`, and for those of accounts with the claim `hd`. Others were checked once, and may belong
+to somebody else by now. So an invitation to such an address needs another way, such as a link that
+is sent to it.
+
+**What was tried:** Nginx, oauth2-proxy 7.15.6, and our server together, on one computer, with a
+stand-in for the login server and without HTTPS. Also the tables, the queries for inheritance, and
+the changes at the same time, with PostgreSQL 17. And Apache 2.4.67 with WebSockets, without its
+module for signing in. **What was not:** Aurora DSQL, a real login server, the other proxies,
+Cognito, and Keycloak.
+
+**Not covered here:** accounts for programs, such as a build server that exports files. They can
+send a token of their own, but the proxy has to let it through. They would need a last use instead
+of a last sign-in, or they would all become inactive. Also not covered are taking projects offline,
+which puts a copy beyond our reach for good, and quotas on storage.
+
+## 11. Holes that were found
+
+The first sketch had View, Comment, Editor, and Admin for projects, and List, CreateProject,
+CreateSubfolder, Delete, and Admin for folders. This is what was missing, and what became of it.
+
+| Hole | Answer |
+| --- | --- |
+| What do grants on a folder mean for what is in it? | They apply to everything below, unless the grant or the item says otherwise |
+| With inheritance everywhere, the top needs rules of its own, and nothing in a shared folder can be private | Two switches, as in Windows. The root is an ordinary folder |
+| Whoever switches inheritance off can shut out everybody, also themselves | They stay Admin. Nothing can lose its last Admin. Administrators can help |
+| Two folders can be moved into each other at the same time | Every move writes to the same row |
+| Deleting and history need versions, which local disks do not have | They come with S3 |
+| Something can be created in a folder while it is being deleted | Both write to the row of the folder |
+| Users are typed as addresses, but addresses are given to others | Invitations, tied at the first sign-in |
+| The same group has different names in different places | The issuer is part of a group |
+| Everybody in the world may be able to sign in | They are let in, but see nothing without a grant. AuthenticatedUsers can be turned off |
+| View included the whole history, and nothing was said about downloading | Options of a grant |
+| Discarding destroys the changes of others, which are in no history | Stored first. Until then, needs Admin |
+| Access that is taken away, while a connection is open | At once for grants. Connections have to be renewed for the rest |
+| Creating without List still tells which names are taken | Creating includes `list` |
+| Nobody may be left to administer something | The last Admin cannot be removed. If they are gone, an Administrator |
+| Administrators have all their power all the time | They have to sign in again, for one tab and 15 minutes |
+| The request to sign in again can be removed from the address | The token has to say that they did |
+| The last Admin may be an invitation or a group that nobody is in | They do not count as the last Admin |
+| An Admin of the root could give themselves everything | Nobody can give more than they have |
+| A session that ends looks like somebody who never signed in | A connection belongs to one user until it closes |
+| Strangers can use up the server | Limits of their own |
+| Users cannot be listed, so grants to those who have left stay forever | Whoever has not signed in for X days is disabled, and their grants are removed |
+| Removing them can leave something without an Admin | It is at the top of a report for Administrators |
+| A session that is renewed never ends | The proxy does not renew, and our server checks the time as well |
+| Google does not send groups | The proxy does, with a secret |
+| People from outside keep their account when a project ends | An Administrator can block them |
+| Going to a login page loses unsent work | Another window |
+| The wrong account is sent to the login server forever | 404 for "no access" once somebody is signed in, with the name of the account |
+| Projects that can be opened but not found | Shared with me |
+| Nobody can delete the comments of somebody who is gone | Admins can |
+| Moving changes who has access | Needs Admin, and the right to create in the destination |
+| Deleted projects in deleted folders | Tombstones |
+| "Preserved" cannot mean forever | A command on the server can erase |
+
+Grants to users who were deleted cannot be used, as nobody can sign in as them. They still have to
+be [removed](#inactive-users), or an audit will find them.
+
+## 12. Sources
+
+- Nginx: [`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html), and [the
+  OIDC module](https://nginx.org/en/docs/http/ngx_http_oidc_module.html), which is part of the commercial
+  subscription.
+- oauth2-proxy: [options](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview), and
+  [sessions](https://oauth2-proxy.github.io/oauth2-proxy/configuration/session_storage).
+- Apache: [WebSockets](https://httpd.apache.org/docs/2.4/mod/mod_proxy_wstunnel.html), and [the
+  experimental option](https://httpd.apache.org/docs/trunk/mod/mod_proxy_wstunnel.html) in its
+  development version.
+- NIST: [SP 800-53, revision 5](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final), AC-2(3) and AC-6(7), about
+  inactive accounts and unneeded permissions.
+- Dex: [the warning about SAML](https://dexidp.io/docs/connectors/saml/).
+- [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html), section 5.7: which
+  claims identify a user. Sections 2 and 3.1.2.1: asking users to sign in again, and `auth_time`.
+- Signing in again: [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html), which describes the same for APIs,
+  [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/configuration/alpha-config),
+  Entra ([`prompt`](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc),
+  [`auth_time`](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference)),
+  [Keycloak](https://www.keycloak.org/docs/latest/server_admin/index.html),
+  [Cognito](https://docs.aws.amazon.com/cognito/latest/developerguide/authorization-endpoint.html),
+  [Okta](https://developer.okta.com/docs/guides/step-up-authentication/main/), and
+  [Google](https://developers.google.com/identity/openid-connect/openid-connect).
+- Google: [Internal and External](https://support.google.com/cloud/answer/15549945),
+  [which addresses it vouches for](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token), and
+  [groups in oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/configuration/providers/google).
+- Microsoft: [claims in ID tokens](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference),
+  [groups in tokens and their limits](https://learn.microsoft.com/en-us/security/zero-trust/develop/configure-tokens-group-claims-app-roles),
+  and [why not to rely on `email`](https://www.microsoft.com/en-us/msrc/blog/2023/06/potential-risk-of-privilege-escalation-in-azure-ad-applications/).
+- Aurora DSQL: [prices](https://aws.amazon.com/rds/aurora/dsql/pricing/),
+  [differences from PostgreSQL](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-unsupported-features.html),
+  [limits](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/CHAP_quotas.html),
+  [transactions](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html),
+  [foreign keys](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-foreign-key-constraints.html),
+  and [the crate for `sqlx`](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/SECTION_program-with-dsql-connector-for-rust-sqlx.html).
+- Other prices: [Amazon's price lists](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html),
+  and [Cognito](https://aws.amazon.com/cognito/pricing/).
+- [Aurora Serverless, and when it pauses](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html).
+- DynamoDB Local: [what it is for](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.UsageNotes.html),
+  and [its license](https://aws.amazon.com/dynamodb/dynamodblocallicense/).
+- [Memory that Keycloak needs](https://www.keycloak.org/high-availability/multi-cluster/concepts-memory-and-cpu-sizing).
+- Windows: [inheritance of access control entries](https://learn.microsoft.com/en-us/windows/win32/secauthz/ace-inheritance-rules),
+  and [`SE_DACL_PROTECTED`](https://learn.microsoft.com/en-us/windows/win32/secauthz/security-descriptor-control),
+  which switches it off for an item. Also [owners](https://learn.microsoft.com/en-us/windows/win32/secauthz/owner-of-a-new-object),
+  and [taking ownership](https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/take-ownership-of-files-or-other-objects).
+- SharePoint: [inheritance of permissions](https://learn.microsoft.com/en-us/sharepoint/what-is-permissions-inheritance).
+- S3: [conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).

@@ -32,6 +32,10 @@ Server, or the same code inside Tauri
         └─ Storage: local disk or S3
 ```
 
+A **shared server** is never reached directly. Nginx is in front of it, for HTTPS, and then a proxy
+that signs users in. Folders, and who can do what, are in a database, the catalog. On a local
+computer, there is none of this. See [Permissions](#permissions).
+
 | Server                              | Browser                               |
 | ----------------------------------- | ------------------------------------- |
 | Load, parse, save, export           | Draw, pan, zoom, show and hide layers |
@@ -75,8 +79,10 @@ UUIDs from their caller, so that the same input always gives the same result.
 | `cva-kicad-symbol-search`   | Finding symbols in libraries                                                                                                                                 |
 | `cva-live`                | Projects as viewers see them, drawn, with numbered revisions and the changes between them                                                                    |
 | `cva-storage`             | The async storage interface, with local disk (`cva-storage-disk`) and S3 in crates of their own                                                            |
+| `cva-access`              | What somebody can do, worked out from grants and folders                                                                                                   |
+| `cva-catalog`             | The async interface for folders, grants, and users, with PostgreSQL in a crate of its own                                                                  |
 | `cva-protocol`            | What the server and its viewers send each other, with examples that both sides are tested with                                                               |
-| `cva-server`              | HTTP and live updates, sessions, sign-in hook, and permissions                                                                                               |
+| `cva-server`              | HTTP and live updates, checking who sent a request, and permissions                                                                                          |
 | `web/`                      | The TypeScript UI, including an embeddable viewer                                                                                                            |
 
 This repository is under the GPL, version 3 or later, except for the glyphs in `cva-stroke-font`. They
@@ -163,16 +169,33 @@ only the board has changed.
 **S3.** Files are stored by content hash. A manifest lists the files of each revision, and a pointer
 to the current manifest is replaced with a conditional write. This makes saving several files atomic
 and keeps history. The objects are not a browsable KiCad directory; `.kpz` packages are for import
-and export.
+and export. Other storage with the interface of S3 works too, if it has conditional writes.
+
+**Git** on another server may be added later, as another place that keeps history. It has a low
+priority.
 
 **Export.** Formats such as `.kpz`, BOM, netlist, and SVG are produced on the server. So are copies
 to other storage locations, which keeps their credentials out of the browser.
 
 ## Permissions
 
-Each session has some of `view`, `edit`, `save`, and `export`. The server checks them on every
-request, and the UI hides what is not allowed. A view-only site can also publish scenes as static
-files and run no server.
+[permissions.md](permissions.md) has the plan. In short:
+
+- **Projects are in folders.** Users and groups get roles on either: Viewer, Commenter, Editor, or
+  Admin. A grant on a folder applies to everything below it, or to this folder only. An item can
+  stop inheriting. There are no denials.
+- **Everyone and AuthenticatedUsers are built-in groups.** Everyone includes people who have not
+  signed in, if the server allows that. A claim in the token marks Administrators, who have to sign
+  in again before they can act as such.
+- **A proxy signs users in** with OpenID Connect, and adds a signed token to their requests. It is
+  oauth2-proxy at first, but others will do. The server has no passwords and no sessions. It checks
+  the token.
+- **The catalog is in PostgreSQL.** On AWS, that is Aurora DSQL, which costs nothing while nobody
+  uses it. The storage only has contents.
+- **The server checks every request and command,** and the UI hides what is not allowed. If access
+  is taken away, open connections notice.
+
+A view-only site can also publish scenes as static files and run no server.
 
 ## Desktop and offline use
 
@@ -208,6 +231,11 @@ Electron can run the server as a separate process instead.
   Linux. WebGL2 works there.
 - **Schematics are edited before boards.** Interactive routing and design rule checks are projects of
   their own.
+- **Sign-in is not our code.** Mistakes in such code are the worst kind, and that of oauth2-proxy
+  has been tried by many. SAML is left out for now. If a customer needs it, something in front can
+  translate it to OpenID Connect.
+- **PostgreSQL for the catalog,** and not DynamoDB, which is only on AWS. With Aurora DSQL, a server
+  that is hardly used costs as little, and there is one implementation instead of two.
 - **One server process at first.** It has every open project. Routing between processes waits until
   it is needed.
 
@@ -240,8 +268,20 @@ Electron can run the server as a separate process instead.
    4. **Placing symbols.** _Done:_ symbols from the libraries of the project and of the server
       (`--symbols`), annotating them, rotating and mirroring, labels, and cutting out the wire under
       a symbol with two pins. The server draws what something will look like before it is placed.
-6. **S3.**
-7. **Tauri application,** with the page built in, a secret for its server, and tests with no network
+6. **Permissions management**. KiCad does not model permissions at all; however, a cloud-based
+   server will have connections from various users, who may not have full access to all documents.
+   Further, a user may come in unauthenticated and unrecognized; unless what they want is open to
+   everyone, a proxy in front of the server sends them to a login server that provides OpenID
+   Connect (OAuth2) authentication, and then back to the page that they wanted. We will NOT support
+   username/password logins that are stored locally or sent to LDAP.
+
+   Local desktop builds will have this disabled; we will use regular filesystem permissions.
+
+   [permissions.md](permissions.md#9-order-of-work) has the parts. The first is to keep projects
+   from reading and overwriting each other's files, which they can today.
+7. **S3,** or storage that is compatible with it, with earlier versions of projects, and a trash for
+   those that were deleted.
+8. **Tauri application,** with the page built in, a secret for its server, and tests with no network
    and on real graphics hardware.
-8. **Later:** who is here, shared highlights, comments, board editing, and more than one server
+9. **Later:** who is here, shared highlights, comments, board editing, and more than one server
    process.
