@@ -49,6 +49,8 @@ let address: string;
 let browser: Browser;
 let page: Page;
 let errors: string[];
+/** Whether the test took the server away from the page. */
+let isServerLost: boolean;
 let screenshots: number;
 
 function write(file: string, contents: string) {
@@ -93,6 +95,23 @@ async function stop() {
   await ended;
 }
 
+/** Stops the server that the page is connected to. */
+async function loseServer() {
+  isServerLost = true;
+  await stop();
+}
+
+/**
+ * Whether this is what a browser says if there is no connection. Each has other words for why, and
+ * some have others on each system, but if the server did answer, they all speak of a response.
+ */
+function isLostConnection(message: string): boolean {
+  return (
+    /^(Failed to load resource|WebSocket connection to '[^']*' failed): /.test(message) &&
+    !/\b(responded|response)\b/.test(message)
+  );
+}
+
 before(async () => {
   directory = mkdtempSync(join(tmpdir(), "cva-web-"));
   mkdirSync(join(directory, ".symbols"));
@@ -117,13 +136,13 @@ beforeEach(async () => {
   await expectDrawings("sheet sheet");
   page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
   errors = [];
+  isServerLost = false;
   screenshots = 0;
   page.on("pageerror", (error) => errors.push(String(error)));
   // Refusals of the content policy are only told here.
   page.on("console", (message) => {
-    if (message.type() === "error" && !message.text().includes("ERR_CONNECTION")) {
-      errors.push(message.text());
-    }
+    if (message.type() !== "error") return;
+    if (!(isServerLost && isLostConnection(message.text()))) errors.push(message.text());
   });
 });
 
@@ -342,7 +361,7 @@ test("a drawing can arrive before the project lists it", async () => {
   await page.getByText("This drawing is not in the project.").waitFor();
 
   // The first answer after connecting again is from before the board is back, and the next is late.
-  await stop();
+  await loseServer();
   write("demo.kicad_pcb", board(20));
   let release = () => {};
   const isReleased = new Promise<void>((resolve) => (release = resolve));
@@ -449,7 +468,9 @@ test("the drawing is moved and zoomed", async () => {
 test("the page connects again after the server was away", async () => {
   await open();
   await page.locator(".connection.live").waitFor();
-  await stop();
+  // Until now, it can be the drawing of another test.
+  await expectColor(100, 50, RED);
+  await loseServer();
   await page.getByText("The connection to the server was lost.").waitFor();
   await expectColor(100, 50, RED);
 
