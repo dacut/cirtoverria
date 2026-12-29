@@ -10,7 +10,7 @@ change what on a shared server. **Nothing here is built yet.**
 5. [What somebody can do](#5-what-somebody-can-do)
 6. [The catalog](#6-the-catalog)
 7. [Where this is checked](#7-where-this-is-checked)
-8. [Desktop and local use](#8-desktop-and-local-use)
+8. [Where the server runs](#8-where-the-server-runs)
 9. [Order of work](#9-order-of-work)
 10. [Open questions](#10-open-questions)
 11. [Holes that were found](#11-holes-that-were-found)
@@ -37,6 +37,13 @@ change what on a shared server. **Nothing here is built yet.**
 - **A server that is hardly used should cost next to nothing,** on AWS too.
 - **Permissions are kept in PostgreSQL,** which on AWS is Aurora DSQL. See
   [the catalog](#6-the-catalog).
+- **A project is known by a random ID,** never by its path. What belongs to a project, such as its
+  permissions and unsaved changes, is kept by that ID. A new project at the path of an old one gets
+  nothing of it.
+- **Shared mode only runs on Linux,** with a directory that tells upper from lower case. See
+  [shared mode](#shared-mode).
+- **Symbolic links are treated as if they were not there,** in every mode. See
+  [symbolic links](#symbolic-links).
 
 ## 2. What the server does today
 
@@ -48,12 +55,14 @@ harm as long as everybody can do everything. With permissions, each is a way aro
 | A sheet in `team` can have the file `../secret/secret.kicad_sch`. Whoever opens `team` then sees that schematic. Editing and saving it in `team` **overwrites the file in `secret`** | Whoever can upload a project can read and change any schematic whose path they can guess |
 | The library table of `team` can name `${KIPRJMOD}/../secret/parts.kicad_sym`. Searching for symbols in `team` then finds those of `secret` | The same, for libraries |
 | On macOS, `secret/…` and `SECRET/…` open the same files as two separate live documents | A permission on one path does not cover the other |
+| A symbolic link in `team` that leads to `secret` opens `secret` under a path in `team`, as another separate live document | The same, on every system. Looking at paths alone does not show that the files are outside of `team` |
 | After a project was deleted, and another was put at the same path, the new one had the unsaved edits of the old one | A path is not an identity. Permissions kept by path would be passed on in the same way |
 | Undo belongs to an `author` that the viewer makes up. Another connection that sent the same ID could undo the edit | The ID is only a label. It has to be tied to who is signed in |
 | Files are named by their path from the root of the storage, such as in the IDs of drawings | Somebody with access to one project learns the names of the folders that it is in |
 | `GET /api/projects` makes one list for everybody, and shares its bytes | The list has to differ for each user |
 
-The first two are worth fixing before anything else, and do not depend on the rest of this plan.
+The first two, and the symbolic links, are worth fixing before anything else, and do not depend on
+the rest of this plan.
 
 ## 3. Signing in
 
@@ -797,7 +806,8 @@ In the first three cases, one of the two was refused once both wrote to the same
 ### What follows for the rest
 
 - **A project has a random ID,** which is used in links, in S3, for recovery, and in the protocol.
-  Its name and folder can change without breaking links.
+  Its name and folder can change without breaking links. Its path is only where it is. The ID is
+  given when the project is made, and never used again after it is deleted.
 - **Names** are unique in a folder, for projects and folders together. They are compared without
   regard to case and to different encodings of the same letter.
 - **Permissions have no versions.** Going back to an old revision of a project does not bring back
@@ -877,7 +887,50 @@ The [protocol](protocol.md) changes in ways that old viewers cannot handle, so i
 into clicking something. So `cookie-samesite` in oauth2-proxy is `lax`. What is embedded is seen as
 Everyone sees it, or is a published copy.
 
-## 8. Desktop and local use
+## 8. Where the server runs
+
+### Shared mode
+
+This is a server with sign-in, for several users. It only runs on Linux, and refuses to start on
+anything else. There are two reasons:
+
+- **Two spellings of a path must not be the same file.** They are on macOS and Windows, as they are
+  usually set up.
+- **The storage protects less on Windows.** There, it does not notice if another directory takes the
+  place of its own, does not make sure that new names stay if the computer stops, and does not keep
+  other users of the computer from reading unsaved changes.
+
+**Linux alone is not enough.** Network drives, disks from Windows, ext4 with case folding, and
+directories that Docker Desktop shares from macOS or Windows can ignore case there as well. So when
+the server starts, it makes a file in its directory, looks for it in another case, and refuses to
+run if it finds it. This only says something about that one directory, since each can be different.
+That is enough until contents are in S3, which tells upper from lower case.
+
+On Windows or macOS, shared mode can run in a container or a virtual machine with Linux, with its
+directory inside. That is also how to develop it there.
+
+**Some projects need a correction.** One from Windows or macOS can ask for `Child.kicad_sch` when
+the file is `child.kicad_sch`. That works there, but not on Linux, which is also so for KiCad. The
+error should name the file that only differs in case.
+
+### Symbolic links
+
+They have been a way out of a directory in too many programs. So the storage treats them as if they
+were not there, in every mode and on every system:
+
+- Lists leave them out, and opening one gives the same error as if there was nothing. This includes
+  links that stay in the same project, and junctions on Windows.
+- It is so for each step of a path, not only for the last.
+- Nothing is read or written through one. It is not enough to look first and open the file then, as
+  somebody could put a link there in between. Opening has to refuse links itself.
+
+Only the directory that the server is started with can be reached through links. Whoever runs the
+server has chosen it.
+
+**Today, links work** if they lead to something in the server's directory. Projects that rely on this
+will miss files, as if those had been deleted.
+
+### Desktop and local use
 
 There is no proxy, no sign-in, and no catalog. The desktop application uses the permissions of the
 file system. Two things to be careful about:
@@ -895,7 +948,8 @@ file system. Two things to be careful about:
 
 Each part is useful on its own and can be a pull request of its own, or several.
 
-1. **Keep projects apart.** Refuse files and libraries outside of a project's directory. This fixes
+1. **Keep projects apart.** Refuse files and libraries outside of a project's directory, and leave
+   out [symbolic links](#symbolic-links), which could lead there. This fixes
    [today's problem](#2-what-the-server-does-today) and does not depend on the rest. Projects that
    share sheets with others on purpose stop working on a shared server, which has to say so.
 2. **Project IDs and the catalog,** with folders, and the new protocol version. It starts with a
@@ -906,7 +960,8 @@ Each part is useful on its own and can be a pull request of its own, or several.
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
    connections. The configuration is tested with a real Nginx and oauth2-proxy, and a stand-in for
-   the login server.
+   the login server. From here on, there is a [shared mode](#shared-mode), which refuses to run where
+   it should not.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And
@@ -931,9 +986,11 @@ connected.
 | 4 | Does View include downloading the files? | Only if chosen for the grant | Every viewer can copy the design as KiCad files |
 | 5 | Do viewers see changes that are not saved? | Yes | A second document for each project, with more memory and work |
 | 6 | Can an Editor delete a project? | Yes, since it can be restored | Only Admins |
+| 7 | How is a project known without a catalog, on the desktop? | By its path, as today. A new project at an old path still gets the unsaved changes of the old one, but as a conflict, so nothing is overwritten unless the user says so | An ID in a file in the project, which is copied along with it |
 
-Question 1 is needed before part 6. The rest can wait until part 5. Question 5 matters more now,
-since Everyone would also see what somebody is in the middle of changing.
+Question 1 is needed before part 6, and question 7 with part 2. The rest can wait until part 5.
+Question 5 matters more now, since Everyone would also see what somebody is in the middle of
+changing.
 
 ### Google
 
@@ -997,6 +1054,8 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | Deleting and history need versions, which local disks do not have | They come with S3 |
 | Something can be created in a folder while it is being deleted | Both write to the row of the folder |
 | Users are typed as addresses, but addresses are given to others | Invitations, tied at the first sign-in |
+| A path can have two spellings, or lead through a link | Shared mode needs Linux and a directory that tells upper from lower case. Links are treated as if they were not there |
+| A new project at the path of an old one would get its permissions and unsaved changes | Both are kept by the ID of the project |
 | The same group has different names in different places | The issuer is part of a group |
 | Everybody in the world may be able to sign in | They are let in, but see nothing without a grant. AuthenticatedUsers can be turned off |
 | View included the whole history, and nothing was said about downloading | Options of a grant |

@@ -277,6 +277,7 @@ Electron can run the server as a separate process instead.
 
    Local desktop builds will have this disabled; we will use regular filesystem permissions.
 
+   A server with sign-in [only runs on Linux](permissions.md#shared-mode).
    [permissions.md](permissions.md#9-order-of-work) has the parts. The first is to keep projects
    from reading and overwriting each other's files, which they can today.
 7. **S3,** or storage that is compatible with it, with earlier versions of projects, and a trash for
