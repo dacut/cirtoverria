@@ -372,6 +372,10 @@ cirtoverria-revision: 1
 
 The revision is the project's latest, even if the drawing last changed long before.
 
+A server must send both. A viewer must treat a scene without them as one that could not be loaded:
+it could not tell which changes the scene already has. It must not ask again at once, as the next
+answer is likely to be the same.
+
 ### `GET /api/item`
 
 What a user can see and change about an item on a sheet. Only where projects can be edited.

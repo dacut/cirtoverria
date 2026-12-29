@@ -71,6 +71,11 @@ class FakeServer implements Network {
   project = info(1, "a", "b");
   revision = 1;
   sceneError: string | null = null;
+  /** What it says about which revision a scene is of. */
+  position = (): Record<string, string> => ({
+    "cirtoverria-instance": "i",
+    "cirtoverria-revision": String(this.revision),
+  });
   readonly requests: string[] = [];
   readonly sockets: FakeSocket[] = [];
 
@@ -90,8 +95,7 @@ class FakeServer implements Network {
     if (path.startsWith("/api/projects")) return Response.json([{ path: PROJECT, name: "demo" }]);
     if (path.startsWith("/api/project?")) return Response.json(this.project);
     if (this.sceneError) return Response.json({ error: this.sceneError }, { status: 503 });
-    const headers = { "cirtoverria-instance": "i", "cirtoverria-revision": String(this.revision) };
-    return new Response(example("before"), { headers });
+    return new Response(example("before"), { headers: this.position() });
   }
   connect(): WebSocket {
     const socket = new FakeSocket();
@@ -405,6 +409,42 @@ test("problems are told", async (context) => {
   assert.deepEqual(await fetchProjects(server), [{ path: PROJECT, name: "demo" }]);
   server.version = PROTOCOL_VERSION + 1;
   await assert.rejects(fetchProjects(server), /another version/);
+});
+
+test("a drawing of an unknown revision is a problem, and not asked for over and over", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  const complete = server.position;
+  const [instance, revision] = ["cirtoverria-instance", "cirtoverria-revision"] as const;
+  const incomplete: Record<string, string>[] = [
+    {},
+    { [instance]: "i" },
+    { [revision]: "1" },
+    { [instance]: "", [revision]: "1" },
+    { [instance]: "i", [revision]: "" },
+    { [instance]: "i", [revision]: "new" },
+    { [instance]: "i", [revision]: "-1" },
+  ];
+  server.position = () => incomplete[0]!;
+  client.follow("a");
+  await settle();
+  server.socket.open();
+  await settle();
+  for (const headers of incomplete) {
+    server.position = () => headers;
+    const [scenes, problems] = [server.scenes(), seen.problems.length];
+    client.retry();
+    await settle();
+    assert.equal(server.scenes(), scenes + 1, JSON.stringify(headers));
+    assert.equal(seen.problems.length, problems + 1, JSON.stringify(headers));
+    assert.match(seen.problems.at(-1)!, /which revision/);
+  }
+  assert.deepEqual([seen.drawings, server.socket.sent], [[], []]);
+
+  server.position = complete;
+  client.retry();
+  await settle();
+  assert.deepEqual(server.socket.sent, [watch("a", 1)]);
 });
 
 test("a quiet connection is used now and then, so that its loss is noticed", async (context) => {

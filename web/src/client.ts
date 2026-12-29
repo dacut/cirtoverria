@@ -75,6 +75,17 @@ async function fetchSession(network: Network): Promise<SessionInfo> {
   return session;
 }
 
+/** Which revision a scene is of. Fails if the server, or something on the way, left that out. */
+function positionOf({ headers }: Response): Position {
+  const instance = headers.get(INSTANCE_HEADER);
+  const revision = headers.get(REVISION_HEADER);
+  // Without this, changes could not be told from those that the scene already has.
+  if (!instance || !revision || !/^\d+$/.test(revision)) {
+    throw new Error("The server did not say which revision of the drawing it sent.");
+  }
+  return { instance, revision: Number(revision) };
+}
+
 /** A random UUID. Browsers only have a function for that on pages with HTTPS. */
 export function randomId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -405,11 +416,10 @@ export class ProjectClient {
     try {
       const parameters = { project: this.path, drawing: id };
       const response = await request(this.network, "/api/scene", parameters);
-      const instance = response.headers.get(INSTANCE_HEADER) ?? "";
-      const revision = Number(response.headers.get(REVISION_HEADER));
+      const position = positionOf(response);
       const scene = decodeScene(new Uint8Array(await response.arrayBuffer()));
       if (isOutdated()) return;
-      this.keep(id, { scene, position: { instance, revision } });
+      this.keep(id, { scene, position });
       this.events.drawing(id, scene);
       this.watch();
     } catch (error) {
