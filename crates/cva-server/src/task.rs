@@ -520,24 +520,17 @@ impl Task {
         let storage = &self.storage;
         let Some(editing) = &mut self.editing else { return Err("this cannot be saved".into()) };
         let edited = editing.edited().clone();
-        // The project file is only edited if all files have to be saved together. What is in some
-        // of them is no longer in the others then.
-        if edited.contains_key(&self.path)
-            && let Some(error) = edited.keys().find_map(|path| storage.check(path).err())
-        {
+        // Files can belong together: in old projects, the root has the references of all symbols until
+        // all files are saved. So the others are not saved either.
+        if let Some(error) = edited.keys().find_map(|path| storage.check(path).err()) {
             return Err(format!(
-                "nothing was saved, as all files of this project have to be saved together: {error}. \
-                 Discard the changes, or ask whoever runs the server to allow it"
+                "nothing was saved: {error}. Discard the changes, or ask whoever runs the server to \
+                 allow it"
             ));
         }
         let mut conflicts = Vec::new();
         let mut expected = Vec::new();
         for (path, file) in &edited {
-            if storage.check(path).is_err() {
-                // Writing it says why it cannot be, and does not keep the others from being saved.
-                expected.push(None);
-                continue;
-            }
             let now = version(storage, path).await.map_err(|error| error.to_string())?;
             let is_known = now == Ok(file.base.clone())
                 // Only what the user could know of is overwritten.
@@ -553,15 +546,7 @@ impl Task {
         }
 
         let mut errors = Vec::new();
-        let mut files: Vec<_> = edited.iter().zip(expected).collect();
-        // The project file is last, and stays among those that are not saved until all others are,
-        // so that it is still known that they belong together.
-        files.sort_by_key(|((path, _), _)| **path == self.path);
-        for ((path, file), was) in files {
-            if *path == self.path && !errors.is_empty() {
-                errors.push(format!("{path} is only saved after all others"));
-                continue;
-            }
+        for ((path, file), was) in edited.iter().zip(expected) {
             let contents = file.text.as_bytes().to_vec();
             match storage.write(path, contents, was.as_ref()).await {
                 Ok(Written::Done(version)) => {
