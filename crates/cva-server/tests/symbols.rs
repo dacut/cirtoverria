@@ -197,6 +197,9 @@ async fn libraries_of_others() {
         row("Similar", "${KIPRJMOD}/../demo2/parts.kicad_sym"),
         row("Device", "${KIPRJMOD}/parts/../../secret/parts.kicad_sym"),
         row("None", "${KIPRJMOD}/../secret/none.kicad_sym"),
+        row("Parts", "${KIPRJMOD}/../secret/none.kicad_sym"),
+        // The one that can be used counts.
+        row("Own", "${KIPRJMOD}/../secret/parts.kicad_sym"),
         row("Own", "${KIPRJMOD}/../demo/parts/own.kicad_sym"),
     ];
     storage.insert(TABLE, table(&rows));
@@ -225,7 +228,7 @@ async fn libraries_of_others() {
     // Once the table is repaired, nothing is said any longer, and what was done can be undone.
     let command = add(vec![symbol(100, "Own", "Mine", [0, 0])]);
     assert_eq!(run(&mut socket, 12, command).await, Ok(()));
-    storage.insert(TABLE, table(&rows[4..]));
+    storage.insert(TABLE, table(&rows[6..]));
     let repaired = async {
         while !info().await.problems.is_empty() {
             sleep(Duration::from_millis(5)).await;

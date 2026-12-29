@@ -10,6 +10,10 @@
 //! link. This is also so if somebody puts a link in place of something while the server runs: each
 //! step of a path is opened from the directory before it, and opening refuses links.
 //!
+//! On macOS, this needs the permission to list a directory, and not only the one to enter it. On
+//! Windows, the directory cannot be on a network drive yet, and while the server looks at a
+//! directory, others cannot rename it.
+//!
 //! Files are written beside the old ones, with names such as `.cirtoverria-0123456789abcdef.tmp`,
 //! and then take their places. One can be left over if the computer stops meanwhile. The new file
 //! has the permissions of the old one, but belongs to whoever runs the server. Changes that others
@@ -30,7 +34,7 @@ use {
         fs,
         hash::{BuildHasher as _, RandomState},
         io::{self, ErrorKind, Read as _, Write as _},
-        path::{Path, PathBuf},
+        path::{Component, Path, PathBuf, Prefix},
         sync::{Arc, Mutex, PoisonError},
         time::UNIX_EPOCH,
     },
@@ -67,6 +71,10 @@ struct Root {
 impl Root {
     fn new(path: &Path) -> io::Result<Self> {
         let path = fs::canonicalize(path)?;
+        if is_on_network(&path) {
+            let message = "directories on network drives cannot be used on Windows yet";
+            return Err(io::Error::new(ErrorKind::Unsupported, message));
+        }
         let id = directory_id(&open_root(&path)?.dir_metadata()?);
         Ok(Self { path, id, replacing: Mutex::new(()) })
     }
@@ -84,6 +92,17 @@ impl Root {
             Err(error) => format!("the directory of this storage cannot be found: {error}"),
         };
         Err(FileError::new(path, FileErrorKind::Unavailable, message))
+    }
+}
+
+/// Whether a path is one on a network drive on Windows. There, `cap-std` would look for what is in
+/// it below the current directory, as it takes the beginning off such paths.
+fn is_on_network(path: &Path) -> bool {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        }
+        _ => false,
     }
 }
 
@@ -106,7 +125,8 @@ fn directory_id(metadata: &Metadata) -> Option<u64> {
 }
 
 impl DiskStorage {
-    /// The projects in the directory `root`, which has to exist. If it is removed or, on Unix,
+    /// The projects in the directory `root`, which has to exist. On Windows, it cannot be on a
+    /// network drive. If it is removed or, on Unix,
     /// replaced by another, the storage is unavailable until it is back.
     pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
         Ok(Self { root: Root::new(root.as_ref())?.into() })
@@ -419,7 +439,13 @@ fn find_projects(root: &Dir, max_entries: usize) -> Result<Vec<String>, FileErro
             if check_path(&path).is_err() {
                 continue;
             }
-            let Some(kind) = or_skip(&path, entry.file_type())? else { continue };
+            let Some(mut kind) = or_skip(&path, entry.file_type())? else { continue };
+            if !kind.is_dir() && !kind.is_file() && !kind.is_symlink() {
+                // Not all file systems say in a list what something is.
+                let metadata = or_skip(&path, entry.metadata())?;
+                let Some(metadata) = metadata else { continue };
+                kind = metadata.file_type();
+            }
             if kind.is_dir() {
                 if can_hold_projects(&path) {
                     directories.push(path);

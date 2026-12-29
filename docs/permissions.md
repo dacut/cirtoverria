@@ -957,10 +957,14 @@ were not there, in every mode and on every system:
 
 Only the directory that the server is started with can be reached through links, and that of
 `--symbols`. Whoever runs the server has chosen them. Links to single libraries in the latter are
-left out as well.
+left out as well, but the server only looks for them before it opens the file. So nobody else should
+be able to change that directory.
 
-This is built. Projects that relied on links to something in the server's directory now miss files,
-as if those had been deleted.
+This is built, but was not tried on Windows. There, directories on network drives are refused for
+now, as the library that opens files (`cap-std`) cannot handle them.
+
+Projects that relied on links to something in the server's directory now miss files, as if those had
+been deleted.
 
 ### Desktop and local use
 

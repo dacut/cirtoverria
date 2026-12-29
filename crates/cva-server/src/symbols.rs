@@ -429,12 +429,14 @@ impl Table {
             let is_library = Path::new(&path).extension().is_some_and(|end| end == EXTENSION);
             is_library.then_some((row.name, path))
         });
-        let mut names = HashSet::new();
+        let (mut names, mut outside) = (HashSet::new(), HashSet::new());
         let mut table = Self { usable: Vec::new(), outside: Vec::new() };
         for (name, path) in stored.take(MAX_LIBRARIES) {
             match storage.check(&path) {
                 Err(error) if error.kind == FileErrorKind::PermissionDenied => {
-                    table.outside.push(name);
+                    if outside.insert(name.clone()) {
+                        table.outside.push(name);
+                    }
                 }
                 // The first with a name counts.
                 Ok(()) if check_path(&path).is_ok() && names.insert(name.clone()) => {
@@ -443,6 +445,8 @@ impl Table {
                 _ => {}
             }
         }
+        // One with the same name is used in its place.
+        table.outside.retain(|name| !names.contains(name));
         table
     }
 }
@@ -475,7 +479,8 @@ fn shared_libraries(directory: &Path) -> io::Result<Vec<Library>> {
     Ok(libraries)
 }
 
-/// Fails for links, as if they were not there.
+/// Fails for links, as if they were not there. Whoever can change this directory could still put
+/// one there before the file is read, but only those who run the server should be able to.
 fn shared_place(path: &Path) -> io::Result<Place> {
     let file = fs::symlink_metadata(path)?;
     if !file.is_file() {

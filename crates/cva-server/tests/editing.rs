@@ -534,6 +534,7 @@ fn sheets_of_others() {
         assert!(client.scene.items.is_empty());
         let info = client.info().await;
         assert_eq!(info.unsaved, [ROOT, SECRET]);
+        assert!(info.conflicts.is_empty(), "{:?}", info.conflicts);
         let [problem] = &info.problems[..] else { panic!("{:?}", info.problems) };
         assert!(problem.contains(SECRET) && problem.contains("outside of the project's directory"));
 
@@ -545,6 +546,52 @@ fn sheets_of_others() {
         assert_eq!(storage.version(SECRET).await.unwrap(), before);
         client.run(Command::Discard).await.unwrap();
         assert!(client.info().await.unsaved.is_empty());
+    });
+}
+
+/// Old projects have the references of all symbols in the file of the root, and have to be saved as
+/// a whole. If one of the files cannot be written, those would be lost, so none is.
+#[test]
+fn old_projects_with_sheets_of_others() {
+    let directory = directory("old-with-others");
+    let runtime = Runtime::new().unwrap();
+    let old = |text: &str| text.replace("20261123", "20220914");
+    let references = r#"(symbol_instances
+        (path "/00000000-0000-0000-0000-000000000009/00000000-0000-0000-0000-0000000000aa"
+            (reference "R42") (unit 1) (value "10k") (footprint ""))) (sheet_instances"#;
+    let symbol = r#"(symbol (lib_id "Device:R") (at 50 50 0) (unit 1)
+        (uuid "00000000-0000-0000-0000-0000000000aa")
+        (property "Reference" "R1" (at 0 0 0)) (property "Value" "10k" (at 0 0 0)))
+        (sheet_instances"#;
+    let storage = runtime.block_on(async {
+        let storage = with_secret().await;
+        for (path, added) in [(ROOT, references), (SECRET, symbol)] {
+            let text = old(&read_text(&*storage, path).await);
+            storage.insert(path, text.replace("(sheet_instances", added));
+        }
+        storage
+    });
+    let start = async |share_files| {
+        let options = ServerOptions { share_files, ..editable(&directory) };
+        let server = router(storage.clone(), options);
+        (server.clone(), listen(server).await)
+    };
+    runtime.block_on(async {
+        let (server, address) = start(true).await;
+        let mut client = Client::new(&server, &address, ROOT, 1).await;
+        client.run(shift(ROOT, 1, 100)).await.unwrap();
+        assert_eq!(client.info().await.unsaved, [PROJECT, ROOT, SECRET]);
+    });
+    runtime.shutdown_timeout(Duration::from_secs(5));
+
+    Runtime::new().unwrap().block_on(async {
+        let (server, address) = start(false).await;
+        let mut client = Client::new(&server, &address, ROOT, 2).await;
+        let error = client.run(save()).await.unwrap_err();
+        assert!(error.contains("nothing was saved") && error.contains(SECRET), "{error}");
+        assert_eq!(client.info().await.unsaved, [PROJECT, ROOT, SECRET]);
+        client.run(Command::Discard).await.unwrap();
+        assert!(read_text(&*storage, ROOT).await.contains("R42"));
     });
 }
 

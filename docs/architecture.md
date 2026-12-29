@@ -59,8 +59,9 @@ them. A server that opens files from strangers also needs limits on size, memory
 none on time yet, and a project can be made to take much longer to load than others of its size.
 Before a server is open to strangers, it should load projects in a process that it can stop.
 
-All crates but the server and its storage on disk still build for WebAssembly, and CI checks it. That keeps open the option
-of running commands in the browser too, if waiting for the server ever feels slow.
+All crates but the server and its storage on disk still build for WebAssembly, and CI checks it.
+That keeps open the option of running commands in the browser too, if waiting for the server ever
+feels slow.
 
 ## Crates
 

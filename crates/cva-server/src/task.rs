@@ -204,8 +204,8 @@ impl Task {
             editing = Some(Editing::new(recovery, unsaved, source, &files));
         }
         let library_problem = loaded.library_problem;
-        let status =
-            status_of(error.as_deref(), library_problem.as_deref(), editing.as_ref(), &files);
+        let libraries = library_problem.as_deref();
+        let status = status_of(&storage, error.as_deref(), libraries, editing.as_ref(), &files);
         let (view, instance) = (loaded.view.with_status(status), new_instance()?);
         let max_info = limits.info_bytes;
         let latest = move || Revision::new(LiveProject::new(instance, view), max_info);
@@ -356,7 +356,7 @@ impl Task {
 
     async fn next_revision(&self, view: Option<View>) -> Result<Option<Revision>, ApiError> {
         let (error, libraries) = (self.error.as_deref(), self.library_problem.as_deref());
-        let status = status_of(error, libraries, self.editing.as_ref(), &self.files);
+        let status = status_of(&self.storage, error, libraries, self.editing.as_ref(), &self.files);
         // Without a view, this is only longer than that of the last revision by the status, which
         // is short.
         let max_info =
@@ -520,6 +520,15 @@ impl Task {
         let storage = &self.storage;
         let Some(editing) = &mut self.editing else { return Err("this cannot be saved".into()) };
         let edited = editing.edited().clone();
+        // The project file is only edited if all files have to be saved together. What is in some
+        // of them is no longer in the others then.
+        if edited.contains_key(&self.path)
+            && let Some(error) = edited.keys().find_map(|path| storage.check(path).err())
+        {
+            return Err(format!(
+                "nothing was saved, as all files of this project have to be saved together: {error}"
+            ));
+        }
         let mut conflicts = Vec::new();
         let mut expected = Vec::new();
         for (path, file) in &edited {
@@ -596,6 +605,7 @@ impl Task {
 
 /// What there is to say about a project besides what is in its files.
 fn status_of(
+    storage: &ProjectStorage,
     error: Option<&str>,
     library_problem: Option<&str>,
     editing: Option<&Editing>,
@@ -606,7 +616,9 @@ fn status_of(
         status.problems =
             [editing.problem(), library_problem].into_iter().flatten().map(str::to_owned).collect();
         status.unsaved = editing.edited().keys().cloned().collect();
-        status.conflicts = editing.conflicts(files).cloned().collect();
+        // Nobody has changed those that the project cannot use, and they cannot be overwritten.
+        let conflicts = editing.conflicts(files).filter(|path| storage.check(path).is_ok());
+        status.conflicts = conflicts.cloned().collect();
     }
     status
 }
