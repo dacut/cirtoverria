@@ -168,13 +168,13 @@ only the board has changed.
 
 **S3.** Files are stored by content hash. A manifest lists the files of each revision, and a pointer
 to the current manifest is replaced with a conditional write. This makes saving several files atomic
-and keeps history. The objects are not a browsable KiCad directory; `.kpz` packages are for import
+and keeps history. The objects are not a browsable KiCad directory; `.cva` packages are for import
 and export. Other storage with the interface of S3 works too, if it has conditional writes.
 
 **Git** on another server may be added later, as another place that keeps history. It has a low
 priority.
 
-**Export.** Formats such as `.kpz`, BOM, netlist, and SVG are produced on the server. So are copies
+**Export.** Formats such as `.cva`, BOM, netlist, and SVG are produced on the server. So are copies
 to other storage locations, which keeps their credentials out of the browser.
 
 ## Permissions

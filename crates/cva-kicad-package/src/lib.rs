@@ -84,7 +84,7 @@ pub use zip::DateTime;
 pub const MEDIA_TYPE: &str = "application/vnd.cirtoverria.kicad-project+zip";
 
 /// The file name extension for packages, without the dot.
-pub const EXTENSION: &str = "kpz";
+pub const EXTENSION: &str = "cva";
 
 /// The Unix file type of a regular file, in a mode.
 const REGULAR_FILE: u32 = 0o100_000;
