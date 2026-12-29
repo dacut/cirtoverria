@@ -4,8 +4,8 @@ Key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119 and RFC 
 so and why in the PR. Cite rules by label.
 
 Cirtoverria is a Rust-native, cloud/web-focused electronic CAD (EDA: electronic design automation) toolset with a focus
-on KiCad compatibility (file formats, libraries, etc.). This is considered a derivative work of KiCad even though it
-does not contain any KiCad source code.
+on KiCad compatibility (file formats, libraries, etc.). It is a derivative work of KiCad: some of its code is ported
+from KiCad's source, and much of the rest is written to give the same results. `ATTRIBUTION.md` lists both.
 
 ## Security
 
@@ -102,9 +102,9 @@ pub use {
     `LGPL-2.0-or-later`, `LGPL-2.1-or-later`, `LGPL-3.0-or-later`, `MIT`, `MIT-0`, `MPL-2.0`, `NCSA`, `OFL-1.1`,
     `Unicode-3.0`, `Unlicense`, `Zlib`.
 - **LIC-07**: You MUST NOT start KiCad.app's kicad-cli directly; use the background-only wrapper from `cva-kicad-cli`
-- **LIC-08**: Work on formats and behavior SHOULD be based on published specifications, public documentation and the
-  behavior specifications from LIC-03, with the source named in the crate or module docs. What you recall about the
-  insides of a proprietary product is not a source, and you MUST NOT use it.
+- **LIC-08**: Work on formats and behavior SHOULD be based on published specifications, public documentation, the
+  behavior specifications from LIC-03, and source code that LIC-02 allows, with the source named in the crate or module
+  docs. What you recall about the insides of a proprietary product is not a source, and you MUST NOT use it.
 
 ## Tests
 
