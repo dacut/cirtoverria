@@ -165,7 +165,10 @@ function start(context: TestContext, server: FakeServer) {
       void seen.connections.push([isLive, problem]),
     drawingProblem: (_: string, problem: string) => void seen.problems.push(problem),
   };
-  return { client: new ProjectClient(PROJECT, events, "me", server), seen };
+  const client = new ProjectClient(PROJECT, events, "me", server);
+  // A test that fails may leave it busy.
+  context.after(() => client.close());
+  return { client, seen };
 }
 
 const watch = (drawing: string, revision: number) => ({
@@ -511,7 +514,13 @@ for (const [name, position] of Object.entries(WRONG_POSITIONS)) {
     client.follow("a");
     await settle();
     openStrict(server.socket, () => ({ instance: INSTANCE, revision: server.revision }));
-    for (let turn = 0; turn < 20; turn++) await settle();
+    const wait = async () => {
+      for (let turn = 0; turn < 20; turn++) {
+        await settle();
+        context.mock.timers.tick(1000);
+      }
+    };
+    await wait();
     assert.ok(server.scenes() < 10, `${server.scenes()} requests`);
     assert.equal(seen.problems.length, 1);
     assert.match(seen.problems[0]!, /could not be loaded/);
@@ -519,7 +528,7 @@ for (const [name, position] of Object.entries(WRONG_POSITIONS)) {
     // To try again helps once that is over, and is otherwise the same again.
     const before = server.scenes();
     client.retry();
-    for (let turn = 0; turn < 20; turn++) await settle();
+    await wait();
     assert.ok(server.scenes() < before + 10, `${server.scenes()} requests`);
     assert.equal(seen.problems.length, 2);
     server.position = complete;
@@ -533,16 +542,30 @@ for (const [name, position] of Object.entries(WRONG_POSITIONS)) {
 test("a drawing is loaded once after each restart, and whenever it changes", async (context) => {
   const server = new FakeServer();
   const { client, seen } = start(context, server);
-  let latest: Position = { instance: INSTANCE, revision: 1 };
+  let latest: Position = { instance: INSTANCE, revision: 50 };
   server.position = () => headersOf(latest.instance, latest.revision);
   client.follow("a");
   await settle();
   openStrict(server.socket, () => latest);
   await settle();
-  assert.equal(server.scenes(), 1);
+  let scenes = 1;
+  const expectLatest = () => {
+    assert.equal(server.scenes(), scenes);
+    assert.deepEqual(server.socket.sent.at(-1), { type: "watch", drawing: "a", ...latest });
+  };
+  const change = async () => {
+    latest = { ...latest, revision: latest.revision + 1 };
+    server.socket.tell({ type: "reload", drawing: "a" });
+    await settle();
+    scenes++;
+    expectLatest();
+  };
+  expectLatest();
+  await change();
 
   for (let restart = 1; restart <= 3; restart++) {
     server.socket.close();
+    // The numbers start over.
     latest = { instance: randomId(), revision: 1 };
     server.project = { ...info(1, "a", "b"), instance: latest.instance };
     context.mock.timers.tick(1000);
@@ -550,17 +573,55 @@ test("a drawing is loaded once after each restart, and whenever it changes", asy
     assert.equal(server.sockets.length, restart + 1);
     openStrict(server.socket, () => latest);
     await settle();
-    assert.equal(server.scenes(), restart + 1);
-    assert.deepEqual(server.socket.sent.at(-1), { type: "watch", drawing: "a", ...latest });
+    scenes++;
+    expectLatest();
+    for (let count = 0; count < 5; count++) await change();
   }
+  assert.deepEqual(seen.problems, []);
+});
 
-  for (let change = 1; change <= 5; change++) {
-    latest = { ...latest, revision: latest.revision + 1 };
+test("to be told several times to load a drawing is no problem", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  server.socket.open();
+  server.socket.announce(1);
+  server.revision = 2;
+  // As after switching back and forth, when the answers to each `watch` come late.
+  for (let count = 0; count < 5; count++) {
     server.socket.tell({ type: "reload", drawing: "a" });
     await settle();
-    assert.equal(server.scenes(), 4 + change);
-    assert.deepEqual(server.socket.sent.at(-1), { type: "watch", drawing: "a", ...latest });
   }
+  context.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(server.socket.sent.at(-1), watch("a", 2));
+
+  // Another drawing has nothing to do with that.
+  client.follow("b");
+  await settle();
+  assert.deepEqual(server.socket.sent.at(-1), watch("b", 2));
+  assert.deepEqual(seen.problems, []);
+});
+
+test("an answer after the connection was lost is not held against the next", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  server.socket.open();
+  server.socket.announce(1);
+  // The server was started again, and answers before the old connection is closed.
+  server.position = () => headersOf(OTHER_INSTANCE, 1);
+  for (let count = 0; count < 2; count++) {
+    server.socket.tell({ type: "reload", drawing: "a" });
+    context.mock.timers.tick(1000);
+    await settle();
+  }
+  server.socket.tell({ type: "reload", drawing: "a" });
+  context.mock.timers.tick(1000);
+  server.socket.close();
+  await settle();
   assert.deepEqual(seen.problems, []);
 });
 

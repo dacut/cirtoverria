@@ -636,15 +636,22 @@ For small drawings, this can happen at every change. It is not an error.
 > copy, or another server does, the server answers each `watch` with `reload`, and the viewer
 > requests the scene as fast as it can.
 
-A new scene brings no progress if its instance is not that of the connection, which each `project`
-has, or if its revision is not higher than the one that the viewer had when it got `reload`. The
-same goes for scenes that are requested because a change is missing or does not fit. One such scene
-can be normal: the server may have been restarted, or two `reload` may have been on their way. After
-a few in a row, a viewer must stop, tell its user, and not ask again without another reason to. The
-web viewer stops at the second.
+A new scene brings no progress if one of these is true:
 
-After a restart, the viewer's position is of another instance. The scene that it then requests has
-the instance of the new connection, so that is progress.
+- Its instance is not that of the connection, which each `project` has.
+- Its revision is not higher than the highest one of that instance for which the viewer got `reload`
+  for this drawing on this connection. A change that is missing or does not fit counts like
+  `reload`.
+
+A few such scenes can be normal. When a server restarts, HTTP can reach the new one before the old
+connection is closed. And a viewer that sent `watch` several times from an old position can get as
+many `reload`. So a viewer should wait before it requests a scene again after one that brought no
+progress, and longer each time. After a few in a row, it must stop, tell its user, and not ask again
+without another reason to. The web viewer waits for half a second and then one second, and stops at
+the third.
+
+To connect again after a restart is not such a case. The first scene that the viewer requests then
+has the instance of the new connection, so it brings progress, however low its revision is.
 
 ### `gone`
 
@@ -1121,7 +1128,7 @@ project(position):
 reload(drawing):
     forget the scene's position
     if the drawing is shown: request the scene, then send watch,
-        unless the last few scenes brought no progress
+        but wait first if the last scene brought no progress, and stop after a few
 
 gone(drawing):
     forget the scene
@@ -1146,7 +1153,8 @@ Advice:
   the old position, it is up to date again without loading all of it.
 - **If `/api/scene` fails**, try again when the next `project` message arrives. The drawing may be
   back by then.
-- **Count scenes that bring no progress**, and stop after a few. See [`reload`](#reload).
+- **Count scenes that bring no progress**, wait longer after each, and stop after a few. See
+  [`reload`](#reload).
 - **Check `conflicts` before saving**, and ask the user which files to overwrite.
 
 ## 13. Writing a server

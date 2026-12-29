@@ -23,6 +23,9 @@ import { type Scene, SceneError, changeScene, decodeScene } from "./scene.ts";
 const FIRST_DELAY = 500;
 const LONGEST_DELAY = 10_000;
 
+/** After how many scenes in a row that cannot be followed to stop, and tell the user. */
+const MAX_USELESS = 3;
+
 /**
  * How often to send something, in milliseconds. If the network goes away without a word, the
  * browser only finds out once what it sends does not arrive.
@@ -284,9 +287,6 @@ export class ProjectClient {
     const socket = this.network.connect(`/api/live?${query}`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
-    this.instance = null;
-    this.refused = -1;
-    this.useless = 0;
     socket.onopen = () => {
       if (this.isClosed) return socket.close();
       this.delay = FIRST_DELAY;
@@ -305,6 +305,10 @@ export class ProjectClient {
     };
     socket.onclose = () => {
       this.socket = null;
+      // The next one can be to another instance.
+      this.instance = null;
+      this.refused = -1;
+      this.useless = 0;
       clearInterval(this.signs);
       this.connectLater("The connection to the server was lost.");
     };
@@ -432,7 +436,7 @@ export class ProjectClient {
     if (position && position.instance === this.instance) {
       this.refused = Math.max(this.refused, position.revision);
     }
-    void this.load(id);
+    void this.load(id, this.useless && FIRST_DELAY * 2 ** (this.useless - 1));
   }
 
   /**
@@ -443,20 +447,25 @@ export class ProjectClient {
     const isUseful =
       this.instance === null || (instance === this.instance && revision > this.refused);
     this.useless = isUseful ? 0 : this.useless + 1;
-    // One can be right: the server may have been started again, which the connection only shows
-    // later, or may have said more than once that the drawing has to be loaded.
-    if (this.useless < 2) return;
+    // A few can be right: the server may have been started again before the old connection is
+    // closed, or may have said several times that the drawing has to be loaded.
+    if (this.useless < MAX_USELESS) return;
     this.useless = 0;
     throw new Error(
       "The drawing could not be loaded: what arrives is an old copy, or from another server.",
     );
   }
 
-  private async load(id: string) {
+  /** Loads a drawing after so many milliseconds, unless there is another request before that. */
+  private async load(id: string, delay = 0) {
     const number = ++this.request;
     this.isLoading = true;
-    this.triesAgain = false;
     const isOutdated = () => number !== this.request;
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (isOutdated()) return;
+    }
+    this.triesAgain = false;
     try {
       const parameters = { project: this.path, drawing: id };
       const response = await request(this.network, "/api/scene", parameters);
