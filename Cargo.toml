@@ -12,49 +12,46 @@ rust-version = "1.100"
 version = "0.1.0"
 
 [workspace.dependencies]
-cva-kicad-sexpr = { path = "crates/cva-kicad-sexpr", version = "0.1.0" }
-cva-kicad-common = { path = "crates/cva-kicad-common", version = "0.1.0" }
-cva-kicad-symbol = { path = "crates/cva-kicad-symbol", version = "0.1.0" }
-cva-kicad-symbol-search = { path = "crates/cva-kicad-symbol-search", version = "0.1.0" }
-cva-kicad-lib-table = { path = "crates/cva-kicad-lib-table", version = "0.1.0" }
-cva-kicad-text-vars = { path = "crates/cva-kicad-text-vars", version = "0.1.0" }
-cva-kicad-json = { path = "crates/cva-kicad-json", version = "0.1.0" }
-cva-kicad-schematic = { path = "crates/cva-kicad-schematic", version = "0.1.0" }
-cva-kicad-project = { path = "crates/cva-kicad-project", version = "0.1.0" }
-cva-kicad-layer = { path = "crates/cva-kicad-layer", version = "0.1.0" }
-cva-kicad-board-item = { path = "crates/cva-kicad-board-item", version = "0.1.0" }
-cva-kicad-pad = { path = "crates/cva-kicad-pad", version = "0.1.0" }
-cva-kicad-footprint = { path = "crates/cva-kicad-footprint", version = "0.1.0" }
-cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }
-cva-kicad-design = { path = "crates/cva-kicad-design", version = "0.1.0" }
-cva-kicad-bom = { path = "crates/cva-kicad-bom", version = "0.1.0" }
-cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
-cva-kicad-edit = { path = "crates/cva-kicad-edit", version = "0.1.0" }
-cva-kicad-net-name = { path = "crates/cva-kicad-net-name", version = "0.1.0" }
-cva-kicad-net-class = { path = "crates/cva-kicad-net-class", version = "0.1.0" }
-cva-kicad-connectivity = { path = "crates/cva-kicad-connectivity", version = "0.1.0" }
-cva-kicad-netlist = { path = "crates/cva-kicad-netlist", version = "0.1.0" }
 cva-image-header = { path = "crates/cva-image-header", version = "0.1.0" }
-cva-point-tree = { path = "crates/cva-point-tree", version = "0.1.0" }
-cva-stroke-font = { path = "crates/cva-stroke-font", version = "0.1.0" }
-cva-scene = { path = "crates/cva-scene", version = "0.1.0" }
-cva-kicad-scene-schematic = { path = "crates/cva-kicad-scene-schematic", version = "0.1.0" }
+cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
+cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }
+cva-kicad-board-item = { path = "crates/cva-kicad-board-item", version = "0.1.0" }
+cva-kicad-common = { path = "crates/cva-kicad-common", version = "0.1.0" }
+cva-kicad-connectivity = { path = "crates/cva-kicad-connectivity", version = "0.1.0" }
+cva-kicad-design = { path = "crates/cva-kicad-design", version = "0.1.0" }
+cva-kicad-edit = { path = "crates/cva-kicad-edit", version = "0.1.0" }
+cva-kicad-footprint = { path = "crates/cva-kicad-footprint", version = "0.1.0" }
+cva-kicad-json = { path = "crates/cva-kicad-json", version = "0.1.0" }
+cva-kicad-layer = { path = "crates/cva-kicad-layer", version = "0.1.0" }
+cva-kicad-lib-table = { path = "crates/cva-kicad-lib-table", version = "0.1.0" }
+cva-kicad-net-class = { path = "crates/cva-kicad-net-class", version = "0.1.0" }
+cva-kicad-net-name = { path = "crates/cva-kicad-net-name", version = "0.1.0" }
+cva-kicad-pad = { path = "crates/cva-kicad-pad", version = "0.1.0" }
+cva-kicad-project = { path = "crates/cva-kicad-project", version = "0.1.0" }
 cva-kicad-scene-board = { path = "crates/cva-kicad-scene-board", version = "0.1.0" }
 cva-kicad-scene-footprint = { path = "crates/cva-kicad-scene-footprint", version = "0.1.0" }
+cva-kicad-scene-schematic = { path = "crates/cva-kicad-scene-schematic", version = "0.1.0" }
 cva-kicad-scene-shape = { path = "crates/cva-kicad-scene-shape", version = "0.1.0" }
 cva-kicad-scene-symbol = { path = "crates/cva-kicad-scene-symbol", version = "0.1.0" }
+cva-kicad-schematic = { path = "crates/cva-kicad-schematic", version = "0.1.0" }
+cva-kicad-sexpr = { path = "crates/cva-kicad-sexpr", version = "0.1.0" }
+cva-kicad-symbol = { path = "crates/cva-kicad-symbol", version = "0.1.0" }
+cva-kicad-symbol-search = { path = "crates/cva-kicad-symbol-search", version = "0.1.0" }
+cva-kicad-text-vars = { path = "crates/cva-kicad-text-vars", version = "0.1.0" }
 cva-live = { path = "crates/cva-live", version = "0.1.0" }
+cva-point-tree = { path = "crates/cva-point-tree", version = "0.1.0" }
 cva-protocol = { path = "crates/cva-protocol", version = "0.1.0" }
+cva-scene = { path = "crates/cva-scene", version = "0.1.0" }
+cva-server = { path = "crates/cva-server", version = "0.1.0" }
 cva-storage = { path = "crates/cva-storage", version = "0.1.0" }
 cva-storage-disk = { path = "crates/cva-storage-disk", version = "0.1.0" }
-cva-server = { path = "crates/cva-server", version = "0.1.0" }
-cva-scene-svg = { path = "crates/cva-scene-svg", version = "0.1.0" }
+cva-stroke-font = { path = "crates/cva-stroke-font", version = "0.1.0" }
 
-# These are only for tests and not published. Without a version, Cargo leaves them out of the
-# published manifests of the crates that use them.
+# Only for tests and not published. Without a version, Cargo leaves it out of the published manifests
+# of the crates that use it.
 cva-kicad-cli = { path = "crates/cva-kicad-cli" }
-cva-memory-counter = { path = "crates/cva-memory-counter" }
 cva-kicad-scene-compare = { path = "crates/cva-kicad-scene-compare" }
+cva-memory-counter = { path = "crates/cva-memory-counter" }
 
 # Third-party crates.
 axum = { version = "0.8.9", default-features = false, features = [
@@ -65,21 +62,50 @@ axum = { version = "0.8.9", default-features = false, features = [
     "ws",
 ] }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
-futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+futures-util = { version = "0.3.34", default-features = false, features = [
+    "sink",
+    "std",
+] }
 getrandom = "0.4.3"
-hyper = { version = "1.12.0", default-features = false, features = ["http1", "server"] }
-hyper-util = { version = "0.1.22", default-features = false, features = ["service", "tokio"] }
-regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
-regex-automata = { version = "0.4.19", default-features = false, features = ["meta", "std", "unicode"] }
-serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
-serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
-tauri = { version = "2.13.1", default-features = false, features = ["wry", "x11"] }
+hyper = { version = "1.12.0", default-features = false, features = [
+    "http1",
+    "server",
+] }
+hyper-util = { version = "0.1.22", default-features = false, features = [
+    "service",
+    "tokio",
+] }
+regex = { version = "1.13.2", default-features = false, features = [
+    "std",
+    "unicode",
+] }
+regex-automata = { version = "0.4.19", default-features = false, features = [
+    "meta",
+    "std",
+    "unicode",
+] }
+serde = { version = "1.0.228", default-features = false, features = [
+    "std",
+    "derive",
+] }
+serde_json = { version = "1.0.145", default-features = false, features = [
+    "std",
+] }
+tauri = { version = "2.13.1", default-features = false, features = [
+    "wry",
+    "x11",
+] }
 tauri-build = { version = "2.8.1", default-features = false }
 time = { version = "0.3.47", default-features = false, features = ["std"] }
 tokio = { version = "1.55.0", default-features = false }
-tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
+    "connect",
+] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
-tower-http = { version = "0.7.1", default-features = false, features = ["fs", "set-header"] }
+tower-http = { version = "0.7.1", default-features = false, features = [
+    "fs",
+    "set-header",
+] }
 zip = { version = "9.9.0", default-features = false, features = [
     "bzip2",
     "deflate",
