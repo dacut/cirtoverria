@@ -372,8 +372,9 @@ cirtoverria-revision: 1
 
 The revision is the project's latest, even if the drawing last changed long before.
 
-A server must send both. A viewer must treat a scene without them as one that could not be loaded:
-it could not tell which changes the scene already has. It must not ask again at once, as the next
+A server must send both. If one is missing, or is not an instance or a revision, a viewer must treat
+the scene as one that could not be loaded: it could not tell which changes the scene already has. It
+must not ask again without another reason to, such as a `project` message or the user, as the next
 answer is likely to be the same.
 
 ### `GET /api/item`

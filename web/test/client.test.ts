@@ -424,7 +424,15 @@ test("a drawing of an unknown revision is a problem, and not asked for over and 
     { [instance]: "i", [revision]: "" },
     { [instance]: "i", [revision]: "new" },
     { [instance]: "i", [revision]: "-1" },
+    { [instance]: "i", [revision]: "9".repeat(20) },
   ];
+  const { fetch } = server;
+  const answers: Response[] = [];
+  server.fetch = async (path) => {
+    const answer = await fetch.call(server, path);
+    if (path.startsWith("/api/scene")) answers.push(answer);
+    return answer;
+  };
   server.position = () => incomplete[0]!;
   client.follow("a");
   await settle();
@@ -440,6 +448,8 @@ test("a drawing of an unknown revision is a problem, and not asked for over and 
     assert.match(seen.problems.at(-1)!, /which revision/);
   }
   assert.deepEqual([seen.drawings, server.socket.sent], [[], []]);
+  // What is left unread keeps a connection, until the browser has none left for other requests.
+  assert.ok(answers.every(({ bodyUsed }) => bodyUsed));
 
   server.position = complete;
   client.retry();

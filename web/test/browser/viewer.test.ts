@@ -49,8 +49,8 @@ let address: string;
 let browser: Browser;
 let page: Page;
 let errors: string[];
-/** Whether the test took the server away from the page. */
-let isServerLost: boolean;
+/** Whether the test took the server away from the page, and it is not back yet. */
+let isServerAway: boolean;
 let screenshots: number;
 
 function write(file: string, contents: string) {
@@ -95,21 +95,27 @@ async function stop() {
   await ended;
 }
 
-/** Stops the server that the page is connected to. */
+/** Stops the server that the page is connected to, until {@link returnServer}. */
 async function loseServer() {
-  isServerLost = true;
+  isServerAway = true;
   await stop();
+  // This can take the page longer than it takes to start another server.
+  await page.locator(".connection.live").waitFor({ state: "hidden" });
+}
+
+async function returnServer() {
+  await serve();
+  // By the time that the page answers, it has told what failed before.
+  await page.evaluate(() => null);
+  isServerAway = false;
 }
 
 /**
- * Whether this is what a browser says if there is no connection. Each has other words for why, and
- * some have others on each system, but if the server did answer, they all speak of a response.
+ * Whether this is about a request or connection that failed. The rest of it, which says why, is
+ * different in each browser.
  */
-function isLostConnection(message: string): boolean {
-  return (
-    /^(Failed to load resource|WebSocket connection to '[^']*' failed): /.test(message) &&
-    !/\b(responded|response)\b/.test(message)
-  );
+function isFailedConnection(message: string): boolean {
+  return /^(Failed to load resource|WebSocket connection to '[^']*' failed): /.test(message);
 }
 
 before(async () => {
@@ -136,13 +142,14 @@ beforeEach(async () => {
   await expectDrawings("sheet sheet");
   page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
   errors = [];
-  isServerLost = false;
+  isServerAway = false;
   screenshots = 0;
   page.on("pageerror", (error) => errors.push(String(error)));
   // Refusals of the content policy are only told here.
   page.on("console", (message) => {
     if (message.type() !== "error") return;
-    if (!(isServerLost && isLostConnection(message.text()))) errors.push(message.text());
+    // While there is no server, these cannot be about what it answered.
+    if (!(isServerAway && isFailedConnection(message.text()))) errors.push(message.text());
   });
 });
 
@@ -379,7 +386,7 @@ test("a drawing can arrive before the project lists it", async () => {
     await route.fulfill({ response, json: info });
   });
   const scene = page.waitForResponse(/\/api\/scene\?.*drawing=/);
-  await serve();
+  await returnServer();
   await (await scene).finished();
   await page.waitForTimeout(200);
   assert.ok(await page.getByText("This drawing is not in the project.").isVisible());
@@ -475,7 +482,7 @@ test("the page connects again after the server was away", async () => {
   await expectColor(100, 50, RED);
 
   write("demo.kicad_sch", schematic(1, 80));
-  await serve();
+  await returnServer();
   await page.locator(".connection.live").waitFor();
   await expectColor(100, 80, RED);
   await page.getByText("Child <b>").waitFor({ state: "hidden" });
