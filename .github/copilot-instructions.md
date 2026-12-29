@@ -24,8 +24,9 @@ kanga-ecad is a KiCad-compatible electronic CAD toolset in Rust, with a server a
 - Except for the server and the storage crates, crates use no async runtime, network, or UI, and
   build for `wasm32-unknown-unknown`.
 - KiCad's source and this repository are under the GPL, except for the glyphs in `cva-stroke-font`,
-  which are under CC0 and must not be taken from KiCad's `newstroke_font.cpp`. Comments may name the
-  KiCad function whose behavior is matched.
+  which are under CC0 and must not be taken from KiCad's `newstroke_font.cpp`. Code and techniques
+  taken from KiCad must be recorded in `ATTRIBUTION.md`; see `AGENTS.md`. Comments may name the KiCad
+  function whose behavior is matched.
 - Tests that need KiCad or its files skip themselves, with a message, when those are missing, as in
   CI.
 - Imports are in one `use` block at the top of a file, with at most one more each for `pub use` and
