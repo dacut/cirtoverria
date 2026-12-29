@@ -11,8 +11,8 @@ use {
     },
     cva_kicad_project::{DesignLimits, FileError, FileErrorKind},
     cva_protocol::{
-        ClientMessage, DrawingKind, ErrorInfo, Permission, Position, ProjectEntry, ProjectInfo,
-        SceneUpdate, ServerMessage, SessionInfo,
+        ClientMessage, DrawingKind, ErrorInfo, PROTOCOL_VERSION, Permission, Position,
+        ProjectEntry, ProjectInfo, SceneUpdate, ServerMessage, SessionInfo,
     },
     cva_scene::{Scene, SceneChange},
     cva_server::{ServerOptions, router, serve},
@@ -40,7 +40,10 @@ use {
 async fn requests() {
     let server = router(storage(), options());
     let session: SessionInfo = get(&server, "/api/session").await;
-    assert_eq!((session.protocol_version, session.permissions), (1, vec![Permission::View]));
+    assert_eq!(
+        (session.protocol_version, session.permissions),
+        (PROTOCOL_VERSION, vec![Permission::View])
+    );
 
     let projects: Vec<ProjectEntry> = get(&server, "/api/projects").await;
     let projects: Vec<_> = projects.iter().map(|p| (p.path.as_str(), p.name.as_str())).collect();

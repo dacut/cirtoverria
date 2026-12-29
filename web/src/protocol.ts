@@ -1,7 +1,7 @@
 /** What the server and its viewers send each other. See `crates/cva-protocol/src/lib.rs`. */
 
 /** The only version of the protocol that this speaks. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export const INSTANCE_HEADER = "cirtoverria-instance";
 export const REVISION_HEADER = "cirtoverria-revision";

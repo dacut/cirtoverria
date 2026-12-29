@@ -1,1 +1,1 @@
-{ "protocolVersion": 1, "permissions": ["view", "edit", "save"] }
+{ "protocolVersion": 2, "permissions": ["view", "edit", "save"] }

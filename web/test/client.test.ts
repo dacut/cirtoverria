@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import { type Network, ProjectClient, fetchProjects, randomId } from "../src/client.ts";
-import type { ClientMessage, ProjectInfo, ServerMessage } from "../src/protocol.ts";
+import {
+  type ClientMessage,
+  PROTOCOL_VERSION,
+  type ProjectInfo,
+  type ServerMessage,
+} from "../src/protocol.ts";
 import type { Scene } from "../src/scene.ts";
 
 function example(name: string): Uint8Array<ArrayBuffer> {
@@ -61,7 +66,7 @@ class FakeSocket {
 
 /** A server whose answers tests can change, and what it was asked. */
 class FakeServer implements Network {
-  version = 1;
+  version = PROTOCOL_VERSION;
   isDown = false;
   project = info(1, "a", "b");
   revision = 1;
@@ -398,7 +403,7 @@ test("problems are told", async (context) => {
   assert.equal(server.scenes(), 2);
 
   assert.deepEqual(await fetchProjects(server), [{ path: PROJECT, name: "demo" }]);
-  server.version = 2;
+  server.version = PROTOCOL_VERSION + 1;
   await assert.rejects(fetchProjects(server), /another version/);
 });
 

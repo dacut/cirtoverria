@@ -1,9 +1,9 @@
 # The viewer protocol
 
 This document describes how a Cirtoverria server and its viewers talk to each other, in enough
-detail to write either side in any language without looking at our code. It covers the HTTP requests,
-the WebSocket, every message and its fields, the order in which things can arrive, and what to do
-when something fails.
+detail to write either side in any language without looking at our code. It covers the HTTP
+requests, the WebSocket, every message and its fields, the order in which things can arrive, and
+what to do when something fails.
 
 What is easy to get wrong is marked like this:
 
@@ -31,9 +31,11 @@ What is easy to get wrong is marked like this:
 
 ### Which version it describes
 
-Protocol version **1**, as of December 2026. The version is one whole number. There is no
+Protocol version **2**, as of December 2026. The version is one whole number. There is no
 negotiation and no compatibility between versions: a viewer only works with a server whose
 [`protocolVersion`](#get-apisession) is the same as its own.
+
+Version 1 was the same, but had other names for the two headers of a scene.
 
 ### What it does not cover
 
@@ -251,7 +253,7 @@ For large projects, this can take many seconds.
 What the server is, and what the user can do.
 
 ```json
-{ "protocolVersion": 1, "permissions": ["view", "edit", "save"] }
+{ "protocolVersion": 2, "permissions": ["view", "edit", "save"] }
 ```
 
 | Member | Type | Meaning |
@@ -1180,7 +1182,7 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 
 ```
 → GET /api/session
-← 200 {"protocolVersion":1,"permissions":["view","edit","save"]}
+← 200 {"protocolVersion":2,"permissions":["view","edit","save"]}
 
 → GET /api/project?project=demo%2Fdemo.kicad_pro
 ← 200 {"instance":"a649…","revision":1,"name":"demo","error":null,"problems":[],"unsaved":[],
@@ -1231,7 +1233,7 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
 `/api/session`:
 
 ```json
-{ "protocolVersion": 1, "permissions": ["view", "edit", "save"] }
+{ "protocolVersion": 2, "permissions": ["view", "edit", "save"] }
 ```
 
 `/api/projects`:

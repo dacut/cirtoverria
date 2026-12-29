@@ -1,7 +1,7 @@
 # The scene format
 
-This document describes how Cirtoverria sends drawings to viewers: the bytes of a **scene**, which is
-a whole drawing, and of a **scene change**, which turns one scene into the next. It has enough
+This document describes how Cirtoverria sends drawings to viewers: the bytes of a **scene**, which
+is a whole drawing, and of a **scene change**, which turns one scene into the next. It has enough
 detail to write an encoder, a decoder, or a viewer in any language without looking at our code.
 
 What is easy to get wrong is marked like this:

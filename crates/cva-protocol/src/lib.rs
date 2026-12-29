@@ -77,7 +77,7 @@ use {
 };
 
 /// The version of the protocol. Viewers only work with servers of the same version.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The header with the [instance](Position::instance) of a scene.
 pub const INSTANCE_HEADER: &str = "cirtoverria-instance";

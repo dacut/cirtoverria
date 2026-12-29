@@ -3,8 +3,8 @@
 use {
     cva_protocol::{
         ClientMessage, Command, DrawingInfo, DrawingKind, Edit, ErrorInfo, FieldInfo, ItemInfo,
-        LabelKind, Mirror, NewItem, Permission, Position, ProjectEntry, ProjectInfo, SceneUpdate,
-        ServerMessage, SessionInfo, SymbolInfo, Turn, UpdateHeader,
+        LabelKind, Mirror, NewItem, PROTOCOL_VERSION, Permission, Position, ProjectEntry,
+        ProjectInfo, SceneUpdate, ServerMessage, SessionInfo, SymbolInfo, Turn, UpdateHeader,
     },
     serde::{Serialize, de::DeserializeOwned},
     serde_json::Value,
@@ -54,7 +54,7 @@ fn project() -> ProjectInfo {
 #[test]
 fn responses() {
     let permissions = vec![Permission::View, Permission::Edit, Permission::Save];
-    let session = SessionInfo { protocol_version: 1, permissions };
+    let session = SessionInfo { protocol_version: PROTOCOL_VERSION, permissions };
     check(&session, include_str!("examples/session.json"));
     let entry = ProjectEntry { path: "demo/demo.kicad_pro".to_owned(), name: "demo".to_owned() };
     check(&vec![entry], include_str!("examples/projects.json"));
