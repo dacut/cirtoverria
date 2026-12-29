@@ -170,6 +170,13 @@ export class ProjectClient {
   /** Whether to load the drawing once more if that fails. */
   private triesAgain = false;
 
+  /** The instance that the connection is to, once the server has said it. */
+  private instance: string | null = null;
+  /** The latest revision of that from which the drawing could not be followed. */
+  private refused = -1;
+  /** How many scenes of the drawing in a row could not be followed either. */
+  private useless = 0;
+
   /** With the same `author` as before, the user can still undo what they did before. */
   constructor(path: string, events: ProjectEvents, author = randomId(), network = BROWSER) {
     this.author = author;
@@ -187,6 +194,8 @@ export class ProjectClient {
     this.current = id;
     this.request++;
     this.isLoading = false;
+    this.refused = -1;
+    this.useless = 0;
     const kept = this.drawings.get(id);
     if (!kept) {
       void this.load(id);
@@ -275,6 +284,9 @@ export class ProjectClient {
     const socket = this.network.connect(`/api/live?${query}`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
+    this.instance = null;
+    this.refused = -1;
+    this.useless = 0;
     socket.onopen = () => {
       if (this.isClosed) return socket.close();
       this.delay = FIRST_DELAY;
@@ -322,14 +334,14 @@ export class ProjectClient {
       case "project": {
         const { instance, revision } = message;
         this.wantedInfo = { instance, revision };
+        this.instance = instance;
         // The drawing can be back since the server said that it is gone.
         if (this.hasInfo(message)) this.retryListed();
         else void this.loadInfo();
         return;
       }
       case "reload":
-        this.drawings.delete(message.drawing);
-        if (message.drawing === this.current) void this.load(message.drawing);
+        this.reload(message.drawing);
         return;
       case "gone":
         this.drawings.delete(message.drawing);
@@ -408,9 +420,36 @@ export class ProjectClient {
       if (drawing === this.current) this.events.drawing(drawing, scene);
     } catch (error) {
       if (!(error instanceof SceneError)) throw error;
-      this.drawings.delete(drawing);
-      if (drawing === this.current) void this.load(drawing);
+      this.reload(drawing);
     }
+  }
+
+  /** Loads a drawing again that cannot be followed from where it is. */
+  private reload(id: string) {
+    const position = this.drawings.get(id)?.position;
+    this.drawings.delete(id);
+    if (id !== this.current) return;
+    if (position && position.instance === this.instance) {
+      this.refused = Math.max(this.refused, position.revision);
+    }
+    void this.load(id);
+  }
+
+  /**
+   * Fails if the server keeps sending scenes that cannot be followed, as from another server or an
+   * old copy. Each would only lead to the next request.
+   */
+  private checkProgress({ instance, revision }: Position) {
+    const isUseful =
+      this.instance === null || (instance === this.instance && revision > this.refused);
+    this.useless = isUseful ? 0 : this.useless + 1;
+    // One can be right: the server may have been started again, which the connection only shows
+    // later, or may have said more than once that the drawing has to be loaded.
+    if (this.useless < 2) return;
+    this.useless = 0;
+    throw new Error(
+      "The drawing could not be loaded: what arrives is an old copy, or from another server.",
+    );
   }
 
   private async load(id: string) {
@@ -426,6 +465,7 @@ export class ProjectClient {
       const position = positionOf(response);
       const scene = decodeScene(new Uint8Array(body));
       if (isOutdated()) return;
+      this.checkProgress(position);
       this.keep(id, { scene, position });
       this.events.drawing(id, scene);
       this.watch();

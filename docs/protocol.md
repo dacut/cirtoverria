@@ -377,6 +377,9 @@ the scene as one that could not be loaded: it could not tell which changes the s
 must not ask again without another reason to, such as a `project` message or the user, as the next
 answer is likely to be the same.
 
+A scene can also have a valid position that is not the server's, such as from a cache or from another
+server behind the same address. See [`reload`](#reload) for how to notice that.
+
 ### `GET /api/item`
 
 What a user can see and change about an item on a sheet. Only where projects can be edited.
@@ -628,6 +631,20 @@ scene. The viewer requests the scene and sends `watch` again. It can go on showi
 until then.
 
 For small drawings, this can happen at every change. It is not an error.
+
+> **Pitfall:** Do not go on without end. If something on the way answers `/api/scene` with an old
+> copy, or another server does, the server answers each `watch` with `reload`, and the viewer
+> requests the scene as fast as it can.
+
+A new scene brings no progress if its instance is not that of the connection, which each `project`
+has, or if its revision is not higher than the one that the viewer had when it got `reload`. The
+same goes for scenes that are requested because a change is missing or does not fit. One such scene
+can be normal: the server may have been restarted, or two `reload` may have been on their way. After
+a few in a row, a viewer must stop, tell its user, and not ask again without another reason to. The
+web viewer stops at the second.
+
+After a restart, the viewer's position is of another instance. The scene that it then requests has
+the instance of the new connection, so that is progress.
 
 ### `gone`
 
@@ -1103,7 +1120,8 @@ project(position):
 
 reload(drawing):
     forget the scene's position
-    if the drawing is shown: request the scene, then send watch
+    if the drawing is shown: request the scene, then send watch,
+        unless the last few scenes brought no progress
 
 gone(drawing):
     forget the scene
@@ -1128,6 +1146,7 @@ Advice:
   the old position, it is up to date again without loading all of it.
 - **If `/api/scene` fails**, try again when the next `project` message arrives. The drawing may be
   back by then.
+- **Count scenes that bring no progress**, and stop after a few. See [`reload`](#reload).
 - **Check `conflicts` before saving**, and ask the user which files to overwrite.
 
 ## 13. Writing a server

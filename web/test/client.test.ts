@@ -5,6 +5,7 @@ import { type Network, ProjectClient, fetchProjects, randomId } from "../src/cli
 import {
   type ClientMessage,
   PROTOCOL_VERSION,
+  type Position,
   type ProjectInfo,
   type ServerMessage,
 } from "../src/protocol.ts";
@@ -17,6 +18,7 @@ function example(name: string): Uint8Array<ArrayBuffer> {
 
 const PROJECT = "demo/demo.kicad_pro";
 const INSTANCE = "a6498aff-3f2e-46ca-b23f-1e271db5243b";
+const OTHER_INSTANCE = "0b2f6a52-52a1-4a0e-a2f4-3c4d1d4f6a10";
 
 function info(revision: number, ...ids: string[]): ProjectInfo {
   const drawings = ids.map((id) => ({
@@ -65,6 +67,10 @@ class FakeSocket {
   }
 }
 
+function headersOf(instance: string, revision: number): Record<string, string> {
+  return { "cirtoverria-instance": instance, "cirtoverria-revision": String(revision) };
+}
+
 /** A server whose answers tests can change, and what it was asked. */
 class FakeServer implements Network {
   version = PROTOCOL_VERSION;
@@ -73,10 +79,7 @@ class FakeServer implements Network {
   revision = 1;
   sceneError: string | null = null;
   /** What it says about which revision a scene is of. */
-  position = (): Record<string, string> => ({
-    "cirtoverria-instance": INSTANCE,
-    "cirtoverria-revision": String(this.revision),
-  });
+  position = () => headersOf(INSTANCE, this.revision);
   readonly requests: string[] = [];
   readonly sockets: FakeSocket[] = [];
 
@@ -118,6 +121,25 @@ class FakeServer implements Network {
   projects(): number {
     return this.requests.filter((path) => path.startsWith("/api/project?")).length;
   }
+}
+
+/**
+ * Opens the connection to a server that is at this position, and keeps no changes: it has viewers
+ * load again whatever is not of its latest revision.
+ */
+function openStrict(socket: FakeSocket, latest: () => Position) {
+  const { send } = socket;
+  socket.send = (text) => {
+    send.call(socket, text);
+    const message = JSON.parse(text) as ClientMessage;
+    if (message.type !== "watch") return;
+    const { drawing, instance, revision } = message;
+    const isLatest = instance === latest().instance && revision === latest().revision;
+    if (!isLatest) setImmediate(() => socket.tell({ type: "reload", drawing }));
+  };
+  // This is always the first message.
+  setImmediate(() => socket.tell({ type: "project", ...latest() }));
+  socket.open();
 }
 
 /** Lets everything happen that does not wait for the clock. */
@@ -465,6 +487,81 @@ test("a drawing of an unknown revision is a problem, and not asked for over and 
   client.retry();
   await settle();
   assert.deepEqual(server.socket.sent, [watch("a", 1)]);
+});
+
+/** What can be on the way to the server, by what it makes of the position of each answer. */
+const WRONG_POSITIONS: Record<string, (count: number) => Record<string, string>> = {
+  "from another server": () => headersOf(OTHER_INSTANCE, 5),
+  "from another server each time": () => headersOf(randomId(), 5),
+  "that is an old copy": () => headersOf(INSTANCE, 3),
+  "that is one of two old copies": (count) => headersOf(INSTANCE, 3 + (count % 2)),
+  "that is an old copy or from another server": (count) =>
+    count % 2 ? headersOf(INSTANCE, 3) : headersOf(OTHER_INSTANCE, 5),
+};
+
+for (const [name, position] of Object.entries(WRONG_POSITIONS)) {
+  test(`a drawing ${name} is a problem, and not asked for over and over`, async (context) => {
+    const server = new FakeServer();
+    server.revision = 5;
+    server.project = info(5, "a", "b");
+    const complete = server.position;
+    let count = 0;
+    server.position = () => position(count++);
+    const { client, seen } = start(context, server);
+    client.follow("a");
+    await settle();
+    openStrict(server.socket, () => ({ instance: INSTANCE, revision: server.revision }));
+    for (let turn = 0; turn < 20; turn++) await settle();
+    assert.ok(server.scenes() < 10, `${server.scenes()} requests`);
+    assert.equal(seen.problems.length, 1);
+    assert.match(seen.problems[0]!, /could not be loaded/);
+
+    // To try again helps once that is over, and is otherwise the same again.
+    const before = server.scenes();
+    client.retry();
+    for (let turn = 0; turn < 20; turn++) await settle();
+    assert.ok(server.scenes() < before + 10, `${server.scenes()} requests`);
+    assert.equal(seen.problems.length, 2);
+    server.position = complete;
+    client.retry();
+    await settle();
+    assert.equal(seen.problems.length, 2);
+    assert.deepEqual(server.socket.sent.at(-1), watch("a", 5));
+  });
+}
+
+test("a drawing is loaded once after each restart, and whenever it changes", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  let latest: Position = { instance: INSTANCE, revision: 1 };
+  server.position = () => headersOf(latest.instance, latest.revision);
+  client.follow("a");
+  await settle();
+  openStrict(server.socket, () => latest);
+  await settle();
+  assert.equal(server.scenes(), 1);
+
+  for (let restart = 1; restart <= 3; restart++) {
+    server.socket.close();
+    latest = { instance: randomId(), revision: 1 };
+    server.project = { ...info(1, "a", "b"), instance: latest.instance };
+    context.mock.timers.tick(1000);
+    await settle();
+    assert.equal(server.sockets.length, restart + 1);
+    openStrict(server.socket, () => latest);
+    await settle();
+    assert.equal(server.scenes(), restart + 1);
+    assert.deepEqual(server.socket.sent.at(-1), { type: "watch", drawing: "a", ...latest });
+  }
+
+  for (let change = 1; change <= 5; change++) {
+    latest = { ...latest, revision: latest.revision + 1 };
+    server.socket.tell({ type: "reload", drawing: "a" });
+    await settle();
+    assert.equal(server.scenes(), 4 + change);
+    assert.deepEqual(server.socket.sent.at(-1), { type: "watch", drawing: "a", ...latest });
+  }
+  assert.deepEqual(seen.problems, []);
 });
 
 test("a quiet connection is used now and then, so that its loss is noticed", async (context) => {
