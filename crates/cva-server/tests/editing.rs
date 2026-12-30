@@ -5,8 +5,8 @@ mod common;
 use {
     crate::common::*,
     axum::Router,
-    cva_kicad_common::Uuid,
-    cva_kicad_project::{FileError, FileErrorKind},
+    cva_kicad_common::{Budget, Uuid},
+    cva_kicad_project::{FileError, FileErrorKind, LoadOptions, MemoryFiles, Project},
     cva_kicad_schematic::{Item, Schematic},
     cva_protocol::{
         ClientMessage, Command, Edit, ItemInfo, NewItem, Permission, Position, ProjectInfo,
@@ -782,6 +782,20 @@ async fn saves_that_fail_halfway() {
     }
 }
 
+/// In new projects, a file that cannot be written does not keep the others from being saved.
+#[tokio::test]
+async fn sheets_that_cannot_be_written() {
+    let storage = Failing::new(two_sheets(), CHILD, false);
+    let server = router(storage.clone(), editable(&directory("sheets-not-written")));
+    let address = listen(server.clone()).await;
+    let mut client = Client::new(&server, &address, ROOT, 1).await;
+    client.run(shift(ROOT, 1, 100)).await.unwrap();
+    client.run(shift(&child_drawing(), 1, 50)).await.unwrap();
+    client.run(save()).await.unwrap_err();
+    assert_eq!(client.info().await.unsaved, [CHILD]);
+    assert_eq!(stored_height(&*storage, ROOT, 1).await, Some(101));
+}
+
 /// Edits that would make the project too large to be opened again are not possible, and leave
 /// everything else as it was.
 #[tokio::test]
@@ -834,6 +848,86 @@ async fn old_projects() {
     }
     client.run(shift(&child_drawing(), 1, 50)).await.unwrap();
     assert_eq!(client.info().await.unsaved, [CHILD]);
+}
+
+/// A file that is saved after [`ROOT`] if they are in the order of their names.
+const LATER: &str = "demo/later.kicad_sch";
+
+/// Saving an old project moves things between its files. Whichever of them cannot be written, all
+/// of that is still there after the changes are discarded.
+#[tokio::test]
+async fn old_projects_that_are_saved_halfway() {
+    let symbol = |id: &str| {
+        format!(
+            r#"(symbol (lib_id "Device:R") (at 50 50 0) (unit 1) (uuid "{id}")
+                (property "Reference" "R?" (at 50 50 0))) (sheet_instances"#
+        )
+    };
+    let of_child = "00000000-0000-0000-0000-0000000000aa";
+    let of_later = "00000000-0000-0000-0000-0000000000bb";
+    let in_root = format!(
+        r#"(sheet (at 200 100) (size 20 20) (uuid "00000000-0000-0000-0000-000000000008")
+            (property "Sheetname" "Later" (at 0 0 0))
+            (property "Sheetfile" "later.kicad_sch" (at 0 0 0)))
+        (symbol_instances
+            (path "/00000000-0000-0000-0000-000000000009/{of_child}"
+                (reference "R42") (unit 1) (value "10k") (footprint ""))
+            (path "/00000000-0000-0000-0000-000000000008/{of_later}"
+                (reference "R43") (unit 1) (value "10k") (footprint "")))
+        (sheet_instances"#
+    );
+    let alias = |name: &str| format!(r#"(lib_symbols) (bus_alias "{name}" (members "D0" "D1"))"#);
+
+    for failing in [PROJECT, CHILD, ROOT, LATER] {
+        let files = two_sheets();
+        let root = read_text(&*files, ROOT).await.replace("(sheet_instances", &in_root);
+        files.insert(ROOT, root.replace("(lib_symbols)", &alias("ZDATA")));
+        for (path, id) in [(CHILD, of_child), (LATER, of_later)] {
+            let sheet = schematic(&[10, 20]).replace("(sheet_instances", &symbol(id));
+            files.insert(path, sheet.replace("(lib_symbols)", &alias(path)));
+        }
+        for path in [ROOT, CHILD, LATER] {
+            files.insert(path, read_text(&*files, path).await.replace("20261123", "20220914"));
+        }
+        let storage = Failing::new(files, failing, false);
+        let server = router(storage.clone(), editable(&directory("old-halfway")));
+        let address = listen(server.clone()).await;
+        let mut client = Client::new(&server, &address, ROOT, 1).await;
+        client.run(shift(ROOT, 1, 100)).await.unwrap();
+        // The second time, some of the files can already be new.
+        for _ in 0..2 {
+            let error = client.run(save()).await.unwrap_err();
+            assert!(error.contains("no room"), "{error}");
+            // The root is the last, so there is nothing after it.
+            assert_eq!(error.contains("The rest was not tried"), failing != ROOT, "{error}");
+            assert!(client.info().await.unsaved.iter().any(|path| path == failing));
+        }
+        client.run(Command::Discard).await.unwrap();
+        assert!(client.info().await.unsaved.is_empty());
+
+        let check = async || {
+            let mut stored = MemoryFiles::new();
+            for path in [PROJECT, ROOT, CHILD, LATER] {
+                stored.insert(path, read_text(&*storage, path).await);
+            }
+            let project = Project::load(&stored, PROJECT, &LoadOptions::default()).unwrap();
+            let aliases = project.bus_aliases(&Budget::unlimited()).unwrap();
+            assert!(aliases.keys().eq(["ZDATA", CHILD, LATER]), "{failing}: {aliases:?}");
+            for (path, reference) in [(CHILD, "R42"), (LATER, "R43")] {
+                let symbol = project.schematics[path].symbols().next().unwrap();
+                let mut instances = symbol.instances.iter().flat_map(|project| &project.paths);
+                assert!(instances.all(|i| i.reference == reference), "{failing}: {symbol:?}");
+                assert_eq!(symbol.reference(), Some(reference), "{failing}");
+            }
+        };
+        check().await;
+
+        storage.is_failing.store(false, Ordering::Relaxed);
+        client.run(shift(ROOT, 1, 100)).await.unwrap();
+        client.run(save()).await.unwrap();
+        assert!(client.info().await.unsaved.is_empty());
+        check().await;
+    }
 }
 
 /// If there is no room for what is not saved, everybody is told, and the project stays open.

@@ -867,6 +867,68 @@ fn legacy_instances_migrate_in_every_root() {
     );
 }
 
+/// Saving an old project moves what is in one file to others. If it stops after any of them,
+/// nothing is lost, even where one root is a sheet of another.
+#[test]
+fn saves_that_stop_halfway() {
+    let project_file = format!(
+        r#"{{"schematic": {{"top_level_sheets": [
+            {{"filename": "a.kicad_sch", "name": "Outer", "uuid": "{}"}},
+            {{"filename": "b.kicad_sch", "name": "Inner", "uuid": "{}"}}
+        ]}}}}"#,
+        u(1),
+        u(2)
+    );
+    let listed = |path: &str, reference: &str| {
+        format!("(path \"{path}/{}\" (reference \"{reference}\") (unit 1))", u(0x21))
+    };
+    let alias = "(bus_alias \"DATA\" (members \"D0\" \"D1\"))";
+    let (b, c) = (format!("/{}", u(0xb)), format!("/{}", u(0xc)));
+    let outer = [
+        alias.to_owned(),
+        sheet(0xb, 10, "B", "b.kicad_sch", &[]),
+        format!("(symbol_instances {} {})", listed(&b, "R1"), listed(&format!("{b}{c}"), "R2")),
+    ];
+    let inner = [
+        resistor(0x21, "R?", &[]),
+        sheet(0xc, 10, "C", "c.kicad_sch", &[]),
+        format!("(symbol_instances {} {})", listed("", "R3"), listed(&c, "R4")),
+    ];
+
+    let mut old = MemoryFiles::new();
+    old.insert("demo.kicad_pro", project_file);
+    let sheets = [
+        ("a.kicad_sch", schematic(1, &outer.concat())),
+        ("b.kicad_sch", schematic(2, &inner.concat())),
+        ("c.kicad_sch", schematic(3, &resistor(0x21, "R?", &[]))),
+    ];
+    for (file, text) in sheets {
+        old.insert(file, text.replace("20261123", "20220914"));
+    }
+
+    let mut project = load(&old);
+    project.normalize();
+    let written = project.to_kicad_files().unwrap();
+    for count in 0..=written.len() {
+        let mut files = old.clone();
+        for (file, text) in &written[..count] {
+            files.insert(file.clone(), text.clone());
+        }
+        let project = load(&files);
+        assert!(project.bus_aliases(&Budget::unlimited()).unwrap().contains_key("DATA"));
+        let symbols = ["b.kicad_sch", "c.kicad_sch"].map(|file| symbols(&project, file));
+        let mut references: Vec<_> = symbols
+            .iter()
+            .flatten()
+            .flat_map(|symbol| &symbol.instances)
+            .flat_map(|project| &project.paths)
+            .map(|instance| instance.reference.as_str())
+            .collect();
+        references.sort_unstable();
+        assert_eq!(references, ["R1", "R2", "R3", "R4"], "after {count} files");
+    }
+}
+
 /// Loads `files` through a [`ProjectLoader`], supplying the last wanted file first if `reverse`,
 /// and returns the project and the order files were supplied in.
 fn supply_all(files: &MemoryFiles, reverse: bool) -> (Project, Vec<String>) {

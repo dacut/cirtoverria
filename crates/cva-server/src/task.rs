@@ -518,7 +518,7 @@ impl Task {
     /// Writes what is not saved to the storage.
     async fn save(&mut self, id: Uuid, overwrite: &[String]) -> Result<(), String> {
         let storage = &self.storage;
-        let Some(editing) = &mut self.editing else { return Err("this cannot be saved".into()) };
+        let Some(editing) = &self.editing else { return Err("this cannot be saved".into()) };
         let edited = editing.edited().clone();
         // Files can belong together: in old projects, the root has the references of all symbols
         // until all files are saved. So the others are not saved either.
@@ -528,15 +528,17 @@ impl Task {
                  allow it"
             ));
         }
+        let document = editing.document();
+        let order = document.project().save_order(edited.keys().map(String::as_str));
         let mut conflicts = Vec::new();
-        let mut expected = Vec::new();
-        for (path, file) in &edited {
+        let mut writes = Vec::new();
+        for (path, file) in order.into_iter().filter_map(|path| edited.get_key_value(path)) {
             let now = version(storage, path).await.map_err(|error| error.to_string())?;
             let is_known = now == Ok(file.base.clone())
                 // Only what the user could know of is overwritten.
                 || overwrite.contains(path) && self.files.has(path, &now);
             match now {
-                Ok(version) if is_known => expected.push(version),
+                Ok(version) if is_known => writes.push((path, &file.text, version)),
                 _ => conflicts.push(path.as_str()),
             }
         }
@@ -545,32 +547,57 @@ impl Task {
             return Err(format!("somebody else has changed these files: {conflicts}"));
         }
 
-        let mut errors = Vec::new();
-        for ((path, file), was) in edited.iter().zip(expected) {
-            let contents = file.text.as_bytes().to_vec();
-            match storage.write(path, contents, was.as_ref()).await {
+        let (mut saved, mut errors) = (0, Vec::new());
+        let mut writes = writes.into_iter();
+        while let Some((path, text, was)) = writes.next() {
+            match self.storage.write(path, text.as_bytes().to_vec(), was.as_ref()).await {
                 Ok(Written::Done(version)) => {
                     self.files.set(path, Ok(Some(version)));
-                    editing.saved(path, &self.files);
+                    if let Some(editing) = &mut self.editing {
+                        editing.saved(path, &self.files);
+                    }
+                    saved += 1;
+                    continue;
                 }
                 Ok(Written::Changed) => {
                     errors.push(format!("somebody else has just changed {path}"));
                 }
                 Err(error) => errors.push(error.to_string()),
             }
+            // What is stored of the others may have something that was to move to this file.
+            if errors.len() == 1 && writes.len() > 0 && self.is_stored_as_a_whole().await {
+                errors.push(
+                    "The rest was not tried, since the files of a project from an old version of \
+                     KiCad depend on each other"
+                        .into(),
+                );
+                break;
+            }
         }
         let result = if errors.is_empty() {
             // If this is sent again, others may have changed the same files again.
-            editing.remember([id]);
+            if let Some(editing) = &mut self.editing {
+                editing.remember([id]);
+            }
             Ok(())
         } else {
-            let (saved, all) = (edited.len() - errors.len(), edited.len());
-            Err(format!("{saved} of {all} files were saved. {}", errors.join(". ")))
+            Err(format!("{saved} of {} files were saved. {}", edited.len(), errors.join(". ")))
         };
         // Without what was not saved, it may be possible to load the project again.
         (self.changed, self.try_again) = (None, self.try_again || self.is_outdated);
         self.keep_unsaved().await;
         result
+    }
+
+    /// Whether the files in the storage can only be saved together (see
+    /// [`is_saved_as_a_whole`](cva_kicad_project::Project::is_saved_as_a_whole)). If that cannot be
+    /// told, they are taken to be. This stays so until the last of them is saved, while the project
+    /// with what is not saved counts as new after the first edit.
+    async fn is_stored_as_a_whole(&mut self) -> bool {
+        let shared = self.shared.clone();
+        let _turn = shared.loading.acquire().await;
+        let (_, loaded) = self.load(Some(&EditedFiles::new())).await;
+        loaded.map_or(true, |loaded| loaded.source.is_none_or(|source| source.is_whole))
     }
 
     /// Loads the project as it is stored, without what is not saved.

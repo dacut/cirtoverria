@@ -158,7 +158,10 @@ Saving writes the schematics that have changed, for one revision of the document
 the newest KiCad. For each, the server knows the stored version that the changes started from. If
 one is another by now, saving reports a conflict and writes nothing, unless the user says to
 overwrite that file. In projects from KiCad 7 and before, the first edit changes all files, since
-what is in the root matters for the others there.
+what is in the root matters for the others there. Bus aliases move from the schematics to the
+project file, and references and page numbers from the root to the sheets. So the project file is
+saved first and the root last, and saving stops at the first file that cannot be written. Whatever
+was saved until then, the files in the storage still have all of this.
 
 **Local disk.** A project stays an ordinary KiCad directory that KiCad can open. Each file is
 replaced atomically, but a crash can leave a save of several files half done; the server then still

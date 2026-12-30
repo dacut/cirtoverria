@@ -816,7 +816,9 @@ the user first. It is an empty list if there are none.
 > disk is full. `unsaved` in the description says which are left. To save again is safe.
 
 Schematics are written in the format of the newest KiCad that the server knows. If a project is from
-KiCad 7 or before, the first edit changes all of its files, so all of them are in `unsaved`.
+KiCad 7 or before, the first edit changes all of its files, so all of them are in `unsaved`. If one
+of these cannot be written, those after it are not tried. The files are in an order in which no bus
+aliases or references of symbols are lost then, even if the rest is discarded.
 
 ### `discard`
 

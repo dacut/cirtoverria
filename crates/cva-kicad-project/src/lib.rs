@@ -39,7 +39,7 @@ use {
     cva_kicad_common::{Budget, OverBudget, Uuid},
     cva_kicad_schematic::{InstancePath, Item, Schematic, Sheet},
     cva_kicad_sexpr::{EncodeError, ReadError},
-    std::{collections::BTreeMap, error::Error, fmt},
+    std::{cmp::Reverse, collections::BTreeMap, error::Error, fmt},
 };
 
 pub use {
@@ -445,7 +445,34 @@ impl Project {
         self.hierarchy.iter().any(|sheet| sheet.path.0 == path)
     }
 
-    /// The project file and every schematic, formatted as KiCad writes them, by path.
+    /// Sorts the paths of some of the project's files so that if saving them in this order stops
+    /// after any of them, no bus aliases, references, or page numbers are lost.
+    ///
+    /// This matters if the project [is saved as a whole](Self::is_saved_as_a_whole). The project
+    /// file is first, as it gets the bus aliases of the schematics. A schematic comes after the
+    /// sheets in it, since a root can have the references and page numbers for all of them, and
+    /// loses these when it is saved.
+    ///
+    /// Embedded fonts and files go the other way, from the sheets to the first root. If a sheet of
+    /// such a project has some, which takes a newer version, they are lost if that root is not
+    /// saved.
+    pub fn save_order<'a>(&self, files: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut depths: BTreeMap<&str, usize> = BTreeMap::new();
+        for sheet in &self.hierarchy {
+            let depth = depths.entry(&sheet.file).or_default();
+            *depth = sheet.path.0.len().max(*depth);
+        }
+
+        let mut files: Vec<&str> = files.into_iter().collect();
+        // Those that are no longer in the hierarchy can be in that of the files as they were.
+        files.sort_by_key(|&file| {
+            (file != self.file_path, Reverse(depths.get(file).copied().unwrap_or(usize::MAX)))
+        });
+        files
+    }
+
+    /// The project file and every schematic, formatted as KiCad writes them, by path. They are in
+    /// the order in which they have to be [saved](Self::save_order).
     ///
     /// Call [`normalize`](Self::normalize) first to apply KiCad's project-wide save rules.
     pub fn to_kicad_files(&self) -> Result<Vec<(String, String)>, EncodeError> {
@@ -470,9 +497,10 @@ impl Project {
     fn formatted_files(&self) -> Result<Vec<(String, String)>, (String, EncodeError)> {
         let mut out = vec![(self.file_path.clone(), self.file.to_kicad_string())];
 
-        for (path, schematic) in &self.schematics {
-            let text = schematic.to_kicad_string().map_err(|error| (path.clone(), error))?;
-            out.push((path.clone(), text));
+        for path in self.save_order(self.schematics.keys().map(String::as_str)) {
+            let Some(schematic) = self.schematics.get(path) else { continue };
+            let text = schematic.to_kicad_string().map_err(|error| (path.to_owned(), error))?;
+            out.push((path.to_owned(), text));
         }
 
         Ok(out)
