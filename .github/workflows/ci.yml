@@ -59,6 +59,20 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # For the tests of the catalog. Nothing is kept in it, and it is gone after the job, so its
+      # password is no secret.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v5
 
@@ -74,6 +88,12 @@ jobs:
       # Unit, integration, and doc tests. Tests against KiCad's own files skip themselves
       # (with a message) since there is no KiCad checkout here.
       - run: cargo test --workspace --exclude cva-desktop --all-features
+
+      # The catalog, in the database above. The step before leaves these out, as they need one.
+      # The same tests for Aurora DSQL need a cluster, and are not run here.
+      - run: cargo test -p cva-catalog-postgres --all-features -- --include-ignored postgres
+        env:
+          CVA_TEST_POSTGRES: postgres://postgres:postgres@localhost:5432/postgres
 
   web:
     name: Web viewer

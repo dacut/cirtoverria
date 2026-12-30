@@ -1,0 +1,577 @@
+//! Tries the catalog on real databases, which these tests do not start themselves:
+//!
+//! - `CVA_TEST_POSTGRES` is the URL of a PostgreSQL database, such as
+//!   `postgres://localhost/postgres`.
+//! - `CVA_TEST_DSQL` is the URL of an Aurora DSQL cluster, such as
+//!   `postgres://admin@id.dsql.us-east-1.on.aws/postgres`. These need the feature `dsql`, and AWS
+//!   credentials where the AWS SDK looks for them.
+//!
+//! Each test makes a schema of its own there, and removes it at the end if it passes. The tests
+//! are the same for both, and are left out unless they are asked for:
+//!
+//! ```text
+//! CVA_TEST_POSTGRES=... cargo test -p cva-catalog-postgres -- --include-ignored postgres
+//! CVA_TEST_DSQL=... cargo test -p cva-catalog-postgres --features dsql -- --include-ignored dsql
+//! ```
+//!
+//! They are here and not in `tests`, as those for changes at the same time have to hold two
+//! transactions open, which the catalog itself never does.
+
+use {
+    crate::{
+        BEGIN, Failure, PostgresCatalog,
+        ops::{self, Op},
+    },
+    cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role, UserId},
+    cva_catalog::{
+        Actor, Catalog as _, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId,
+        ItemKind, MAX_DEPTH, NewItem, Result,
+    },
+    std::{
+        env, process,
+        time::{Duration, SystemTime},
+    },
+    tokio::sync::oneshot,
+    uuid::Uuid,
+};
+
+/// A catalog in a schema of its own.
+struct Database(PostgresCatalog);
+
+impl Database {
+    /// A name for a schema that no other test and no other run has. It starts like the test, as
+    /// names of schemas are short.
+    fn schema(test: &str) -> String {
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let test: String = test.chars().take(24).collect();
+        format!("t_{test}_{}_{}", process::id(), since.as_nanos())
+    }
+
+    fn url(variable: &str) -> String {
+        env::var(variable).unwrap_or_else(|_| panic!("set {variable} to the URL of the database"))
+    }
+
+    async fn postgres(test: &str) -> Self {
+        let url = Self::url("CVA_TEST_POSTGRES");
+        Self::prepared(PostgresCatalog::connect(&url, &Self::schema(test)).unwrap()).await
+    }
+
+    #[cfg(feature = "dsql")]
+    async fn dsql(test: &str) -> Self {
+        let url = Self::url("CVA_TEST_DSQL");
+        let catalog = PostgresCatalog::connect_dsql(&url, &Self::schema(test)).await.unwrap();
+        Self::prepared(catalog).await
+    }
+
+    async fn prepared(catalog: PostgresCatalog) -> Self {
+        let before = catalog.check().await.unwrap_err();
+        assert!(before.message.contains("updated"), "{before}");
+        catalog.update_tables().await.unwrap();
+        catalog.check().await.unwrap();
+        Self(catalog)
+    }
+
+    async fn remove(self) {
+        for table in ["grants", "changes", "items", "versions"] {
+            self.0.alone(&format!("DROP TABLE @.{table}")).await.unwrap();
+        }
+        self.0.alone("DROP SCHEMA @").await.unwrap();
+    }
+}
+
+macro_rules! on_each_database {
+    ($($test:ident),* $(,)?) => {
+        mod postgres {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                #[ignore = "needs a PostgreSQL database: set CVA_TEST_POSTGRES to its URL"]
+                async fn $test() {
+                    let database = super::Database::postgres(stringify!($test)).await;
+                    super::$test(&database.0).await;
+                    database.remove().await;
+                }
+            )*
+        }
+
+        #[cfg(feature = "dsql")]
+        mod dsql {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                #[ignore = "needs an Aurora DSQL cluster: set CVA_TEST_DSQL to its URL"]
+                async fn $test() {
+                    let database = super::Database::dsql(stringify!($test)).await;
+                    super::$test(&database.0).await;
+                    database.remove().await;
+                }
+            )*
+        }
+    };
+}
+
+on_each_database!(
+    tables_are_made_once,
+    items_have_names_and_places,
+    the_trash_gives_up_names,
+    moves_keep_the_folders_a_tree,
+    grants_are_kept_and_recorded,
+    moves_into_each_other_are_not_both_made,
+    nothing_is_created_in_a_folder_that_goes_to_the_trash,
+    two_grants_are_not_taken_away_at_the_same_time,
+    two_items_do_not_get_the_same_name,
+    changes_that_are_refused_for_others_are_made_again,
+);
+
+const ROOT: ItemId = ItemId::ROOT;
+
+fn id(number: u128) -> ItemId {
+    ItemId(Uuid::from_u128(number))
+}
+
+fn new(number: u128, kind: ItemKind, parent: ItemId, name: &str) -> NewItem {
+    NewItem { id: id(number), kind, parent, name: name.to_owned() }
+}
+
+async fn folder(catalog: &PostgresCatalog, number: u128, parent: ItemId, name: &str) -> Result<()> {
+    catalog.create(&new(number, ItemKind::Folder, parent, name)).await
+}
+
+async fn project(
+    catalog: &PostgresCatalog,
+    number: u128,
+    parent: ItemId,
+    name: &str,
+) -> Result<()> {
+    catalog.create(&new(number, ItemKind::Project, parent, name)).await
+}
+
+/// The kind of the error, or `None` if there is none.
+fn kind<T>(result: Result<T>) -> Option<CatalogErrorKind> {
+    result.err().map(|error| error.kind)
+}
+
+async fn names(catalog: &PostgresCatalog, folder: ItemId) -> Vec<String> {
+    catalog.children(folder).await.unwrap().into_iter().map(|item| item.name).collect()
+}
+
+fn change(number: u64) -> Change {
+    Change {
+        id: Uuid::from_u128(u128::from(number)),
+        at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + number),
+        by: Actor::Command,
+        reason: None,
+    }
+}
+
+fn user(number: u128) -> Principal {
+    Principal::User(UserId(Uuid::from_u128(number)))
+}
+
+fn group(issuer: &str, id: &str) -> Principal {
+    Principal::Group { issuer: issuer.to_owned(), id: id.to_owned() }
+}
+
+fn admin(principal: Principal) -> Grant {
+    let folder = FolderPermissions::NONE.with(FolderPermission::Admin);
+    Grant { principal, below: true, folder, role: Some(Role::Admin) }
+}
+
+async fn tables_are_made_once(catalog: &PostgresCatalog) {
+    folder(catalog, 1, ROOT, "kept").await.unwrap();
+    // To update them again changes nothing, and another server can do so at the same time.
+    let (one, other) = tokio::join!(catalog.update_tables(), catalog.update_tables());
+    one.unwrap();
+    other.unwrap();
+    catalog.check().await.unwrap();
+    assert_eq!(names(catalog, ROOT).await, ["kept"]);
+
+    // Tables that a later version made are not used.
+    let later = "INSERT INTO @.versions (version) VALUES (1000000)";
+    sqlx::query(catalog.sql.text(later)).execute(&catalog.pool).await.unwrap();
+    for refused in [catalog.check().await, catalog.update_tables().await] {
+        assert!(refused.unwrap_err().message.contains("only knows"));
+    }
+    sqlx::query(catalog.sql.text("DELETE FROM @.versions WHERE version = 1000000"))
+        .execute(&catalog.pool)
+        .await
+        .unwrap();
+
+    assert!(PostgresCatalog::connect("postgres://localhost/none", "Not A Schema").is_err());
+}
+
+async fn items_have_names_and_places(catalog: &PostgresCatalog) {
+    let root = catalog.item(ROOT).await.unwrap().unwrap();
+    assert_eq!((root.kind, root.parent, root.in_trash), (ItemKind::Folder, None, false));
+    assert_eq!(names(catalog, ROOT).await, [""; 0]);
+
+    folder(catalog, 1, ROOT, "Boards").await.unwrap();
+    project(catalog, 2, id(1), "caf\u{e9}").await.unwrap();
+    project(catalog, 3, id(1), "Amplifier").await.unwrap();
+    folder(catalog, 4, id(1), "b").await.unwrap();
+    assert_eq!(names(catalog, id(1)).await, ["Amplifier", "b", "caf\u{e9}"]);
+    let expected = Item {
+        id: id(2),
+        kind: ItemKind::Project,
+        parent: Some(id(1)),
+        name: "caf\u{e9}".into(),
+        inherits: true,
+        in_trash: false,
+    };
+    assert_eq!(catalog.item(id(2)).await.unwrap(), Some(expected));
+    assert_eq!(catalog.item(id(99)).await.unwrap(), None);
+
+    // Names that look the same are the same, whatever the items are.
+    for (kind_of_item, name) in [
+        (ItemKind::Folder, "AMPLIFIER"),
+        (ItemKind::Project, "CAFE\u{301}"),
+        (ItemKind::Project, "B"),
+    ] {
+        let taken = catalog.create(&new(5, kind_of_item, id(1), name)).await;
+        assert_eq!(kind(taken), Some(CatalogErrorKind::NameTaken), "{name}");
+    }
+    // In another folder, they are free.
+    project(catalog, 5, ROOT, "amplifier").await.unwrap();
+
+    use CatalogErrorKind::*;
+    assert_eq!(kind(project(catalog, 5, id(1), "other").await), Some(IdTaken));
+    assert_eq!(kind(project(catalog, 6, id(2), "inside").await), Some(NotAFolder));
+    assert_eq!(kind(project(catalog, 6, id(99), "nowhere").await), Some(NotFound));
+    assert_eq!(kind(project(catalog, 6, id(1), "a/b").await), Some(InvalidName));
+    assert_eq!(kind(catalog.children(id(2)).await), Some(NotAFolder));
+    assert_eq!(kind(catalog.children(id(99)).await), Some(NotFound));
+
+    catalog.rename(id(3), "Preamplifier").await.unwrap();
+    // Only the case differs from what it is called now.
+    catalog.rename(id(3), "PREAMPLIFIER").await.unwrap();
+    assert_eq!(names(catalog, id(1)).await, ["b", "caf\u{e9}", "PREAMPLIFIER"]);
+    assert_eq!(kind(catalog.rename(id(3), "B").await), Some(NameTaken));
+    assert_eq!(kind(catalog.rename(id(3), "").await), Some(InvalidName));
+    assert_eq!(kind(catalog.rename(ROOT, "top").await), Some(Root));
+    assert_eq!(kind(catalog.rename(id(99), "none").await), Some(NotFound));
+}
+
+async fn the_trash_gives_up_names(catalog: &PostgresCatalog) {
+    use CatalogErrorKind::*;
+    folder(catalog, 1, ROOT, "old").await.unwrap();
+    project(catalog, 2, id(1), "design").await.unwrap();
+    assert_eq!(kind(catalog.trash(id(1)).await), Some(NotEmpty));
+    assert_eq!(kind(catalog.trash(ROOT).await), Some(Root));
+    assert_eq!(kind(catalog.trash(id(99)).await), Some(NotFound));
+
+    catalog.trash(id(2)).await.unwrap();
+    assert_eq!(kind(catalog.trash(id(2)).await), Some(InTrash));
+    let trashed = catalog.item(id(2)).await.unwrap().unwrap();
+    assert_eq!(
+        (trashed.in_trash, trashed.parent, trashed.name.as_str()),
+        (true, Some(id(1)), "design")
+    );
+    assert_eq!(names(catalog, id(1)).await, [""; 0]);
+    assert_eq!(kind(catalog.rename(id(2), "other").await), Some(InTrash));
+    assert_eq!(kind(catalog.move_to(id(2), ROOT).await), Some(InTrash));
+
+    // Another item can have the name, and then the first cannot come back as it is.
+    project(catalog, 3, id(1), "Design").await.unwrap();
+    assert_eq!(kind(catalog.restore(id(2)).await), Some(NameTaken));
+    assert_eq!(kind(catalog.restore(id(3)).await), Some(NotInTrash));
+    assert_eq!(kind(catalog.restore(ROOT).await), Some(NotInTrash));
+    assert_eq!(kind(catalog.restore(id(99)).await), Some(NotFound));
+    catalog.rename(id(3), "second design").await.unwrap();
+    catalog.restore(id(2)).await.unwrap();
+    assert_eq!(names(catalog, id(1)).await, ["design", "second design"]);
+
+    // A folder with only the trash in it can go there too, and nothing can come out of it or go
+    // into it while it is there.
+    catalog.trash(id(2)).await.unwrap();
+    catalog.trash(id(3)).await.unwrap();
+    catalog.trash(id(1)).await.unwrap();
+    assert_eq!(names(catalog, ROOT).await, [""; 0]);
+    assert_eq!(kind(catalog.restore(id(2)).await), Some(InTrash));
+    assert_eq!(kind(project(catalog, 4, id(1), "new").await), Some(InTrash));
+    folder(catalog, 5, ROOT, "elsewhere").await.unwrap();
+    assert_eq!(kind(catalog.move_to(id(5), id(1)).await), Some(InTrash));
+    catalog.restore(id(1)).await.unwrap();
+    catalog.restore(id(2)).await.unwrap();
+    assert_eq!(names(catalog, id(1)).await, ["design"]);
+}
+
+async fn moves_keep_the_folders_a_tree(catalog: &PostgresCatalog) {
+    use CatalogErrorKind::*;
+    folder(catalog, 1, ROOT, "a").await.unwrap();
+    folder(catalog, 2, id(1), "b").await.unwrap();
+    folder(catalog, 3, id(2), "c").await.unwrap();
+    project(catalog, 4, id(3), "p").await.unwrap();
+    project(catalog, 5, ROOT, "p").await.unwrap();
+
+    for (item, into) in [(1, 1), (1, 2), (1, 3)] {
+        assert_eq!(kind(catalog.move_to(id(item), id(into)).await), Some(Inside), "{item}");
+    }
+    assert_eq!(kind(catalog.move_to(ROOT, id(1)).await), Some(Root));
+    assert_eq!(kind(catalog.move_to(id(1), id(4)).await), Some(NotAFolder));
+    assert_eq!(kind(catalog.move_to(id(1), id(99)).await), Some(NotFound));
+    assert_eq!(kind(catalog.move_to(id(99), id(1)).await), Some(NotFound));
+    assert_eq!(kind(catalog.move_to(id(4), ROOT).await), Some(NameTaken));
+
+    catalog.move_to(id(3), ROOT).await.unwrap();
+    // It is there already.
+    catalog.move_to(id(3), ROOT).await.unwrap();
+    assert_eq!(names(catalog, ROOT).await, ["a", "c", "p"]);
+    assert_eq!(names(catalog, id(2)).await, [""; 0]);
+    let path = catalog.path(id(4)).await.unwrap();
+    let way: Vec<_> = path.iter().map(|node| node.item.id).collect();
+    assert_eq!(way, [id(4), id(3), ROOT]);
+    // What was above can now go below.
+    catalog.move_to(id(1), id(3)).await.unwrap();
+    let path = catalog.path(id(2)).await.unwrap();
+    let way: Vec<_> = path.iter().map(|node| node.item.name.as_str()).collect();
+    assert_eq!(way, ["b", "a", "c", ""]);
+    assert_eq!(kind(catalog.path(id(99)).await), Some(NotFound));
+
+    // Folders are only so deep, also for what is moved with something in it.
+    let mut deepest = ROOT;
+    for depth in 1..=MAX_DEPTH {
+        let next = 100 + depth as u128;
+        folder(catalog, next, deepest, "deep").await.unwrap();
+        deepest = id(next);
+    }
+    assert_eq!(catalog.path(deepest).await.unwrap().len(), MAX_DEPTH + 1);
+    assert_eq!(kind(folder(catalog, 200, deepest, "deeper").await), Some(TooDeep));
+    assert_eq!(kind(project(catalog, 200, deepest, "deeper").await), Some(TooDeep));
+    assert_eq!(kind(catalog.move_to(id(5), deepest).await), Some(TooDeep));
+    // "c" has two levels below it: "a", and "b" in that.
+    let high = 100 + MAX_DEPTH as u128 - 2;
+    assert_eq!(kind(catalog.move_to(id(3), id(high)).await), Some(TooDeep));
+    catalog.move_to(id(3), id(high - 1)).await.unwrap();
+    assert_eq!(catalog.path(id(2)).await.unwrap().len(), MAX_DEPTH + 1);
+}
+
+async fn grants_are_kept_and_recorded(catalog: &PostgresCatalog) {
+    use CatalogErrorKind::*;
+    folder(catalog, 1, ROOT, "team").await.unwrap();
+    project(catalog, 2, id(1), "design").await.unwrap();
+    let hardware = group("https://login.example", "hardware");
+    let elsewhere = group("https://other.example", "hardware");
+    let list = FolderPermissions::NONE.with(FolderPermission::List);
+    let here = Grant { principal: hardware.clone(), below: false, folder: list, role: None };
+    let all = [FolderPermission::CreateProject, FolderPermission::CreateSubfolder];
+    let below = Grant {
+        principal: hardware.clone(),
+        below: true,
+        folder: all.into_iter().collect(),
+        role: Some(Role::Editor),
+    };
+    let viewer = Grant {
+        principal: Principal::Everyone,
+        below: true,
+        folder: list,
+        role: Some(Role::Viewer),
+    };
+
+    catalog.grant(ROOT, &here, &change(1)).await.unwrap();
+    catalog.grant(id(1), &here, &change(2)).await.unwrap();
+    catalog.grant(id(1), &below, &change(3)).await.unwrap();
+    catalog.grant(id(1), &admin(user(7)), &change(4)).await.unwrap();
+    catalog.grant(id(2), &viewer, &change(5)).await.unwrap();
+    catalog.grant(id(2), &admin(elsewhere.clone()), &change(6)).await.unwrap();
+    catalog.grant(id(2), &admin(Principal::AuthenticatedUsers), &change(7)).await.unwrap();
+
+    let path = catalog.path(id(2)).await.unwrap();
+    let on = |step: usize| {
+        let mut grants = path[step].grants.clone();
+        grants.sort_by_key(|grant| (grant.principal.clone(), grant.below));
+        grants
+    };
+    assert_eq!(path.len(), 3);
+    assert_eq!(
+        on(0),
+        [admin(elsewhere.clone()), admin(Principal::AuthenticatedUsers), viewer.clone()]
+    );
+    assert_eq!(on(1), [admin(user(7)), here.clone(), below.clone()]);
+    assert_eq!(on(2), std::slice::from_ref(&here));
+
+    // A grant takes the place of the one for the same principal and the same reach.
+    let more = Grant { role: Some(Role::Commenter), ..viewer.clone() };
+    catalog.grant(id(2), &more, &change(8)).await.unwrap();
+    let on_project = &catalog.path(id(2)).await.unwrap()[0].grants;
+    assert!(on_project.contains(&more) && !on_project.contains(&viewer) && on_project.len() == 3);
+
+    // What is shared with somebody is found by who they are and the groups that they are in. The
+    // same group of another login server is another group.
+    let mut shared = catalog.shared_with(&[user(7), hardware.clone()]).await.unwrap();
+    shared.sort_by_key(|(item, grant)| (*item, grant.below, grant.principal.clone()));
+    let expected = [
+        (ROOT, here.clone()),
+        (id(1), here.clone()),
+        (id(1), admin(user(7))),
+        (id(1), below.clone()),
+    ];
+    assert_eq!(shared, expected);
+    let of_everyone = catalog.shared_with(&[Principal::Everyone, user(8)]).await.unwrap();
+    assert_eq!(of_everyone, [(id(2), more.clone())]);
+    assert_eq!(catalog.shared_with(&[]).await.unwrap(), []);
+    assert_eq!(catalog.shared_with(&[group("", "hardware")]).await.unwrap(), []);
+
+    assert_eq!(kind(catalog.grant(id(99), &here, &change(9)).await), Some(NotFound));
+    let nobody = admin(group("https://login.example", ""));
+    assert_eq!(kind(catalog.grant(id(1), &nobody, &change(9)).await), Some(InvalidPrincipal));
+    // A change is recorded once.
+    assert_eq!(kind(catalog.grant(id(1), &admin(user(8)), &change(8)).await), Some(IdTaken));
+    assert!(!catalog.path(id(1)).await.unwrap()[0].grants.contains(&admin(user(8))));
+
+    catalog.revoke(id(1), &hardware, false, &change(10)).await.unwrap();
+    assert_eq!(kind(catalog.revoke(id(1), &hardware, false, &change(11)).await), Some(NotFound));
+    assert_eq!(kind(catalog.revoke(id(99), &hardware, false, &change(11)).await), Some(NotFound));
+    let left = &catalog.path(id(1)).await.unwrap()[0].grants;
+    assert!(left.contains(&below) && !left.contains(&here) && left.len() == 2);
+
+    let why = Change {
+        by: Actor::User(UserId(Uuid::from_u128(7))),
+        reason: Some("It is private".into()),
+        ..change(12)
+    };
+    catalog.set_inherits(id(2), false, &why).await.unwrap();
+    // It is so already.
+    catalog.set_inherits(id(2), false, &change(13)).await.unwrap();
+    assert!(!catalog.item(id(2)).await.unwrap().unwrap().inherits);
+    assert!(!catalog.path(id(2)).await.unwrap()[0].item.inherits);
+    assert_eq!(kind(catalog.set_inherits(ROOT, false, &change(13)).await), Some(Root));
+    assert_eq!(kind(catalog.set_inherits(id(99), false, &change(13)).await), Some(NotFound));
+
+    let record = catalog.changes(id(1)).await.unwrap();
+    let what: Vec<_> = record.iter().map(|recorded| recorded.what.clone()).collect();
+    let expected = [
+        Changed::Granted(here.clone()),
+        Changed::Granted(below),
+        Changed::Granted(admin(user(7))),
+        Changed::Revoked(here),
+    ];
+    assert_eq!(what, expected);
+    assert_eq!(record[3].change, change(10));
+    let record = catalog.changes(id(2)).await.unwrap();
+    let last = record.last().unwrap();
+    assert_eq!((last.item, &last.what, &last.change), (id(2), &Changed::Inherits(false), &why));
+    assert_eq!(record.len(), 5);
+}
+
+/// Makes two changes in transactions that are open at the same time, and gives what came of each.
+/// The second starts when the first has done all but commit, and the first commits once the second
+/// has looked at the tables.
+async fn at_the_same_time(
+    catalog: &PostgresCatalog,
+    first: Op<'_>,
+    second: Op<'_>,
+) -> [Result<()>; 2] {
+    let (first_is_done, wait_for_first) = oneshot::channel();
+    let (second_has_looked, wait_for_second) = oneshot::channel();
+    let one = async {
+        let mut transaction = catalog.pool.begin_with(BEGIN).await?;
+        ops::run(&mut transaction, &catalog.sql, first).await?;
+        first_is_done.send(()).unwrap();
+        wait_for_second.await.unwrap();
+        Ok::<_, Failure>(transaction.commit().await?)
+    };
+    let other = async {
+        wait_for_first.await.unwrap();
+        let mut transaction = catalog.pool.begin_with(BEGIN).await?;
+        // PostgreSQL only now decides what this transaction sees.
+        let look = catalog.sql.text("SELECT count(*) FROM @.items");
+        sqlx::query(look).execute(&mut *transaction).await?;
+        second_has_looked.send(()).unwrap();
+        ops::run(&mut transaction, &catalog.sql, second).await?;
+        Ok::<_, Failure>(transaction.commit().await?)
+    };
+    let (one, other) = tokio::join!(one, other);
+    [one.map_err(CatalogError::from), other.map_err(CatalogError::from)]
+}
+
+/// Checks that one of two changes was made and that the other was refused because of it.
+fn one_was_refused(results: &[Result<()>; 2], because: &[CatalogErrorKind]) {
+    let refused: Vec<_> = results.iter().filter_map(|result| result.as_ref().err()).collect();
+    assert_eq!(refused.len(), 1, "{results:?}");
+    assert!(because.contains(&refused[0].kind), "{results:?}");
+}
+
+async fn moves_into_each_other_are_not_both_made(catalog: &PostgresCatalog) {
+    // Each of the two goes into a folder in the other, so that they have no row in common but
+    // that of the root.
+    folder(catalog, 1, ROOT, "a").await.unwrap();
+    folder(catalog, 2, ROOT, "b").await.unwrap();
+    folder(catalog, 3, id(1), "in a").await.unwrap();
+    folder(catalog, 4, id(2), "in b").await.unwrap();
+    let moves = [Op::Move { id: id(1), folder: id(4) }, Op::Move { id: id(2), folder: id(3) }];
+    let made = at_the_same_time(catalog, moves[0], moves[1]).await;
+    one_was_refused(&made, &[CatalogErrorKind::Busy]);
+
+    // The one that was refused sees why when it is tried again.
+    let again = [catalog.move_to(id(1), id(4)).await, catalog.move_to(id(2), id(3)).await];
+    for (made, again) in made.iter().zip(again) {
+        let expected = made.is_err().then_some(CatalogErrorKind::Inside);
+        assert_eq!(kind(again), expected);
+    }
+    for folder in 1..=4 {
+        let path = catalog.path(id(folder)).await.unwrap();
+        assert_eq!(path.last().unwrap().item.id, ROOT);
+    }
+}
+
+async fn nothing_is_created_in_a_folder_that_goes_to_the_trash(catalog: &PostgresCatalog) {
+    folder(catalog, 1, ROOT, "old").await.unwrap();
+    let design = new(2, ItemKind::Project, id(1), "design");
+    let made = at_the_same_time(catalog, Op::Trash(id(1)), Op::Create(&design, "design")).await;
+    one_was_refused(&made, &[CatalogErrorKind::Busy]);
+
+    let folder = catalog.item(id(1)).await.unwrap().unwrap();
+    let created = catalog.item(id(2)).await.unwrap();
+    assert_eq!(folder.in_trash, created.is_none());
+    if folder.in_trash {
+        assert_eq!(kind(catalog.create(&design).await), Some(CatalogErrorKind::InTrash));
+    } else {
+        assert_eq!(kind(catalog.trash(id(1)).await), Some(CatalogErrorKind::NotEmpty));
+    }
+}
+
+async fn two_grants_are_not_taken_away_at_the_same_time(catalog: &PostgresCatalog) {
+    project(catalog, 1, ROOT, "design").await.unwrap();
+    let (one, other) = (user(1), user(2));
+    catalog.grant(id(1), &admin(one.clone()), &change(1)).await.unwrap();
+    catalog.grant(id(1), &admin(other.clone()), &change(2)).await.unwrap();
+
+    // Each of two Admins removes the other. Whoever is second has to look again, and then finds
+    // that they are no Admin any longer.
+    let (first, second) = (change(3), change(4));
+    let revoke = |principal, change| Op::Revoke { item: id(1), principal, below: true, change };
+    let made = at_the_same_time(catalog, revoke(&one, &first), revoke(&other, &second)).await;
+    one_was_refused(&made, &[CatalogErrorKind::Busy]);
+    assert_eq!(catalog.path(id(1)).await.unwrap()[0].grants.len(), 1);
+    assert_eq!(catalog.changes(id(1)).await.unwrap().len(), 3);
+}
+
+async fn two_items_do_not_get_the_same_name(catalog: &PostgresCatalog) {
+    project(catalog, 1, ROOT, "one").await.unwrap();
+    project(catalog, 2, ROOT, "other").await.unwrap();
+    let rename = |number, name| Op::Rename { id: id(number), name, key: "new" };
+    let made = at_the_same_time(catalog, rename(1, "new"), rename(2, "NEW")).await;
+    // A database can also say that the two are in each other's way.
+    one_was_refused(&made, &[CatalogErrorKind::NameTaken, CatalogErrorKind::Busy]);
+
+    let again = [catalog.rename(id(1), "new").await, catalog.rename(id(2), "NEW").await];
+    for (made, again) in made.iter().zip(again) {
+        let expected = made.is_err().then_some(CatalogErrorKind::NameTaken);
+        assert_eq!(kind(again), expected);
+    }
+    let names = names(catalog, ROOT).await;
+    assert_eq!(names.iter().filter(|name| name.eq_ignore_ascii_case("new")).count(), 1);
+}
+
+async fn changes_that_are_refused_for_others_are_made_again(catalog: &PostgresCatalog) {
+    folder(catalog, 1, ROOT, "busy").await.unwrap();
+    // All of these write to the row of the folder, so all but one are refused at first.
+    let (a, b, c, d) = tokio::join!(
+        project(catalog, 2, id(1), "a"),
+        project(catalog, 3, id(1), "b"),
+        project(catalog, 4, id(1), "c"),
+        project(catalog, 5, id(1), "d"),
+    );
+    for created in [a, b, c, d] {
+        created.unwrap();
+    }
+    assert_eq!(names(catalog, id(1)).await, ["a", "b", "c", "d"]);
+}

@@ -1,0 +1,17 @@
+[package]
+name = "cva-catalog"
+description = "The folders, projects, and grants of a shared server, as an async interface"
+keywords = ["eda", "catalog", "async"]
+categories = ["asynchronous", "database"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+cva-access.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true

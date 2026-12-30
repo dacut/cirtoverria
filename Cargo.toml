@@ -12,6 +12,8 @@ rust-version = "1.100"
 version = "0.1.0"
 
 [workspace.dependencies]
+cva-access = { path = "crates/cva-access", version = "0.1.0" }
+cva-catalog = { path = "crates/cva-catalog", version = "0.1.0" }
 cva-image-header = { path = "crates/cva-image-header", version = "0.1.0" }
 cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
 cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }
@@ -54,6 +56,9 @@ cva-kicad-scene-compare = { path = "crates/cva-kicad-scene-compare" }
 cva-memory-counter = { path = "crates/cva-memory-counter" }
 
 # Third-party crates.
+aurora-dsql-sqlx-connector = { version = "0.2.3", default-features = false, features = [
+    "pool",
+] }
 axum = { version = "0.8.9", default-features = false, features = [
     "http1",
     "json",
@@ -93,6 +98,13 @@ serde = { version = "1.0.228", default-features = false, features = [
 serde_json = { version = "1.0.145", default-features = false, features = [
     "std",
 ] }
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "postgres",
+    "runtime-tokio",
+    "time",
+    "tls-rustls-ring-webpki",
+    "uuid",
+] }
 tauri = { version = "2.13.1", default-features = false, features = [
     "wry",
     "x11",
@@ -108,6 +120,10 @@ tower-http = { version = "0.7.1", default-features = false, features = [
     "fs",
     "set-header",
 ] }
+unicode-normalization = { version = "0.1.25", default-features = false, features = [
+    "std",
+] }
+uuid = { version = "1.30.0", default-features = false, features = ["std"] }
 zip = { version = "9.9.0", default-features = false, features = [
     "bzip2",
     "deflate",

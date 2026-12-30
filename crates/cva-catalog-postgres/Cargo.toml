@@ -1,0 +1,26 @@
+[package]
+name = "cva-catalog-postgres"
+description = "The catalog of a shared server in PostgreSQL or Amazon Aurora DSQL"
+keywords = ["eda", "catalog", "postgres", "async"]
+categories = ["asynchronous", "database"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# Signing in to Amazon Aurora DSQL with AWS credentials.
+dsql = ["dep:aurora-dsql-sqlx-connector"]
+
+[dependencies]
+aurora-dsql-sqlx-connector = { workspace = true, optional = true }
+cva-access.workspace = true
+cva-catalog.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }

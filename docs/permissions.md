@@ -1020,7 +1020,10 @@ Each part is useful on its own and can be a pull request of its own, or several.
    trial of the tables and queries on Aurora DSQL, before anything depends on them. Contents stay on
    the local disk for now, but the layout for S3 is decided here, by project ID. The command on the
    server starts here, with the first grant. So do
-   [project IDs without a catalog](#project-ids-without-a-catalog).
+   [project IDs without a catalog](#project-ids-without-a-catalog). _Started:_ the tables and
+   queries are in `cva-catalog-postgres`, behind the interface in `cva-catalog`, and their tests
+   pass with PostgreSQL 17. The same tests have not run on Aurora DSQL yet, and nothing uses the
+   catalog until they have.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
