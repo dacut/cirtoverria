@@ -43,6 +43,7 @@ fn project() -> ProjectInfo {
         problems: vec!["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist".into()],
         unsaved: vec!["demo.kicad_sch".to_owned()],
         conflicts: Vec::new(),
+        set_aside: Vec::new(),
         // The IDs happen to have paths in them. The files are named from the project's directory.
         drawings: vec![
             drawing(root, "demo", "demo.kicad_sch", Some([297.0, 210.0]), sheet("1", None)),
@@ -130,6 +131,7 @@ fn commands(drawing: &str) -> Vec<ClientMessage> {
         Command::Discard,
         Command::Annotate { drawing: Some(drawing.to_owned()), reset: true },
         Command::Annotate { drawing: None, reset: false },
+        Command::Restore,
     ];
     let command = |(number, command)| ClientMessage::Command {
         id: uuid(number),

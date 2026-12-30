@@ -39,6 +39,11 @@ export interface ProjectInfo extends Position {
   readonly unsaved: readonly string[];
   /** Those of them that somebody else has changed on the server's disk. */
   readonly conflicts: readonly string[];
+  /**
+   * The files with changes that the server has set aside, since they were made to other files
+   * than those that are stored now. Nothing can be edited until they are restored or discarded.
+   */
+  readonly setAside: readonly string[];
   /** The sheets of the schematic, in the order of their pages, and then the board. */
   readonly drawings: readonly DrawingInfo[];
 }
@@ -103,7 +108,8 @@ export type Command =
   | { readonly type: "redo" }
   /** Overwrites what others changed in these files, but not in others. */
   | { readonly type: "save"; readonly overwrite: readonly string[] }
-  | { readonly type: "discard" };
+  | { readonly type: "discard" }
+  | { readonly type: "restore" };
 
 /** In the units of the sheet's scene, which are whole numbers. */
 export type XY = readonly [number, number];

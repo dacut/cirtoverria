@@ -10,6 +10,7 @@
     "demo.kicad_sch"
   ],
   "conflicts": [],
+  "setAside": [],
   "drawings": [
     {
       "id": "demo/demo.kicad_sch",

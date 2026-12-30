@@ -298,6 +298,7 @@ fn info_of(project: &LiveProject, directory: &str) -> ProjectInfo {
         problems: project.problems().iter().chain(&status.problems).cloned().collect(),
         unsaved: names(&status.unsaved),
         conflicts: names(&status.conflicts),
+        set_aside: names(&status.set_aside),
         drawings: drawings.collect(),
     }
 }

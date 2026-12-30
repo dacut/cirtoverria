@@ -19,6 +19,7 @@ pub(crate) enum Action {
     Edit(Command),
     Save { overwrite: Vec<String> },
     Discard,
+    Restore,
 }
 
 /// The symbols that a command adds, by library and name.
@@ -55,6 +56,7 @@ pub(crate) fn action(
         Asked::Redo => Action::Edit(Command::Redo),
         Asked::Save { overwrite } => Action::Save { overwrite },
         Asked::Discard => Action::Discard,
+        Asked::Restore => Action::Restore,
     })
 }
 

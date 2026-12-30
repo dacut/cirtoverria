@@ -62,6 +62,11 @@ pub(crate) struct Edited {
     board: Option<BoardView>,
     unsaved: Unsaved,
 
+    /// The files that were not saved when the project was last open, if they were made from
+    /// others than those that were stored when it was opened again. They are not in the document.
+    /// As long as there are any, nothing is edited, so [`Unsaved::files`] is empty.
+    set_aside: EditedFiles,
+
     /// Whether what is not saved was written to where it is found again.
     is_recoverable: bool,
 }
@@ -181,10 +186,12 @@ fn check_writable(project: &Project, command: &Command, is_whole: bool) -> Resul
 }
 
 impl Editing {
-    /// `source` was loaded together with `files`.
+    /// `source` was loaded together with `files`. `unsaved` is what `recovery` has, but its files
+    /// are in `set_aside` if they are not in `source`.
     pub(crate) fn new(
         recovery: ProjectRecovery,
         unsaved: Unsaved,
+        set_aside: EditedFiles,
         source: Source,
         files: &Files,
     ) -> Self {
@@ -197,6 +204,7 @@ impl Editing {
             sizes,
             board,
             unsaved,
+            set_aside,
             is_recoverable: true,
         };
         now.set_unsaved(edited, files);
@@ -246,6 +254,18 @@ impl Editing {
     /// The files with changes that are not saved.
     pub(crate) fn edited(&self) -> &EditedFiles {
         &self.now.unsaved.files
+    }
+
+    /// The files with changes that are set aside.
+    pub(crate) fn set_aside(&self) -> &EditedFiles {
+        &self.now.set_aside
+    }
+
+    /// Forgets the changes that are set aside, to discard them or to go on with them as what is
+    /// not saved.
+    pub(crate) fn clear_set_aside(&mut self) {
+        self.now.is_recoverable &= self.now.set_aside.is_empty();
+        self.now.set_aside.clear();
     }
 
     /// The files with changes that are not saved, but were changed by somebody else. `files` are
@@ -345,7 +365,12 @@ impl Editing {
             return None;
         }
         self.tried = Instant::now();
-        Some((self.recovery.take()?, self.now.unsaved.clone()))
+        let mut unsaved = self.now.unsaved.clone();
+        if !self.now.set_aside.is_empty() {
+            // Until somebody says what to do with them, these are what is found again.
+            unsaved.files.clone_from(&self.now.set_aside);
+        }
+        Some((self.recovery.take()?, unsaved))
     }
 
     /// Takes note of whether that could be written. Without `recovery`, it is gone.

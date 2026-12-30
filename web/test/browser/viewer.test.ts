@@ -122,9 +122,9 @@ async function loseServer() {
   await page.locator(".connection.live").waitFor({ state: "hidden" });
 }
 
-async function returnServer() {
+async function returnServer(isEditable = false) {
   isServerNew = true;
-  await serve();
+  await serve(isEditable);
   // By the time that the page answers, it has told what failed before.
   await page.evaluate(() => null);
   isServerAway = false;
@@ -781,5 +781,54 @@ test("conflicts are for the user to decide", () =>
     await conflict.getByRole("button", { name: "Save, and lose" }).click();
     await conflict.waitFor({ state: "hidden" });
     assert.match(read(), /\(xy 20 75\.4\)/);
+    expectNoErrors();
+  }));
+
+test("changes are set aside if the files are others when the server is back", () =>
+  withEditing(async () => {
+    await open();
+    const notice = page.locator(".set-aside");
+    /** Moves the wire, and has somebody else move it while the server is away. */
+    const loseChanges = async (from: number, to: number, others: number) => {
+      await drag([100, from], [100, to]);
+      await expectColor(100, to, SELECTED);
+      await page.keyboard.press("Escape");
+      await loseServer();
+      write("demo.kicad_sch", schematic(1, others, child));
+      await returnServer(true);
+      await notice.waitFor();
+      // What is shown is what is stored.
+      await expectColor(100, others, RED);
+      await expectColor(100, to, PAGE);
+    };
+
+    await loseChanges(50, 75.4, 150);
+    // Files are named from the directory of the project. The text is said aloud, and the buttons
+    // are named by what they do.
+    assert.match(
+      await notice.ariaSnapshot(),
+      /status[^]*Changes to demo\.kicad_sch[^]*button "Restore [^]*button "Discard /,
+    );
+    assert.equal(await save().isDisabled(), true);
+    // Nothing can be edited until somebody has answered.
+    await drag([100, 150], [100, 175.4]);
+    await page.getByText("That did not work: nothing can be changed").waitFor();
+    await page.keyboard.press("Escape");
+    page.once("dialog", (dialog) => void dialog.accept());
+    await notice.getByRole("button", { name: "Discard" }).click();
+    await notice.waitFor({ state: "hidden" });
+    await expectColor(100, 150, RED);
+    assert.equal(await save().isDisabled(), true);
+
+    // By 20 steps of the grid again.
+    await loseChanges(150, 175.4, 50);
+    // With the keyboard alone. The focus then goes to the drawing, not to nothing.
+    await notice.getByRole("button", { name: "Restore" }).focus();
+    await page.keyboard.press("Enter");
+    await notice.waitFor({ state: "hidden" });
+    await page.locator(".conflicts").waitFor();
+    await expectColor(100, 175.4, RED);
+    assert.equal(await save().isEnabled(), true);
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "CANVAS");
     expectNoErrors();
   }));

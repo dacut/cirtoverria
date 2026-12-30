@@ -3,11 +3,12 @@
 
 use {
     crate::{
+        Limits,
         commands::Action,
         editing::{Editing, Worked},
         error::ApiError,
         ids::{directory_of, file_name, file_path, random_uuid},
-        load::{Files, Loaded, LoadedBoard, compute, design_options, load, version},
+        load::{Files, Loaded, LoadedBoard, compute, design_options, is_stored, load, version},
         open::{Entry, Revision, Shared, State, is_used},
         project_storage::ProjectStorage,
         recovery::EditedFiles,
@@ -174,35 +175,24 @@ impl Task {
             recovered = Some((unsaved, recovery));
         }
 
+        // Only the path says that these changes are of this project, and another one can be there
+        // by now. So they only go on as they are if they were made to the files that are there.
+        let mut set_aside = EditedFiles::new();
+        if let Some((unsaved, _)) = &mut recovered
+            && is_of_others(&storage, &unsaved.files).await?
+        {
+            set_aside = take(&mut unsaved.files);
+        }
+
         let mut board = None;
         let edited = recovered.as_ref().map(|(unsaved, _)| &unsaved.files);
         let limits = &shared.options.limits;
-        let (mut files, mut loaded) = load(&storage, &path, limits, &mut board, edited).await;
-        let mut error = None;
-        if let (Err(failed), Some(edited)) = (&loaded, edited)
-            && !edited.is_empty()
-            && !failed.is_temporary()
-        {
-            // It could be because of what is not saved. Somebody has to see the project to decide
-            // whether to save that anyway or to discard it.
-            let failed = format!("with the changes that are not saved: {}", failed.message);
-            let without = Some(&EditedFiles::new());
-            (files, loaded) = load(&storage, &path, limits, &mut board, without).await;
-            if let Ok(Loaded { source: Some(source), .. }) = &mut loaded {
-                source.edited = edited.clone();
-                for path in edited.keys() {
-                    if !files.contains(path) {
-                        files.set(path, version(&storage, path).await?);
-                    }
-                }
-                error = Some(failed);
-            }
-        }
-        let loaded = loaded?;
+        let (files, loaded, error) =
+            load_unsaved(&storage, &path, limits, &mut board, edited).await?;
 
         let mut editing = None;
         if let (Some(source), Some((unsaved, recovery))) = (loaded.source, recovered) {
-            editing = Some(Editing::new(recovery, unsaved, source, &files));
+            editing = Some(Editing::new(recovery, unsaved, set_aside, source, &files));
         }
         let library_problem = loaded.library_problem;
         let libraries = library_problem.as_deref();
@@ -423,6 +413,7 @@ impl Task {
                 match &work.action {
                     Action::Save { overwrite } => self.save(work.id, overwrite).await,
                     Action::Discard => self.discard(work.id).await,
+                    Action::Restore => self.restore(work.id).await,
                     Action::Edit(_) => unreachable!("these are carried out together"),
                 }
             };
@@ -466,6 +457,12 @@ impl Task {
     /// Carries out edits and answers them, or fails without any change.
     async fn edit_at_once(&mut self, works: &[Work]) -> Result<(), String> {
         let Some(editing) = &self.editing else { return Err("this cannot be edited".into()) };
+        if !editing.set_aside().is_empty() {
+            // Otherwise, there would be two sets of changes, and no way to have both.
+            return Err("nothing can be changed until the changes that were set aside are \
+                        restored or discarded"
+                .into());
+        }
         if self.is_outdated {
             let error = self.error.as_deref().unwrap_or_default();
             return Err(format!(
@@ -611,14 +608,23 @@ impl Task {
         loaded.map_or(true, |loaded| loaded.source.is_none_or(|source| source.is_whole))
     }
 
-    /// Loads the project as it is stored, without what is not saved.
+    /// Loads the project as it is stored, without what is not saved or set aside.
     async fn discard(&mut self, id: Uuid) -> Result<(), String> {
         let shared = self.shared.clone();
         let _turn = shared.loading.acquire().await;
-        let Some(editing) = &self.editing else { return Err("this cannot be edited".into()) };
+        let Some(editing) = &mut self.editing else { return Err("this cannot be edited".into()) };
         let before = editing.now();
+        editing.clear_set_aside();
         let (files, loaded) = self.load(Some(&EditedFiles::new())).await;
-        let loaded = loaded.map_err(|error| error.message)?;
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                if let Some(editing) = &mut self.editing {
+                    editing.go_back(before);
+                }
+                return Err(error.message);
+            }
+        };
         let files = replace(&mut self.files, files);
         let shown = self.show(loaded, true).await;
         let Some(editing) = &mut self.editing else { return Ok(()) };
@@ -633,6 +639,102 @@ impl Task {
         self.keep_unsaved().await;
         Ok(())
     }
+
+    /// Goes on with the changes that were set aside, as changes to this project that are not
+    /// saved. Where the files are others than those that they were made to, these are conflicts.
+    async fn restore(&mut self, id: Uuid) -> Result<(), String> {
+        let shared = self.shared.clone();
+        let _turn = shared.loading.acquire().await;
+        let Some(editing) = &mut self.editing else { return Err("this cannot be edited".into()) };
+        let (before, set_aside) = (editing.now(), editing.set_aside().clone());
+        if set_aside.is_empty() {
+            // Somebody else may have just answered.
+            return Err("no changes are set aside any longer".into());
+        }
+        editing.clear_set_aside();
+        let limits = &shared.options.limits;
+        let (storage, board) = (&self.storage, &mut self.board);
+        let loaded = load_unsaved(storage, &self.path, limits, board, Some(&set_aside)).await;
+        let shown = match loaded {
+            Ok((files, loaded, error)) => {
+                let files = replace(&mut self.files, files);
+                match self.show(loaded, true).await {
+                    Ok(()) => Ok(error),
+                    Err(error) => {
+                        self.files = files;
+                        Err(error)
+                    }
+                }
+            }
+            Err(error) => Err(error),
+        };
+        let Some(editing) = &mut self.editing else { return Ok(()) };
+        let error = match shown {
+            Ok(error) => error,
+            Err(error) => {
+                // They stay set aside, so that nothing is lost.
+                editing.go_back(before);
+                return Err(error.message);
+            }
+        };
+        editing.remember([id]);
+        // As when a project is opened that cannot be loaded with what is not saved.
+        (self.is_outdated, self.error) = (error.is_some(), error);
+        (self.changed, self.try_again) = (None, false);
+        self.keep_unsaved().await;
+        Ok(())
+    }
+}
+
+/// Whether what is not saved was made to other files than those that are stored now. It may be of
+/// another project then, which is where this one was.
+///
+/// A file that is stored as it would be saved is not another one: the server stopped after it had
+/// saved the file, and before it could take note of that.
+async fn is_of_others(storage: &ProjectStorage, edited: &EditedFiles) -> Result<bool, ApiError> {
+    for (path, file) in edited {
+        // What the project cannot use any longer is not read, so it does not tell.
+        if storage.check(path).is_ok()
+            && version(storage, path).await? != Ok(file.base.clone())
+            && !is_stored(storage, path, &file.text).await?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Loads a project with `edited`, which was not saved when it was last open.
+///
+/// If it cannot be loaded because of that, it is loaded without, and comes with why. Somebody has
+/// to see the project to decide whether to save the changes anyway or to discard them.
+async fn load_unsaved(
+    storage: &ProjectStorage,
+    path: &str,
+    limits: &Limits,
+    board: &mut Option<LoadedBoard>,
+    edited: Option<&EditedFiles>,
+) -> Result<(Files, Loaded, Option<String>), ApiError> {
+    let (mut files, mut loaded) = load(storage, path, limits, board, edited).await;
+    let mut error = None;
+    if let (Err(failed), Some(edited)) = (&loaded, edited)
+        && !edited.is_empty()
+        && !failed.is_temporary()
+    {
+        let failed = format!("with the changes that are not saved: {}", failed.message);
+        let without = Some(&EditedFiles::new());
+        (files, loaded) = load(storage, path, limits, board, without).await;
+        if let Ok(Loaded { source: Some(source), .. }) = &mut loaded {
+            source.edited = edited.clone();
+            for path in edited.keys() {
+                if !files.contains(path) {
+                    files.set(path, version(storage, path).await?);
+                }
+            }
+            error = Some(failed);
+        }
+    }
+    Ok((files, loaded?, error))
 }
 
 /// What there is to say about a project besides what is in its files.
@@ -651,6 +753,7 @@ fn status_of(
         // Nobody has changed those that the project cannot use, and they cannot be overwritten.
         let conflicts = editing.conflicts(files).filter(|path| storage.check(path).is_ok());
         status.conflicts = conflicts.cloned().collect();
+        status.set_aside = editing.set_aside().keys().cloned().collect();
     }
     status
 }

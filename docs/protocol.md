@@ -36,7 +36,7 @@ negotiation and no compatibility between versions: a viewer only works with a se
 [`protocolVersion`](#get-apisession) is the same as its own.
 
 Version 2 named a project by the path of its project file, and files by their paths in the server's
-storage. Version 1 was the same as that, but had other names for the two headers of a scene.
+storage. It had no [`restore`](#restore), and nothing was set aside. Version 1 was the same as that, but had other names for the two headers of a scene.
 
 ### What it does not cover
 
@@ -322,6 +322,7 @@ What there is to know about a project, besides its scenes.
   "problems": ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
   "unsaved": ["demo.kicad_sch"],
   "conflicts": [],
+  "setAside": [],
   "drawings": [
     {
       "id": "demo/demo.kicad_sch",
@@ -360,6 +361,7 @@ What there is to know about a project, besides its scenes.
 | `problems` | list of strings | What went wrong while loading, for people. The rest did load |
 | `unsaved` | list of [file names](#projects-and-their-files) | Files with changes that are not saved |
 | `conflicts` | list of file names | Those of `unsaved` that somebody else has changed in the storage since |
+| `setAside` | list of file names | Files with changes that the server has [set aside](#restore). They are not in what is shown |
 | `drawings` | list | The sheets, in the order of their pages, and then the board if there is one |
 
 Members of a drawing:
@@ -722,6 +724,7 @@ A command is an object with a `type`:
 | [`redo`](#undo-and-redo) | | Does it again |
 | [`save`](#save) | `overwrite` | Writes all changes to the project's files |
 | [`discard`](#discard) | | Forgets all changes that are not saved |
+| [`restore`](#restore) | | Goes on with the changes that were set aside |
 
 ### Answers
 
@@ -764,7 +767,8 @@ messages stay in the network's buffers.
 All commands are rejected if the user has no permission, if `author` is not a UUID, or if the server
 has too many commands to carry out. Commands that edit are also rejected while the project [cannot
 be loaded](#if-the-project-cannot-be-loaded). Then only `discard`, `save`, or a repair of the file
-helps.
+helps. And they are rejected while changes are [set aside](#restore), until somebody sends `restore`
+or `discard`.
 
 ### `edit`
 
@@ -810,8 +814,8 @@ What others did stays. `redo` does again what the author's last `undo` took back
 - Commands that changed nothing are left out.
 - `save` is no edit, and does not keep anybody from undoing what was before it. The file then has
   changes that are not saved again.
-- What can be undone is forgotten when the project is loaded again: after `discard`, after a
-  restart, after the project was closed, and mostly when others change its files.
+- What can be undone is forgotten when the project is loaded again: after `discard` and `restore`,
+  after a restart, after the project was closed, and mostly when others change its files.
 
 The reference server keeps the last 200 edits of each author, or fewer if they are very large.
 
@@ -851,7 +855,33 @@ were saved.
 ```
 
 Forgets all changes that are not saved, whoever made them, and loads the project from its files.
-Nobody can undo this, or anything before it. Ask the user first.
+Those that are [set aside](#restore) are forgotten too. Nobody can undo this, or anything before it.
+Ask the user first.
+
+### `restore`
+
+```json
+{ "type": "restore" }
+```
+
+A server keeps the changes that are not saved when a project is closed, or when the server stops.
+When the project is opened again, the files in the storage can be others than those that the
+changes were made to: somebody else has changed them, or there is another project at this place by
+now. Only the user can tell. So the server then **sets the changes aside:** it shows the project as
+it is stored, without them, and names their files in [`setAside`](#get-apiproject). `unsaved` is
+empty then, and nothing can be edited.
+
+`restore` takes them for changes to this project. Their files are in `unsaved` again, and those
+that somebody else has changed are in `conflicts`, as if it had happened while the project was
+open. It is rejected if nothing is set aside, such as when somebody else has just answered. If the
+project cannot be shown with the changes, it is rejected too, and they stay set aside.
+
+[`discard`](#discard) forgets them instead. Ask the user which of the two it should be, and say that
+the files have changed.
+
+Changes that were restored and not saved are set aside again the next time that the project is
+opened, as their files are still others. A file that is stored exactly as it would be saved is
+none: then the server saved it, and stopped before it took note of that.
 
 ## 8. Edits
 
@@ -1190,6 +1220,8 @@ Advice:
 - **Count scenes that bring no progress**, wait longer after each, and stop after a few. See
   [`reload`](#reload).
 - **Check `conflicts` before saving**, and ask the user which files to overwrite.
+- **Check `setAside`** in every description, and ask the user whether to [restore](#restore) or
+  discard these changes. Let no one edit before that, since the server would refuse it.
 
 ## 13. Writing a server
 
@@ -1197,7 +1229,7 @@ Advice:
 guess, such as a random UUID, and keep it for as long as you can. Never give the ID of one project
 to another, also not to a new one at the same place. Answer 404 for an ID that you do not know, and
 for anything that is not an ID, such as a path. Name files from the directory of the project in
-`file`, `unsaved`, `conflicts`, and `overwrite`.
+`file`, `unsaved`, `conflicts`, `setAside`, and `overwrite`.
 
 **Revisions.** Make a random instance when a project is opened. Raise the revision by one each time
 the description or any scene changes, and send nothing if neither did. For each project, keep the
@@ -1233,6 +1265,11 @@ all the time holds up the rest.
 Several commands can be carried out together as one revision. Each still needs its own answer, and
 one that is rejected must not keep the others from being carried out.
 
+**Changes that are not saved.** Keep them with what tells the version of each file that they were
+made to. When a project is opened and one of these files is another by now, [set the changes
+aside](#restore) and do not show them. Keep them until somebody restores or discards them, also if
+you stop before that.
+
 **Loading again.** If a changed file cannot be read, keep the last good project and say why in
 `error`. Wait until files have stayed the same for a moment, as other programs may still be writing
 them.
@@ -1240,6 +1277,8 @@ them.
 **Things to test:**
 
 - A request with the path of a project in place of its ID, and with an ID from before a restart.
+- A project whose files others changed while it was closed with changes that were not saved. And
+  one whose files you saved yourself, but could not take note of.
 - A command that is sent twice, on one connection and on two.
 - A `save` that is sent twice, with a change by somebody else in between. The second must not
   overwrite that.
@@ -1259,7 +1298,7 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 
 → GET /api/project?project=8a4b…
 ← 200 {"instance":"a649…","revision":1,"name":"demo","error":null,"problems":[],"unsaved":[],
-       "conflicts":[],"drawings":[{"id":"demo/demo.kicad_sch", …}]}
+       "conflicts":[],"setAside":[],"drawings":[{"id":"demo/demo.kicad_sch", …}]}
 
 → GET /api/live?project=8a4b…   (WebSocket)
 ← 101
@@ -1326,6 +1365,7 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
   "problems": ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
   "unsaved": ["demo.kicad_sch"],
   "conflicts": [],
+  "setAside": [],
   "drawings": [
     {
       "id": "demo/demo.kicad_sch",
@@ -1580,6 +1620,12 @@ Every command, edit, and new item, each in its `command` message:
     "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000013",
     "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01",
     "command": { "type": "annotate", "drawing": null, "reset": false }
+  },
+  {
+    "type": "command",
+    "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000014",
+    "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01",
+    "command": { "type": "restore" }
   }
 ]
 ```

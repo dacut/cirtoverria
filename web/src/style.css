@@ -169,14 +169,16 @@ input:read-only {
   overflow-wrap: anywhere;
 }
 
-.notices .conflicts {
+.notices .conflicts,
+.notices .set-aside {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.notices .conflicts p {
+.notices .conflicts p,
+.notices .set-aside p {
   margin: 0;
 }
 

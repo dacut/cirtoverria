@@ -33,6 +33,7 @@ const project: ProjectInfo = {
   problems: ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
   unsaved: ["demo.kicad_sch"],
   conflicts: [],
+  setAside: [],
   drawings: [
     {
       id: sheet,
@@ -141,6 +142,7 @@ test("commands are as the types say", () => {
     { type: "discard" },
     { type: "annotate", drawing: sheet, reset: true },
     { type: "annotate", drawing: null, reset: false },
+    { type: "restore" },
   ];
   const author = "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01";
   const messages = commands.map((command, index): ClientMessage => ({

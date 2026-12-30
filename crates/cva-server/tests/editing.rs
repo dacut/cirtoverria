@@ -1247,31 +1247,108 @@ async fn files_that_vanish() {
     assert!(info.unsaved.is_empty() && info.conflicts.is_empty());
 }
 
-/// Changes that others make while the project is closed are conflicts, too.
+/// Changes that others make while the project is closed set aside what is not saved. It could be
+/// another project by now. Nothing of it is shown or lost until somebody restores it, with
+/// conflicts, or discards it.
 #[tokio::test]
 async fn changes_by_others_while_closed() {
-    let storage = two_sheets();
-    let mut options = editable(&directory("while-closed"));
+    for is_restored in [true, false] {
+        let storage = two_sheets();
+        let mut options = editable(&directory("while-closed"));
+        options.idle_time = Duration::from_millis(20);
+        let server = router(storage.clone(), options);
+        let address = listen(server.clone()).await;
+        let mut client = Client::new(&server, &address, ROOT, 1).await;
+        client.run(shift(&child_drawing(), 1, 50)).await.unwrap();
+        let instance = client.position.instance.clone();
+        drop(client);
+        sleep(Duration::from_millis(300)).await;
+        storage.insert(CHILD, schematic(&[10, 20, 30]));
+
+        let child = [CHILD_NAME.to_owned()];
+        let mut client = Client::new(&server, &address, ROOT, 2).await;
+        assert_ne!(client.position.instance, instance);
+        // Also after the server has written what it keeps once more, and has read that again.
+        for seed in 3..5 {
+            let info = client.info().await;
+            assert_eq!((info.unsaved.len(), info.conflicts.len()), (0, 0), "{info:?}");
+            assert_eq!(info.set_aside, child);
+            assert_eq!(get_scene_of(&server, &child_drawing()).await.0.items.len(), 3);
+            let error = client.run(shift(ROOT, 1, 1)).await.unwrap_err();
+            assert!(error.contains("set aside"), "{error}");
+            client.run(save()).await.unwrap();
+            assert_eq!(read(&*storage, CHILD).await.items.len(), 3);
+            drop(client);
+            sleep(Duration::from_millis(300)).await;
+            client = Client::new(&server, &address, ROOT, seed).await;
+        }
+
+        if is_restored {
+            client.run(Command::Restore).await.unwrap();
+            let info = client.info().await;
+            assert_eq!((&info.unsaved[..], &info.conflicts[..]), (&child[..], &child[..]));
+            assert!(info.set_aside.is_empty());
+            assert_eq!(get_scene_of(&server, &child_drawing()).await.0.items.len(), 2);
+            assert!(client.run(save()).await.is_err());
+            client.run(Command::Save { overwrite: child.to_vec() }).await.unwrap();
+            assert_eq!(read(&*storage, CHILD).await.items.len(), 2);
+        } else {
+            client.run(Command::Discard).await.unwrap();
+            let info = client.info().await;
+            assert!(info.unsaved.is_empty() && info.set_aside.is_empty(), "{info:?}");
+            assert_eq!(get_scene_of(&server, &child_drawing()).await.0.items.len(), 3);
+        }
+        // There is nothing to restore any longer, and the project can be edited again.
+        assert!(client.run(Command::Restore).await.is_err());
+        client.run(shift(ROOT, 1, 1)).await.unwrap();
+    }
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+/// If the server stops after it has saved a file and before it has taken note of that, the file
+/// is stored as it would be saved. Nobody else has changed it, so nothing is set aside.
+#[tokio::test]
+async fn saves_that_the_server_took_no_note_of() {
+    let (storage, kept) = (two_sheets(), directory("no-note"));
+    let mut options = editable(&kept);
     options.idle_time = Duration::from_millis(20);
     let server = router(storage.clone(), options);
     let address = listen(server.clone()).await;
     let mut client = Client::new(&server, &address, ROOT, 1).await;
     client.run(shift(&child_drawing(), 1, 50)).await.unwrap();
-    let instance = client.position.instance.clone();
+    client.run(shift(ROOT, 1, 50)).await.unwrap();
     drop(client);
     sleep(Duration::from_millis(300)).await;
-    storage.insert(CHILD, schematic(&[10, 20, 30]));
+
+    // What the server keeps of the project, in a directory for those that use this storage.
+    let is_directory = |path: &PathBuf| path.is_dir();
+    let inside = |path: &Path| fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path());
+    let of_storage: Vec<_> = inside(&kept).collect();
+    let of_project: Vec<_> = of_storage.iter().flat_map(|path| inside(path)).collect();
+    let [of_project] = &of_project.into_iter().filter(is_directory).collect::<Vec<_>>()[..] else {
+        panic!("one directory for the project")
+    };
+    let before = directory("no-note-before");
+    copy_directory(of_project, &before);
+
     let mut client = Client::new(&server, &address, ROOT, 2).await;
-    assert_ne!(client.position.instance, instance);
+    client.run(save()).await.unwrap();
+    drop(client);
+    sleep(Duration::from_millis(300)).await;
+    fs::remove_dir_all(of_project).unwrap();
+    copy_directory(&before, of_project);
+
+    let mut client = Client::new(&server, &address, ROOT, 3).await;
     let info = client.info().await;
-    assert_eq!(
-        (info.unsaved, info.conflicts),
-        (vec![CHILD_NAME.to_owned()], vec![CHILD_NAME.to_owned()])
-    );
-    assert_eq!(get_scene_of(&server, &child_drawing()).await.0.items.len(), 2);
-    assert!(client.run(save()).await.is_err());
-    client.run(Command::Discard).await.unwrap();
-    assert_eq!(get_scene_of(&server, &child_drawing()).await.0.items.len(), 3);
+    assert!(info.set_aside.is_empty() && info.unsaved.is_empty(), "{info:?}");
+    client.run(shift(ROOT, 1, 1)).await.unwrap();
 }
 
 /// While the storage is gone, the project can still be edited. Nothing is taken for a change by

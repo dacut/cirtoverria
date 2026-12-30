@@ -18,6 +18,11 @@
 //! has the project open for a while, they are there when it is opened again. Only what each user
 //! could undo is forgotten then.
 //!
+//! They are kept by the path of the project, and another project can be there when it is opened
+//! again. So if a file in the storage is not the one that its changes were made to, they are set
+//! aside: the project is shown as it is stored, and nobody can edit it until somebody
+//! [restores](cva_protocol::Command::Restore) or discards them.
+//!
 //! If somebody else changes other files of the project in the storage, such as with KiCad, the
 //! project is loaded again with both changes. If they change a file that also has changes here,
 //! those stay, and it is for the users to decide which to keep: saving then has to

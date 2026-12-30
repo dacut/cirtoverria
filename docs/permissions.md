@@ -1001,7 +1001,17 @@ were made to, which shows whether these are still the same:
 | Are others by now, or another project's | The changes are set aside, and the user is asked whether to restore or discard them. Today, they are applied at once, as a conflict |
 
 So a new project at the path of an old one does not open with changes that were made to the old one,
-and nothing is lost if it is the same project after all.
+and nothing is lost if it is the same project after all. _Done,_ with these details:
+
+- It is so each time that a project is opened, not only after a restart. The ID lasts as long as the
+  server runs, but another project can be at the same path by then all the same.
+- A file that is stored exactly as it would be saved is not another one. The server saved it, and
+  stopped before it took note of that.
+- While changes are set aside, the project is shown as it is stored, and nobody can edit it.
+  Whoever can edit can answer, for everybody.
+- Restored changes are conflicts for the files that are others, so that saving them still asks
+  before it overwrites anything. Until they are saved, they are set aside again the next time that
+  the project is opened.
 
 **The same goes for a project that disappears and comes back** while the server runs. That it is
 gone does not end its ID, and discards nothing: a checkout with Git or a disk that was unplugged
@@ -1029,9 +1039,9 @@ Each part is useful on its own and can be a pull request of its own, or several.
    queries are in `cva-catalog-postgres`, behind the interface in `cva-catalog`, and their tests
    pass with PostgreSQL 17. The same tests have not run on Aurora DSQL yet, and nothing uses the
    catalog until they have. The protocol is at version 3: projects are known by IDs, which a
-   server without a catalog keeps in memory, and files by their paths from the project. _Still to
-   do:_ setting unsaved changes aside when the files are others by now, the layout of the storage
-   by project ID, the server with the catalog, and the command with the first grant.
+   server without a catalog keeps in memory, and files by their paths from the project. Unsaved
+   changes are set aside when the files are others by now. _Still to do:_ the layout of the
+   storage by project ID, the server with the catalog, and the command with the first grant.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing

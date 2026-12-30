@@ -178,6 +178,15 @@ pub struct ProjectInfo {
     /// overwrite that, or the changes here have to be [discarded](Command::Discard).
     pub conflicts: Vec<String>,
 
+    /// The files with changes that the server has set aside, named like those of `unsaved`. They
+    /// were not saved when the project was last open, and the files in the storage are others than
+    /// those that they were made to. So they may be changes to another project, and are not in
+    /// what is shown.
+    ///
+    /// As long as there are any, nothing can be edited. Somebody has to
+    /// [restore](Command::Restore) or [discard](Command::Discard) them first.
+    pub set_aside: Vec<String>,
+
     /// What there is to see: the sheets of the schematic, in the order of their pages, and then the
     /// board, if there is one.
     pub drawings: Vec<DrawingInfo>,
@@ -331,7 +340,13 @@ pub enum Command {
     },
 
     /// Forget all changes that are not saved, whoever made them, and load the project again.
+    /// Those that are [set aside](ProjectInfo::set_aside) are forgotten too.
     Discard,
+
+    /// Take the changes that are [set aside](ProjectInfo::set_aside) for changes to this project.
+    /// They are not saved then, with [conflicts](ProjectInfo::conflicts) for the files that
+    /// somebody else has changed. This is rejected if nothing is set aside.
+    Restore,
 }
 
 /// A change to a sheet.

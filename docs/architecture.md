@@ -126,8 +126,10 @@ revision.
 
 **Unsaved work is on the disk.** After each command, and before it is answered, the server writes
 the schematics with unsaved changes to a directory of its own on the local disk, all at once. After
-a crash, they take the place of the stored files. The directory also has the IDs of the last
-commands, so that one that is sent again is not carried out twice. A log of the commands to carry
+a crash, they take the place of the stored files. If those are others by then, the changes are set
+aside instead, and the user is asked whether to restore or discard them (see
+[project IDs without a catalog](permissions.md#project-ids-without-a-catalog)). The directory also
+has the IDs of the last commands, so that one that is sent again is not carried out twice. A log of the commands to carry
 out again was the first plan. The files are simpler: there is nothing to repeat, they do not grow
 with time, and they still work after the server was updated. What they do not have is what each
 person can undo, so that is lost in a crash. A client that reconnects catches up from the last

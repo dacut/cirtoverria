@@ -38,7 +38,7 @@ function info(revision: number, ...ids: string[]): ProjectInfo {
     page: "1",
     parent: null,
   }));
-  const rest = { error: null, problems: [], unsaved: [], conflicts: [] };
+  const rest = { error: null, problems: [], unsaved: [], conflicts: [], setAside: [] };
   return { instance: INSTANCE, revision, name: "demo", ...rest, drawings };
 }
 
