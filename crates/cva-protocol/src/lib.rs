@@ -14,9 +14,16 @@
 //! | `GET /api/preview` | `project`, `item` | A scene |
 //! | `GET /api/live` | `project` | A WebSocket |
 //!
-//! `project` is a [`ProjectEntry::path`], `drawing` a [`DrawingInfo::id`], and `item` the UUID of
+//! `project` is a [`ProjectEntry::id`], `drawing` a [`DrawingInfo::id`], and `item` the UUID of
 //! something on a sheet. The [`Position`] of a scene is in the headers [`INSTANCE_HEADER`] and
 //! [`REVISION_HEADER`]. Errors have a status other than 200 and an [`ErrorInfo`].
+//!
+//! A project is only known by its ID, which says nothing about where it is. If the server does not
+//! know an ID, the status is 404. A server without a catalog only keeps IDs until it stops, so a
+//! viewer can get this for a project that it had open, and then has to start from the list of
+//! projects again. Files of a project are named by their paths from its directory, with `/`
+//! between the steps. One that the project shares with others, where a server allows that, can
+//! start with `../`.
 //!
 //! Items, symbols, and previews can only be requested where projects can be edited. `search` is
 //! what somebody typed to find a symbol in the libraries of the project and of the server: words
@@ -77,7 +84,7 @@ use {
 };
 
 /// The version of the protocol. Viewers only work with servers of the same version.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The header with the [instance](Position::instance) of a scene.
 pub const INSTANCE_HEADER: &str = "cirtoverria-instance";
@@ -122,7 +129,11 @@ pub struct ErrorInfo {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectEntry {
-    /// The path of the project file in the server's storage.
+    /// What tells the project from all others. Viewers should not look into it.
+    pub id: String,
+
+    /// Where the project file is in the server's storage, for people. Nothing is asked for with
+    /// it.
     pub path: String,
 
     /// The project's name.
@@ -159,8 +170,8 @@ pub struct ProjectInfo {
     /// What went wrong while the project was loaded, for people. The rest of it did load.
     pub problems: Vec<String>,
 
-    /// The files with changes that are not [saved](Command::Save), as paths in the server's
-    /// storage.
+    /// The files with changes that are not [saved](Command::Save), as paths from the directory of
+    /// the project.
     pub unsaved: Vec<String>,
 
     /// Those of them that somebody else has changed there since, such as with KiCad. Saving has to
@@ -212,7 +223,7 @@ pub struct DrawingInfo {
     /// The name to show.
     pub name: String,
 
-    /// The path of the file in the server's storage.
+    /// The path of the file from the directory of the project.
     pub file: String,
 
     /// The width and height of the page in millimeters, or `null` if the file could not be read.
@@ -314,7 +325,8 @@ pub enum Command {
     /// Schematics are saved in the format of the newest KiCad that the server knows. Once somebody
     /// edits a project from KiCad 7 or before, all of its files have changes to save.
     Save {
-        /// The files with conflicts to write anyway. What others did there is lost.
+        /// The files with conflicts to write anyway, as [`ProjectInfo::conflicts`] names them.
+        /// What others did there is lost.
         overwrite: Vec<String>,
     },
 

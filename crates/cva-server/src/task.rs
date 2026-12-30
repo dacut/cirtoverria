@@ -6,6 +6,7 @@ use {
         commands::Action,
         editing::{Editing, Worked},
         error::ApiError,
+        ids::{directory_of, file_name, file_path, random_uuid},
         load::{Files, Loaded, LoadedBoard, compute, design_options, load, version},
         open::{Entry, Revision, Shared, State, is_used},
         project_storage::ProjectStorage,
@@ -206,9 +207,10 @@ impl Task {
         let library_problem = loaded.library_problem;
         let libraries = library_problem.as_deref();
         let status = status_of(&storage, error.as_deref(), libraries, editing.as_ref(), &files);
-        let (view, instance) = (loaded.view.with_status(status), new_instance()?);
+        let (view, instance) = (loaded.view.with_status(status), random_uuid()?);
         let max_info = limits.info_bytes;
-        let latest = move || Revision::new(LiveProject::new(instance, view), max_info);
+        let of = path.clone();
+        let latest = move || Revision::new(LiveProject::new(instance, view), &of, max_info);
         let latest = Arc::new(compute(latest).await??);
         // All of this takes time and memory.
         drop(turn);
@@ -361,13 +363,13 @@ impl Task {
         // is short.
         let max_info =
             if view.is_some() { self.shared.options.limits.info_bytes } else { usize::MAX };
-        let latest = self.latest.clone();
+        let (latest, path) = (self.latest.clone(), self.path.clone());
         compute(move || {
             let next = match view {
                 Some(view) => latest.live.updated(view.with_status(status)),
                 None => latest.live.with_status(status),
             };
-            next.map(|next| Revision::new(next, max_info)).transpose()
+            next.map(|next| Revision::new(next, &path, max_info)).transpose()
         })
         .await?
     }
@@ -518,6 +520,10 @@ impl Task {
     /// Writes what is not saved to the storage.
     async fn save(&mut self, id: Uuid, overwrite: &[String]) -> Result<(), String> {
         let storage = &self.storage;
+        // Viewers name files from the directory of the project.
+        let directory = &directory_of(&self.path).to_owned();
+        let overwrite: BTreeSet<String> =
+            overwrite.iter().filter_map(|name| file_path(directory, name)).collect();
         let Some(editing) = &self.editing else { return Err("this cannot be saved".into()) };
         let edited = editing.edited().clone();
         // Files can belong together: in old projects, the root has the references of all symbols
@@ -539,7 +545,7 @@ impl Task {
                 || overwrite.contains(path) && self.files.has(path, &now);
             match now {
                 Ok(version) if is_known => writes.push((path, &file.text, version)),
-                _ => conflicts.push(path.as_str()),
+                _ => conflicts.push(file_name(directory, path)),
             }
         }
         if !conflicts.is_empty() {
@@ -560,7 +566,8 @@ impl Task {
                     continue;
                 }
                 Ok(Written::Changed) => {
-                    errors.push(format!("somebody else has just changed {path}"));
+                    let name = file_name(directory, path);
+                    errors.push(format!("somebody else has just changed {name}"));
                 }
                 Err(error) => errors.push(error.to_string()),
             }
@@ -646,15 +653,4 @@ fn status_of(
         status.conflicts = conflicts.cloned().collect();
     }
     status
-}
-
-fn new_instance() -> Result<Uuid, ApiError> {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|error| {
-        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("no random numbers: {error}"))
-    })?;
-    // What tells random UUIDs from others.
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    Ok(Uuid(bytes))
 }

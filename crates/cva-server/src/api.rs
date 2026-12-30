@@ -5,6 +5,7 @@ use {
         Server,
         commands::{read_item, wanted_symbol},
         error::ApiError,
+        ids::{ProjectIds, file_name},
         item::item_info,
         load::{compute, design_options},
         open::OpenProject,
@@ -117,14 +118,15 @@ pub(crate) async fn projects(State(server): State<Server>) -> Result<Response, A
     Ok(json_response(server.listing.projects().await?))
 }
 
-/// A list of [`ProjectEntry`] as JSON, for the projects with these paths.
-pub(crate) fn project_entries(paths: Vec<String>) -> Bytes {
+/// A list of [`ProjectEntry`] as JSON, for the projects with these paths, as the storage lists
+/// them. Those that are new get their IDs here.
+pub(crate) fn project_entries(paths: Vec<String>, ids: &ProjectIds) -> Result<Bytes, ApiError> {
     let entry = |path: String| {
         let file = path.rsplit('/').next().unwrap_or(&path);
         let name = file.rsplit_once('.').map_or(file, |(name, _)| name).to_owned();
-        ProjectEntry { path, name }
+        Ok(ProjectEntry { id: ids.id(&path)?.to_string(), path, name })
     };
-    json(&paths.into_iter().map(entry).collect::<Vec<_>>())
+    Ok(json(&paths.into_iter().map(entry).collect::<Result<Vec<_>, ApiError>>()?))
 }
 
 /// What is sent to many is only turned into JSON once. Those who are slow to accept it then do not
@@ -188,9 +190,9 @@ pub(crate) async fn symbols(
     query: Parameters<SymbolsQuery>,
 ) -> Result<Response, ApiError> {
     let SymbolsQuery { project, search } = parameters(query)?;
-    let (_, document) = server.projects.open(&project).await?.latest_with_document();
-    document.ok_or_else(cannot_edit)?;
-    Ok(json_response(json(&server.symbols.search(&project, search).await?)))
+    let mut project = server.projects.open(&project).await?;
+    project.latest_with_document().1.ok_or_else(cannot_edit)?;
+    Ok(json_response(json(&server.symbols.search(project.path(), search).await?)))
 }
 
 pub(crate) async fn preview(
@@ -200,10 +202,11 @@ pub(crate) async fn preview(
     let PreviewQuery { project, item } = parameters(query)?;
     let bad = |error: String| ApiError::new(StatusCode::BAD_REQUEST, error);
     let item: NewItem = serde_json::from_str(&item).map_err(|error| bad(error.to_string()))?;
-    let (_, document) = server.projects.open(&project).await?.latest_with_document();
+    let mut project = server.projects.open(&project).await?;
+    let (_, document) = project.latest_with_document();
     let settings = document.ok_or_else(cannot_edit)?.project().file.clone();
     let wanted = wanted_symbol(&item).into_iter().collect();
-    let definitions = server.symbols.definitions(&project, wanted).await?;
+    let definitions = server.symbols.definitions(project.path(), wanted).await?;
     let item = read_item(item, &definitions).map_err(bad)?;
     let options = design_options(&server.limits);
     let _turn = server.projects.turn().await;
@@ -216,8 +219,13 @@ pub(crate) fn position(position: cva_live::Position) -> Position {
     Position { instance: position.instance.to_string(), revision: position.revision }
 }
 
-/// The [`ProjectInfo`] of a project as JSON, unless that is longer than `max_bytes`.
-pub(crate) fn project_info(project: &LiveProject, max_bytes: usize) -> Result<Bytes, ApiError> {
+/// The [`ProjectInfo`] of a project as JSON, unless that is longer than `max_bytes`. Its files are
+/// named from `directory`, which is [that of the project](crate::ids::directory_of).
+pub(crate) fn project_info(
+    project: &LiveProject,
+    directory: &str,
+    max_bytes: usize,
+) -> Result<Bytes, ApiError> {
     let too_long = || {
         let message =
             format!("the names of the drawings and the problems take more than {max_bytes} bytes");
@@ -241,7 +249,7 @@ pub(crate) fn project_info(project: &LiveProject, max_bytes: usize) -> Result<By
 
     // Escaping can make them several times as long.
     let mut json = Limited { bytes: Vec::with_capacity(bytes), max_bytes };
-    serde_json::to_writer(&mut json, &info_of(project)).map_err(|_| too_long())?;
+    serde_json::to_writer(&mut json, &info_of(project, directory)).map_err(|_| too_long())?;
     Ok(json.bytes.into())
 }
 
@@ -265,13 +273,14 @@ impl io::Write for Limited {
     }
 }
 
-fn info_of(project: &LiveProject) -> ProjectInfo {
+fn info_of(project: &LiveProject, directory: &str) -> ProjectInfo {
+    let names = |paths: &[String]| paths.iter().map(|path| file_name(directory, path)).collect();
     let drawings = project.drawings().iter().map(|drawing| {
         let info = drawing.info().clone();
         DrawingInfo {
             id: info.id,
             name: info.name,
-            file: info.file,
+            file: file_name(directory, &info.file),
             size: info.size_mm,
             kind: match info.kind {
                 cva_live::DrawingKind::Sheet { page, parent, .. } => {
@@ -287,8 +296,8 @@ fn info_of(project: &LiveProject) -> ProjectInfo {
         name: project.name().to_owned(),
         error: status.error.clone(),
         problems: project.problems().iter().chain(&status.problems).cloned().collect(),
-        unsaved: status.unsaved.clone(),
-        conflicts: status.conflicts.clone(),
+        unsaved: names(&status.unsaved),
+        conflicts: names(&status.conflicts),
         drawings: drawings.collect(),
     }
 }

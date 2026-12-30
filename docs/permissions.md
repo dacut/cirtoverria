@@ -982,9 +982,14 @@ file system. Two things to be careful about:
 
 #### Project IDs without a catalog
 
-The server gives a project a random ID when it is first opened, and only keeps it in memory, until
-the server stops. So the protocol is the same as in shared mode. Before it gives an ID, it looks up
-how the path is spelled on the disk. Then two spellings are one project on macOS and Windows too.
+The server gives a project a random ID when it first lists it, and only keeps it in memory, until
+the server stops. So the protocol is the same as in shared mode. Only what the storage lists gets
+an ID, with the path as the storage spells it. Then two spellings are one project on macOS and
+Windows too. _Done._
+
+A page that has a project open when the server is started again asks for the list, and goes on with
+the ID of the project at the same path. So the address of a page also says where the project is,
+as long as the server tells.
 
 **Unsaved changes have to outlast the server,** and the ID does not. After a restart, only the path
 says which project they may belong to. But they are kept with the versions of the files that they
@@ -1023,7 +1028,10 @@ Each part is useful on its own and can be a pull request of its own, or several.
    [project IDs without a catalog](#project-ids-without-a-catalog). _Started:_ the tables and
    queries are in `cva-catalog-postgres`, behind the interface in `cva-catalog`, and their tests
    pass with PostgreSQL 17. The same tests have not run on Aurora DSQL yet, and nothing uses the
-   catalog until they have.
+   catalog until they have. The protocol is at version 3: projects are known by IDs, which a
+   server without a catalog keeps in memory, and files by their paths from the project. _Still to
+   do:_ setting unsaved changes aside when the files are others by now, the layout of the storage
+   by project ID, the server with the catalog, and the command with the first grant.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing

@@ -8,13 +8,19 @@ use {
         body::{Body, to_bytes},
         http::{Request, Response, StatusCode},
     },
-    cva_protocol::{ClientMessage, INSTANCE_HEADER, Position, REVISION_HEADER, ServerMessage},
+    cva_protocol::{
+        ClientMessage, INSTANCE_HEADER, Position, ProjectEntry, REVISION_HEADER, ServerMessage,
+    },
     cva_scene::Scene,
     cva_server::ServerOptions,
     cva_storage::MemoryStorage,
     futures_util::{SinkExt as _, StreamExt as _},
     serde::de::DeserializeOwned,
-    std::{sync::Arc, time::Duration},
+    std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    },
     tokio::{
         net::{TcpListener, TcpStream},
         time::timeout,
@@ -81,8 +87,30 @@ pub async fn get<T: DeserializeOwned>(server: &Router, path: &str) -> T {
     serde_json::from_slice(&body(response).await).unwrap()
 }
 
+/// The ID that the server gives the project at `path` in its storage.
+pub async fn id_of(server: &Router, path: &str) -> String {
+    let projects: Vec<ProjectEntry> = get(server, "/api/projects").await;
+    let project = projects.into_iter().find(|project| project.path == path);
+    project.unwrap_or_else(|| panic!("no project at {path}")).id
+}
+
+/// The ID of the project at [`PROJECT`].
+pub async fn project_id(server: &Router) -> String {
+    id_of(server, PROJECT).await
+}
+
+/// Where the server has what there is to know about the project at `path` in its storage.
+pub async fn url_of(server: &Router, path: &str) -> String {
+    format!("/api/project?project={}", id_of(server, path).await)
+}
+
+/// The same for the project at [`PROJECT`].
+pub async fn project_url(server: &Router) -> String {
+    url_of(server, PROJECT).await
+}
+
 pub async fn get_scene_of(server: &Router, drawing: &str) -> (Scene, Position) {
-    let path = format!("/api/scene?project={PROJECT}&drawing={drawing}");
+    let path = format!("/api/scene?project={}&drawing={drawing}", project_id(server).await);
     let response = request(server, &path, "localhost").await;
     assert_eq!(response.status(), StatusCode::OK);
     let headers = response.headers().clone();
@@ -96,17 +124,29 @@ pub async fn get_scene_of(server: &Router, drawing: &str) -> (Scene, Position) {
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// The IDs of the project at [`PROJECT`], by the addresses of the servers that gave them.
+static LISTENING: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
 /// Starts a server that can be connected to, and gives its address.
 pub async fn listen(server: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
+    // Whoever connects needs the ID, and only has the address.
+    let listed = request(&server, "/api/projects", "localhost").await;
+    let projects: Vec<ProjectEntry> =
+        serde_json::from_slice(&body(listed).await).unwrap_or_default();
+    if let Some(project) = projects.into_iter().find(|project| project.path == PROJECT) {
+        let mut listening = LISTENING.lock().unwrap();
+        listening.get_or_insert_default().insert(address.clone(), project.id);
+    }
     tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     address
 }
 
-/// Connects as a page with this origin would.
+/// Connects as a page with this origin would, for the project at [`PROJECT`].
 pub async fn connect(address: &str, origin: Option<&str>) -> Result<Socket, u16> {
-    let url = format!("ws://{address}/api/live?project={PROJECT}");
+    let id = LISTENING.lock().unwrap().as_ref().and_then(|ids| ids.get(address).cloned());
+    let url = format!("ws://{address}/api/live?project={}", id.unwrap_or_default());
     let mut request = url.into_client_request().unwrap();
     if let Some(origin) = origin {
         request.headers_mut().insert("origin", origin.parse().unwrap());

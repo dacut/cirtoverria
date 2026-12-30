@@ -5,6 +5,9 @@
 //!
 //! Projects are opened when somebody first asks for them and closed when nobody has for a while.
 //!
+//! Viewers know a project by an ID that the server makes up when it first lists the project. There
+//! is no catalog yet that keeps these, so they only last until the server stops.
+//!
 //! # Editing
 //!
 //! With a [`RecoveryStore`], viewers can edit the schematics of projects, several at the same time.
@@ -47,6 +50,7 @@ mod commands;
 mod connection;
 mod editing;
 mod error;
+mod ids;
 mod item;
 mod listing;
 mod live_socket;
@@ -59,7 +63,10 @@ mod symbols;
 mod task;
 
 use {
-    crate::{connection::serve_connections, listing::Listing, open::Projects, symbols::Symbols},
+    crate::{
+        connection::serve_connections, ids::ProjectIds, listing::Listing, open::Projects,
+        symbols::Symbols,
+    },
     axum::{
         Router,
         http::{HeaderName, HeaderValue, header},
@@ -259,14 +266,15 @@ pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
     let viewers = Arc::new(Semaphore::new(options.limits.viewers));
     let command_room = Arc::new(Semaphore::new(options.limits.command_bytes));
     let (https, can_edit) = (options.https, options.editing.is_some());
-    let listing = Listing::new(storage.clone());
+    let ids = ProjectIds::default();
+    let listing = Listing::new(storage.clone(), ids.clone());
     let limits = options.limits;
     let symbols = Symbols::new(storage.clone(), &options);
     if can_edit && options.symbols.is_some() {
         let symbols = symbols.clone();
         tokio::spawn(async move { symbols.prepare().await });
     }
-    let projects = Projects::new(storage, options);
+    let projects = Projects::new(storage, options, ids);
     let server = Server {
         listing,
         projects,
