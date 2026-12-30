@@ -73,6 +73,9 @@ pub use {
   pattern. Users SHOULD always be able to see which element has focus, dismiss an overlay with Esc and land back on the
   element that opened it, and complete every drag operation some other way. OS preferences for contrast, text scale and
   reduced motion SHOULD be honored.
+- **CODE-19**: When spawning another LLM session to work on code, that session MUST create a Git worktree under
+  cirtoverria.worktrees/<branch-name> before reading or modifying any code. The cirtoverria.worktrees directory is at
+  the same level as the cirtoverria worktree, which SHOULD always point to the `main` branch.
 
 ## Clean room and licenses
 
