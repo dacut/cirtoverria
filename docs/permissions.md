@@ -865,6 +865,44 @@ things are harder: all changes would come from one account of our server, unless
 everybody with access to the repository can go around our permissions; and erasing means rewriting
 history that others may have copied.
 
+### The layout of the storage
+
+Everything of a project is under its ID, and nothing else is in a key. This is so in S3, and already
+on the local disk of a server with a catalog, where a key is a path:
+
+| Key | What it is |
+| --- | --- |
+| `v1/projects/<id>/current` | Which revision is the current one. Replaced with a conditional write |
+| `v1/projects/<id>/revisions/<number>.json` | The manifest of a revision: the files of the project, each with its path, size, and hash. Written once, and only if there is none |
+| `v1/projects/<id>/files/<hash>` | What is in a file, under its SHA-256 in hexadecimal. Written once |
+
+`<id>` is the ID as a UUID in lower case, and `<number>` has twelve digits, so that a list is in
+order. A server can be told a prefix to put before all of this. On the local disk, until step 7 of
+the architecture, there are no revisions yet: `v1/projects/<id>/` is the directory of the project
+itself, as KiCad would have it.
+
+Why it is like this:
+
+- **Names and folders are only in the catalog.** Renaming and moving write nothing here, and no key
+  has text that a user chose. So keys are short, and no two of them differ only in case or in the
+  encoding of a letter.
+- **Paths of files are only in manifests,** from the directory of the project, as in the protocol.
+  None leads out of it. The project file is the one `.kicad_pro` at the top.
+- **Erasing is deleting one prefix.** IDs are never used again, so nothing new can appear under it
+  later.
+- **Files are not shared between projects,** even if they are the same. Otherwise, erasing would
+  have to count who else uses a file. And whether an upload was already there would tell that
+  somebody else has the same file.
+- **The trash is in the catalog.** Contents of deleted projects stay where they are.
+- **Two servers cannot both make a revision.** The manifest is only written if there is none with
+  its number, and `current` only if it is still the one that was read.
+- **A new project** gets its files, then its first manifest, then `current`, and then its row in the
+  catalog. What a server leaves behind when it stops in between is under an ID that the catalog
+  does not have, and can be removed after some time.
+
+Unsaved changes are not here. They are on the server's disk, in a directory for each project ID.
+`v1` is there so that another layout can be told from this one.
+
 ## 7. Where this is checked
 
 The rules are in a crate of their own, `cva-access`, which only computes: from grants, principals,
@@ -1040,8 +1078,9 @@ Each part is useful on its own and can be a pull request of its own, or several.
    pass with PostgreSQL 17. The same tests have not run on Aurora DSQL yet, and nothing uses the
    catalog until they have. The protocol is at version 3: projects are known by IDs, which a
    server without a catalog keeps in memory, and files by their paths from the project. Unsaved
-   changes are set aside when the files are others by now. _Still to do:_ the layout of the
-   storage by project ID, the server with the catalog, and the command with the first grant.
+   changes are set aside when the files are others by now. [The layout of the
+   storage](#the-layout-of-the-storage) is decided. _Still to do:_ the trial on Aurora DSQL, and
+   after it the server with the catalog, and the command with the first grant.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
