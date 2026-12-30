@@ -565,8 +565,8 @@ impl Task {
                 Err(error) => errors.push(error.to_string()),
             }
             // What is stored of the others may have something that was to move to this file. The
-            // project file only changes if there is something like that, whatever others have made
-            // of the project since.
+            // project file only has changes if the project had to be saved as a whole when it was
+            // edited, whatever others have made of it since.
             if writes.len() > 0
                 && (*path == self.path || errors.len() == 1 && self.is_stored_as_a_whole().await)
             {

@@ -818,9 +818,10 @@ the user first. It is an empty list if there are none.
 Schematics are written in the format of the newest KiCad that the server knows. If a project is from
 KiCad 7 or before, the first edit changes all of its files, so all of them are in `unsaved`. If one
 of these cannot be written, those after it are not tried. The files are in an order in which no bus
-aliases or references of symbols are lost then, even if the rest is discarded. But as long as the
-root is not saved, `discard` brings back the references, values, and footprints that it has for the
-symbols in all sheets, also in those that were saved.
+aliases or references of symbols are lost then, even if the rest is discarded (unless two root
+schematics are sheets of each other). But as long as the root is not saved, `discard` brings back
+the references, values, and footprints that it has for the symbols in all sheets, also in those that
+were saved.
 
 ### `discard`
 

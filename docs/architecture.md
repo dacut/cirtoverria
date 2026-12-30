@@ -161,7 +161,8 @@ overwrite that file. In projects from KiCad 7 and before, the first edit changes
 what is in the root matters for the others there. Bus aliases move from the schematics to the
 project file, and references and page numbers from the root to the sheets. So the project file is
 saved first and the root last, and saving stops at the first file that cannot be written. Whatever
-was saved until then, the files in the storage still have all of this.
+was saved until then, the files in the storage still have all of this, unless two roots are sheets
+of each other.
 
 **Local disk.** A project stays an ordinary KiCad directory that KiCad can open. Each file is
 replaced atomically, but a crash can leave a save of several files half done; the server then still

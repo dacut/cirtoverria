@@ -451,7 +451,8 @@ impl Project {
     /// This matters if the project [is saved as a whole](Self::is_saved_as_a_whole). The project
     /// file is first, as it gets the bus aliases of the schematics. A schematic comes after the
     /// sheets in it, since a root can have the references and page numbers for all of them, and
-    /// loses these when it is saved.
+    /// loses these when it is saved. If two such roots are sheets of each other, no order is right
+    /// for both, and the first can lose what it has for the other.
     ///
     /// Embedded fonts and files go the other way, from the sheets to the first root. If a sheet of
     /// such a project has some, which takes a newer version, they are lost if that root is not
