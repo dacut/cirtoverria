@@ -564,11 +564,15 @@ impl Task {
                 }
                 Err(error) => errors.push(error.to_string()),
             }
-            // What is stored of the others may have something that was to move to this file.
-            if errors.len() == 1 && writes.len() > 0 && self.is_stored_as_a_whole().await {
+            // What is stored of the others may have something that was to move to this file. The
+            // project file only changes if there is something like that, whatever others have made
+            // of the project since.
+            if writes.len() > 0
+                && (*path == self.path || errors.len() == 1 && self.is_stored_as_a_whole().await)
+            {
                 errors.push(
-                    "The rest was not tried, since the files of a project from an old version of \
-                     KiCad depend on each other"
+                    "The rest was not tried, since files can depend on each other in projects from \
+                     old versions of KiCad"
                         .into(),
                 );
                 break;
@@ -590,9 +594,9 @@ impl Task {
     }
 
     /// Whether the files in the storage can only be saved together (see
-    /// [`is_saved_as_a_whole`](cva_kicad_project::Project::is_saved_as_a_whole)). If that cannot be
-    /// told, they are taken to be. This stays so until the last of them is saved, while the project
-    /// with what is not saved counts as new after the first edit.
+    /// [`is_saved_as_a_whole`](cva_kicad_project::Project::is_saved_as_a_whole)). If the project
+    /// cannot be loaded, this is taken to be so. It stays so until the last of them is saved, while
+    /// the project with what is not saved counts as new after the first edit.
     async fn is_stored_as_a_whole(&mut self) -> bool {
         let shared = self.shared.clone();
         let _turn = shared.loading.acquire().await;

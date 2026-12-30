@@ -751,7 +751,7 @@ impl Storage for Failing {
 async fn saves_that_fail_halfway() {
     for is_written in [false, true] {
         let files = two_sheets();
-        // Files are saved in the order of their names, so this is the second.
+        // It is saved after the sheet in it, so this is the second.
         let storage = Failing::new(files, ROOT, is_written);
         let server = router(storage.clone(), editable(&directory("halfway")));
         let address = listen(server.clone()).await;
@@ -780,6 +780,28 @@ async fn saves_that_fail_halfway() {
         client.run(Command::Undo).await.unwrap();
         assert_eq!(client.info().await.unsaved, [CHILD, ROOT]);
     }
+}
+
+/// The project file gets the aliases of the schematics. If it cannot be written, they stay there,
+/// even if what is stored no longer looks like an old project since somebody else has changed it.
+#[tokio::test]
+async fn old_projects_that_others_changed() {
+    let files = two_sheets();
+    let alias = r#"(lib_symbols) (bus_alias "ZDATA" (members "D0" "D1"))"#;
+    for path in [ROOT, CHILD] {
+        let text = read_text(&*files, path).await.replace("20261123", "20220914");
+        files.insert(path, text.replace("(lib_symbols)", alias));
+    }
+    let storage = Failing::new(files.clone(), PROJECT, false);
+    let server = router(storage.clone(), editable(&directory("old-changed")));
+    let address = listen(server.clone()).await;
+    let mut client = Client::new(&server, &address, ROOT, 1).await;
+    client.run(shift(ROOT, 1, 100)).await.unwrap();
+    files.insert(ROOT, "(kicad_sch");
+    client.wait(|info| info.conflicts == [ROOT]).await;
+    let overwrite = vec![ROOT.to_owned()];
+    client.run(Command::Save { overwrite }).await.unwrap_err();
+    assert!(!read(&*storage, CHILD).await.bus_aliases.is_empty());
 }
 
 /// In new projects, a file that cannot be written does not keep the others from being saved.
