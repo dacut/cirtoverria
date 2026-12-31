@@ -1168,6 +1168,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "cva-admin"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "cva-access",
+ "cva-catalog",
+ "cva-catalog-postgres",
+ "cva-protocol",
+ "cva-server",
+ "cva-storage",
+ "cva-storage-disk",
+ "getrandom 0.4.3",
+ "serde_json",
+ "tokio",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "cva-catalog"
 version = "0.1.0"
 dependencies = [
@@ -1570,6 +1589,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "cva-catalog",
+ "cva-catalog-postgres",
  "cva-kicad-board",
  "cva-kicad-common",
  "cva-kicad-design",

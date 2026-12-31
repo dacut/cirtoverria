@@ -11,9 +11,17 @@ repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+# The program can serve the projects of a catalog in PostgreSQL (`--catalog`).
+catalog = ["dep:cva-catalog-postgres"]
+
+# The same in Amazon Aurora DSQL, which signs in with AWS credentials (`--dsql`).
+dsql = ["catalog", "cva-catalog-postgres/dsql"]
+
 [dependencies]
 axum.workspace = true
 cva-catalog.workspace = true
+cva-catalog-postgres = { workspace = true, optional = true }
 cva-kicad-board.workspace = true
 cva-kicad-common.workspace = true
 cva-kicad-design.workspace = true
