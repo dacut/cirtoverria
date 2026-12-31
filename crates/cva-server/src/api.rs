@@ -224,6 +224,7 @@ pub(crate) fn position(position: cva_live::Position) -> Position {
 pub(crate) fn project_info(
     project: &LiveProject,
     directory: &str,
+    name: Option<&str>,
     max_bytes: usize,
 ) -> Result<Bytes, ApiError> {
     let too_long = || {
@@ -249,7 +250,8 @@ pub(crate) fn project_info(
 
     // Escaping can make them several times as long.
     let mut json = Limited { bytes: Vec::with_capacity(bytes), max_bytes };
-    serde_json::to_writer(&mut json, &info_of(project, directory)).map_err(|_| too_long())?;
+    let info = info_of(project, directory, name);
+    serde_json::to_writer(&mut json, &info).map_err(|_| too_long())?;
     Ok(json.bytes.into())
 }
 
@@ -273,7 +275,7 @@ impl io::Write for Limited {
     }
 }
 
-fn info_of(project: &LiveProject, directory: &str) -> ProjectInfo {
+fn info_of(project: &LiveProject, directory: &str, name: Option<&str>) -> ProjectInfo {
     let names = |paths: &[String]| paths.iter().map(|path| file_name(directory, path)).collect();
     let drawings = project.drawings().iter().map(|drawing| {
         let info = drawing.info().clone();
@@ -293,7 +295,7 @@ fn info_of(project: &LiveProject, directory: &str) -> ProjectInfo {
     let status = project.status();
     ProjectInfo {
         position: position(project.position()),
-        name: project.name().to_owned(),
+        name: name.unwrap_or(project.name()).to_owned(),
         error: status.error.clone(),
         problems: project.problems().iter().chain(&status.problems).cloned().collect(),
         unsaved: names(&status.unsaved),

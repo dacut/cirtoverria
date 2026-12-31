@@ -152,10 +152,10 @@ Viewers must not look into it. It says nothing about where the project is, so a 
 and rename projects without anything changing for viewers.
 
 **How long an ID lasts depends on the server.** One with a catalog of its projects keeps them for
-good. The reference server has none yet: it makes up an ID when it first lists a project, and only
-keeps it until it stops. After that, a request with the ID gets the status 404, as for any ID
-that the server does not know. A viewer that had the project open then
-[looks for it again](#9-losing-the-connection).
+good, and so does the reference server when it is started with one. Without, it makes up an ID
+when it first lists a project, and only keeps it until it stops. After that, a request with the ID
+gets the status 404, as for any ID that the server does not know. A viewer that had the project
+open then [looks for it again](#9-losing-the-connection).
 
 A project that is gone keeps its ID for as long as the server knows it, and has it again when it is
 back. To the server, a disk that was unplugged looks the same as a deleted project.
@@ -300,14 +300,15 @@ The projects that can be opened.
 | Member | Type | Meaning |
 |---|---|---|
 | `id` | string | The [ID](#projects-and-their-files) of the project, for the parameter `project` |
-| `path` | string | Where the project file is in the server's storage, for people, with `/` between the steps. Nothing is asked for with it |
+| `path` | string | Where the project is, for people, with `/` between the steps: its project file in the server's storage, or, with a catalog, the names of the folders that it is in and its own. Nothing is asked for with it |
 | `name` | string | The name to show |
 
 A project in the list can still fail to open.
 
 A project keeps its `id` from one list to the next. A viewer whose server only keeps IDs until it
 stops can keep `path` with the ID, to find the project again after that. Two projects never have
-the same `path` at the same time.
+the same `path` at the same time. With a catalog, a project gets another `path` when it or a folder
+above it is renamed or moved, and its `path` can be that of another project later.
 
 ### `GET /api/project`
 

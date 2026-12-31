@@ -57,6 +57,9 @@ use {
     tokio::time::sleep,
 };
 
+/// The schema for the tables of the catalog, unless whoever runs the server wants another.
+pub const DEFAULT_SCHEMA: &str = "cirtoverria";
+
 /// How to start a transaction. Aurora DSQL has this level only.
 const BEGIN: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ";
 
@@ -219,6 +222,23 @@ impl PostgresCatalog {
         Ok(Self { pool, sql })
     }
 
+    /// Connects to the PostgreSQL database at `url`, or to the Aurora DSQL cluster there if `dsql`
+    /// says so. That fails without the feature `dsql`, and has to run in a Tokio runtime. See
+    /// [`connect`](Self::connect) and `connect_dsql`.
+    pub async fn connect_to(url: &str, schema: &str, dsql: bool) -> Result<Self> {
+        if !dsql {
+            return Self::connect(url, schema);
+        }
+        #[cfg(feature = "dsql")]
+        let connected = Self::connect_dsql(url, schema).await;
+        #[cfg(not(feature = "dsql"))]
+        let connected = Err(CatalogError::new(
+            CatalogErrorKind::Other,
+            "this program was built without Amazon Aurora DSQL: build it with the feature `dsql`",
+        ));
+        connected
+    }
+
     /// Makes the tables of the catalog and its root, or brings the tables of an older version up
     /// to date. To do so again does nothing. Fails if they are of a later version.
     pub async fn update_tables(&self) -> Result<()> {
@@ -261,13 +281,15 @@ impl PostgresCatalog {
         let (schema, expected) = (&self.sql.schema, schema::VERSION);
         let message = if version > expected {
             format!(
-                "the tables in the schema {schema} are of version {version}, and this server only \
-                 knows {expected}"
+                "the tables in the schema {schema} are of version {version}, and this program \
+                 only knows {expected}"
             )
+        } else if version == 0 {
+            format!("the schema {schema} has no tables yet: make them with `cva-admin tables`")
         } else {
             format!(
                 "the tables in the schema {schema} are of version {version}, and have to be \
-                 updated to {expected}"
+                 brought to {expected} with `cva-admin tables`"
             )
         };
         CatalogError::new(CatalogErrorKind::Other, message)

@@ -1,8 +1,8 @@
 # Permissions
 
 This is the plan for step 6 of [the architecture](architecture.md#order-of-work): who can see and
-change what on a shared server. Only the first part of the [order of work](#9-order-of-work) is
-built.
+change what on a shared server. Only the first two parts of the [order of work](#9-order-of-work)
+are built. Nobody signs in yet, and no grant is looked at.
 
 1. [What is decided](#1-what-is-decided)
 2. [What the server does today](#2-what-the-server-does-today)
@@ -685,6 +685,32 @@ Some things are too rare, or too dangerous, for the page:
 It cannot be reached over the network, and needs access to the database. The record of changes has
 what it did, and Admins of the item can see that.
 
+**It is `cva-admin`,** and so far it does what a server needs before anybody can sign in:
+
+| Command | What it does |
+| --- | --- |
+| `tables` | Makes the tables of the catalog, or brings those of an older version up to date. The server never does, and refuses to start with tables that it does not know |
+| `list` | Shows the folders and projects, each with its ID and the grants on it |
+| `folder` | Creates a folder |
+| `import` | Adds the KiCad project in a directory as a new project, and copies its files to the [storage](#the-layout-of-the-storage) |
+| `grant` | Makes a grant on a folder or project, for everyone, for whoever has signed in, or for a group of a login server |
+
+Folders and projects are named by their IDs, or by names from the top, as in `/Boards/Amplifier`.
+
+- **It refuses grants that nobody of that kind can have.** Everyone can be a viewer and list a
+  folder, and no more. Whoever has signed in can be an editor at most, and cannot have the folder
+  permission `admin`. A role cannot be for this folder only, and a project has no permissions for
+  folders. The other [rules for Admins](#rules-for-admins) are not for it: it is how to get back
+  in when they were broken.
+- **The record of changes has its grants, and nothing else so far.** The catalog does not record
+  who created, renamed, or moved something yet.
+- **No grants for single users yet.** There are no users before somebody can sign in, so a grant
+  for one would be for nobody.
+- **It says that grants do nothing yet,** each time it makes one.
+- **The password of the database does not have to be on the command line,** where others on the
+  computer could see it. It can come from `PGPASSWORD` or `~/.pgpass`, and Aurora DSQL has none.
+  Neither program refuses a URL with a password in it, though.
+
 Whoever runs the server, the database, or the AWS account can read all designs, whatever we build.
 The server has to read them to draw them.
 
@@ -917,6 +943,60 @@ Why it is like this:
 Unsaved changes are not here. They are on the server's disk, in a directory for each project ID.
 `v1` is there so that another layout can be told from this one.
 
+### The server with a catalog
+
+`cva-server --catalog` serves the projects of a catalog. It needs the feature `catalog` when it is
+built, or `dsql` for Aurora DSQL, so that the desktop application does not carry a database client.
+The directory that it is started with then only has the files, in the layout above, and whatever
+else is in it is not a project.
+
+- **The list is the projects of the catalog** that are not in the trash, with the IDs that they have
+  there. Each comes with the names of the folders that it is in, as its `path` in the
+  [protocol](protocol.md#get-apiprojects). It is still one list of everything. It becomes that of one
+  folder when permissions are checked.
+- **A project is called what the catalog says,** not what its project file is called. Renaming and
+  moving it change nothing in the storage.
+- **The project file is the one in the directory itself.** A project in the catalog without one, or
+  with several, is listed and cannot be opened.
+- **No project uses the files of another.** `--share-files` is refused together with `--catalog`.
+- **The catalog is asked for the list, and when a project is opened that is not open.** So an open
+  project stays open while the database cannot be reached, and the database stays idle while
+  people work. But a project that the command renames, or that is put in the trash, is as before
+  until nobody has had it open for a while.
+- **What the database says went wrong is not passed on** to viewers. It can have names of items, or
+  say where the database is.
+
+`cva-admin import` copies the files first, and adds the project to the catalog then. If it stops in
+between, or if the catalog refuses the project, such as for its name, the files are removed again or
+are under an ID that the catalog does not have. If the database goes away just then, the catalog
+can have the project although it did not say so. The command asks, and keeps the files unless the
+answer is that there is no such project.
+
+- **It copies through no links.** Those in the directory are left out. One that somebody puts in
+  the place of a file or a directory while the command runs makes it fail, and does not get the
+  files of another project copied.
+- **The projects of the storage cannot be in the directory that is added.** The new project would
+  have the files of every other one. So a project at the top of the directory that a server had so far has to be
+  moved to a directory of its own first.
+- **A directory for the ID that is there already is left alone,** and the command fails.
+
+What is not done yet, besides what the later parts are for:
+
+- **The command changes the catalog without telling the server.** That is fine as long as the
+  server asks the catalog each time. Once it keeps grants in memory, it has to hear of such changes,
+  or ask again after some time.
+- **The page looks for a project by its `path` when the server no longer knows its ID.** That is
+  for servers without a catalog, which forget IDs. With one, an ID is only gone when the project
+  is, and what is at its path then is another project. The page should not go on with that one.
+- **Nothing removes files that no project has.**
+- **The list of projects is not from one moment.** The server asks for one folder after the other.
+  A project that is moved meanwhile is listed once, with either path, or is missing until the list
+  is asked for again.
+- **The server keeps no log.** It does not pass on what the catalog said went wrong, so nobody can
+  see it, not even whoever runs the server.
+- **Aurora DSQL was not tried again** with the command and the server. Both only use what the
+  [trial](#which-database) covered, and were tried with PostgreSQL 17.
+
 ## 7. Where this is checked
 
 The rules are in a crate of their own, `cva-access`, which only computes: from grants, principals,
@@ -1087,14 +1167,15 @@ Each part is useful on its own and can be a pull request of its own, or several.
    trial of the tables and queries on Aurora DSQL, before anything depends on them. Contents stay on
    the local disk for now, but the layout for S3 is decided here, by project ID. The command on the
    server starts here, with the first grant. So do
-   [project IDs without a catalog](#project-ids-without-a-catalog). _Started:_ the tables and
+   [project IDs without a catalog](#project-ids-without-a-catalog). _Done:_ the tables and
    queries are in `cva-catalog-postgres`, behind the interface in `cva-catalog`, and their tests
-   pass with PostgreSQL 17 and with [Aurora DSQL](#which-database). Nothing uses the catalog yet.
-   The protocol is at version 3: projects are known by IDs, which a
-   server without a catalog keeps in memory, and files by their paths from the project. Unsaved
-   changes are set aside when the files are others by now. [The layout of the
-   storage](#the-layout-of-the-storage) is decided. _Still to do:_ the server with the catalog, and
-   the command with the first grant.
+   pass with PostgreSQL 17 and with [Aurora DSQL](#which-database). The protocol is at version 3:
+   projects are known by IDs, which a server without a catalog keeps in memory, and files by their
+   paths from the project. Unsaved changes are set aside when the files are others by now. [The
+   layout of the storage](#the-layout-of-the-storage) is decided, and is how
+   [a server with a catalog](#the-server-with-a-catalog) keeps projects on its disk.
+   [The command](#the-command-on-the-server) makes the tables, adds folders and projects, and
+   makes grants. Nobody signs in yet, so no grant is looked at.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing

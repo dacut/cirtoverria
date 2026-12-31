@@ -161,7 +161,21 @@ impl DiskStorage {
 
 impl Storage for DiskStorage {
     fn projects(&self) -> BoxFuture<'_, Result<Vec<String>, FileError>> {
-        self.run("", |root, _| find_projects(root, MAX_ENTRIES))
+        self.run("", |root, _| find_projects(root, "", true, MAX_ENTRIES))
+    }
+
+    fn projects_in<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, FileError>> {
+        self.run(directory, |root, directory| {
+            check_path(directory)?;
+            // Nothing in a hidden directory is a project, here as in the list of all.
+            if directory.split('/').any(|step| step.starts_with('.')) {
+                return Ok(Vec::new());
+            }
+            find_projects(root, directory, false, MAX_ENTRIES)
+        })
     }
 
     fn read<'a>(
@@ -405,21 +419,27 @@ fn version(metadata: &Metadata) -> Version {
     Version::new(format!("{modified}-{}-{replaced}", metadata.len()))
 }
 
-/// Finds the project files in `root` and the directories in it, but not hidden files or those in
-/// hidden directories, nor what cannot be read from this storage. On some disks, macOS puts a
-/// hidden file `._x.kicad_pro` beside `x.kicad_pro`, for one.
-fn find_projects(root: &Dir, max_entries: usize) -> Result<Vec<String>, FileError> {
+/// Finds the project files in the directory at `start`, which is `root` if that is empty, and in
+/// the directories in it if `below` says so. Hidden files and those in hidden directories are left
+/// out, and so is what cannot be read from this storage. On some disks, macOS puts a hidden file
+/// `._x.kicad_pro` beside `x.kicad_pro`, for one.
+fn find_projects(
+    root: &Dir,
+    start: &str,
+    below: bool,
+    max_entries: usize,
+) -> Result<Vec<String>, FileError> {
     let mut projects = Vec::new();
     let mut entries = 0;
     // They are only opened one after another, as there can be more than can be open. Links are not
     // followed, so this ends.
-    let mut directories = vec![String::new()];
+    let mut directories = vec![start.to_owned()];
 
     while let Some(path) = directories.pop() {
         let listing = open_directory(root, &path)
             .and_then(|directory| directory.map(|directory| directory.entries()).transpose());
-        if let (Err(error), true) = (&listing, path.is_empty()) {
-            return Err(FileError::from_io("", error));
+        if let (Err(error), true) = (&listing, path == start) {
+            return Err(FileError::from_io(start, error));
         }
         let prefix = if path.is_empty() { path } else { path + "/" };
 
@@ -428,7 +448,7 @@ fn find_projects(root: &Dir, max_entries: usize) -> Result<Vec<String>, FileErro
             entries += 1;
             if entries > max_entries {
                 let message = format!("more than {max_entries} files to look for projects in");
-                return Err(FileError::new("", FileErrorKind::TooLarge, message));
+                return Err(FileError::new(start, FileErrorKind::TooLarge, message));
             }
 
             // Paths are text, so others cannot be named.
@@ -447,7 +467,7 @@ fn find_projects(root: &Dir, max_entries: usize) -> Result<Vec<String>, FileErro
                 kind = metadata.file_type();
             }
             if kind.is_dir() {
-                if can_hold_projects(&path) {
+                if below && can_hold_projects(&path) {
                     directories.push(path);
                 }
             } else if kind.is_file() && is_project(&path) {
@@ -497,7 +517,7 @@ mod tests {
             fs::write(root.join(format!("a:b/{index}.kicad_pro")), "{}").unwrap();
         }
         fs::write(root.join("x.kicad_pro"), "{}").unwrap();
-        let projects = find_projects(&open_root(&root).unwrap(), 5);
+        let projects = find_projects(&open_root(&root).unwrap(), "", true, 5);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(projects.unwrap(), ["x.kicad_pro"]);
     }
@@ -520,7 +540,7 @@ mod tests {
     #[test]
     fn too_many_files() {
         let root = open_root(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-        assert_eq!(find_projects(&root, 100), Ok(Vec::new()));
-        assert_eq!(find_projects(&root, 2).unwrap_err().kind, FileErrorKind::TooLarge);
+        assert_eq!(find_projects(&root, "", true, 100), Ok(Vec::new()));
+        assert_eq!(find_projects(&root, "", true, 2).unwrap_err().kind, FileErrorKind::TooLarge);
     }
 }

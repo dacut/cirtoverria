@@ -17,12 +17,19 @@
 //!
 //! Every file in the storage can be asked for. That a design does not get those of another one is
 //! up to whoever uses the storage.
+//!
+//! # Projects by ID
+//!
+//! A server with a catalog knows projects by their IDs, and keeps each in a
+//! [directory](project_directory) that is named by its ID alone. `docs/permissions.md` has this
+//! layout, and why it is so.
 
 mod memory;
 
 use {
     cva_kicad_project::{FileError, FileErrorKind},
     std::{fmt, pin::Pin},
+    uuid::Uuid,
 };
 
 pub use memory::MemoryStorage;
@@ -36,6 +43,25 @@ pub trait Storage: Send + Sync {
     /// are hidden, those it is not allowed to read, and those whose paths are not
     /// [allowed](check_path). If it cannot look for others, that is an error.
     fn projects(&self) -> BoxFuture<'_, Result<Vec<String>, FileError>>;
+
+    /// The same for the directory at `directory` alone, without those in it. If there is no such
+    /// directory, there are none.
+    ///
+    /// A storage that can list one directory should do so. Otherwise, this looks through all of
+    /// [`projects`](Self::projects).
+    fn projects_in<'a>(
+        &'a self,
+        directory: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, FileError>> {
+        Box::pin(async move {
+            check_path(directory)?;
+            let is_in = |path: &String| {
+                let name = path.strip_prefix(directory).and_then(|rest| rest.strip_prefix('/'));
+                name.is_some_and(|name| !name.contains('/'))
+            };
+            Ok(self.projects().await?.into_iter().filter(is_in).collect())
+        })
+    }
 
     /// Reads the file at `path`, or gives `Ok(None)` if there is no such file. If the storage
     /// itself is gone, that is an error ([`FileErrorKind::Unavailable`]), here and in the other
@@ -128,6 +154,14 @@ pub fn check_path(path: &str) -> Result<(), FileError> {
     }
 }
 
+/// The directory of the project with this ID, where a catalog says which projects there are:
+/// `v1/projects/<id>`, with the ID as a UUID in lower case. Nothing else is in the path, so it
+/// stays the same when the project is renamed or moved to another folder. The project file is the
+/// one that is in this directory [itself](Storage::projects_in).
+pub fn project_directory(id: Uuid) -> String {
+    format!("v1/projects/{}", id.as_hyphenated())
+}
+
 /// Whether `path` is that of a project file.
 pub fn is_project(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -169,6 +203,15 @@ mod tests {
         assert_eq!(check_path(&"a".repeat(MAX_PATH_BYTES)), Ok(()));
         assert!(check_path(&"a/".repeat(MAX_PATH_BYTES / 2 + 1)[1..]).is_err());
         assert!(check_path(&"a".repeat(MAX_PATH_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn directories_of_projects() {
+        // Projects on disks are found by exactly this, so it cannot change.
+        let id = Uuid::from_u128(0x8A4B_2C1E_3D5F_4A6B_9C7D_0E1F_2A3B_4C5D);
+        let directory = project_directory(id);
+        assert_eq!(directory, "v1/projects/8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d");
+        assert_eq!(check_path(&directory), Ok(()));
     }
 
     #[test]

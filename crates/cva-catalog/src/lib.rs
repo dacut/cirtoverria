@@ -1,8 +1,8 @@
 //! The catalog of a shared server: its folders, its projects, and who was granted what on them.
 //!
 //! [`Catalog`] is the interface. It is asynchronous but needs no particular runtime.
-//! `cva-catalog-postgres` has the one for PostgreSQL. `docs/permissions.md` has the plan that this
-//! is a part of.
+//! `cva-catalog-postgres` has the one for PostgreSQL, and [`MemoryCatalog`] is for tests.
+//! `docs/permissions.md` has the plan that this is a part of.
 //!
 //! The storage only has what is in projects. Where a project is, what it is called, and who can
 //! use it are here, so a project can be renamed and moved without touching its files.
@@ -30,6 +30,7 @@
 //! folders into each other, are never both made, whoever makes them and from wherever. One of them
 //! then sees what the other did, and fails for that reason.
 
+mod memory;
 mod name;
 
 use {
@@ -43,11 +44,32 @@ use {
     uuid::Uuid,
 };
 
-pub use name::{MAX_NAME_BYTES, name_key};
+pub use {
+    memory::MemoryCatalog,
+    name::{MAX_NAME_BYTES, name_key},
+};
 
 /// The most folders that anything can be in, one inside the other. With this, a mistake in the
 /// data cannot make a check run forever.
 pub const MAX_DEPTH: usize = 32;
+
+/// The most bytes in the issuer of a group, and in its ID. A database has both in keys, and Amazon
+/// Aurora DSQL allows 1 KiB for all columns of a key together.
+pub const MAX_PRINCIPAL_BYTES: usize = 400;
+
+/// Fails if no grant can be for `principal`: a group needs an issuer and an ID of 1 to
+/// [`MAX_PRINCIPAL_BYTES`] each, without NUL.
+pub fn check_principal(principal: &Principal) -> Result<()> {
+    let Principal::Group { issuer, id } = principal else { return Ok(()) };
+    let is_valid =
+        |text: &str| !text.is_empty() && text.len() <= MAX_PRINCIPAL_BYTES && !text.contains('\0');
+    if is_valid(issuer) && is_valid(id) {
+        return Ok(());
+    }
+    let message =
+        format!("the issuer and the ID of a group need 1 to {MAX_PRINCIPAL_BYTES} bytes each");
+    Err(CatalogError::new(CatalogErrorKind::InvalidPrincipal, message))
+}
 
 /// What the methods of [`Catalog`] return, so that it can be used as `dyn Catalog`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

@@ -4,10 +4,10 @@
 //! nothing that they send says where something is in the storage, and a project can be at another
 //! place later without anything changing for them.
 //!
-//! There is no catalog yet that keeps IDs. So the server makes them up as it finds projects, and
-//! only keeps them in memory, until it stops. The paths are from the list of the storage, so they
-//! are spelled as the storage spells them. Then a project has one ID even where two spellings are
-//! the same file, as on macOS and Windows.
+//! Without a catalog, which keeps IDs, the server makes them up as it finds projects, and only
+//! keeps them in memory, until it stops. The paths are from the list of the storage, so they are
+//! spelled as the storage spells them. Then a project has one ID even where two spellings are the
+//! same file, as on macOS and Windows.
 //!
 //! A project that is gone keeps its ID, as it may be back: a checkout with Git or a disk that was
 //! unplugged looks the same as a deleted project. So this only grows, by a few hundred bytes for

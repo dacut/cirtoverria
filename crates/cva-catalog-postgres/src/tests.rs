@@ -7,7 +7,9 @@
 //!   credentials where the AWS SDK looks for them.
 //!
 //! Each test makes a schema of its own there, and removes it at the end if it passes. The tests
-//! are the same for both, and are left out unless they are asked for:
+//! are the same for both, and are left out unless they are asked for. Those that do not depend on
+//! the database are always run for the catalog in memory of `cva-catalog`, which has to do the
+//! same:
 //!
 //! ```text
 //! CVA_TEST_POSTGRES=... cargo test -p cva-catalog-postgres -- --include-ignored postgres
@@ -30,8 +32,8 @@ use {
     },
     cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role, UserId},
     cva_catalog::{
-        Actor, Catalog as _, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId,
-        ItemKind, MAX_DEPTH, NewItem, Result,
+        Actor, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId, ItemKind,
+        MAX_DEPTH, MemoryCatalog, NewItem, Result,
     },
     std::{
         cell::Cell,
@@ -72,7 +74,8 @@ impl Database {
 
     async fn prepared(catalog: PostgresCatalog) -> Self {
         let before = catalog.check().await.unwrap_err();
-        assert!(before.message.contains("updated"), "{before}");
+        // It says what to do, which is not so for tables that are newer than this.
+        assert!(before.message.contains("cva-admin tables"), "{before}");
         catalog.update_tables().await.unwrap();
         catalog.check().await.unwrap();
         Self(catalog)
@@ -129,6 +132,28 @@ on_each_database!(
     tables_of_others_can_change_meanwhile,
 );
 
+/// What does not depend on the database is also so for the catalog in memory, which tests of
+/// other crates use in its place.
+macro_rules! in_memory {
+    ($($test:ident),* $(,)?) => {
+        mod memory {
+            $(
+                #[tokio::test]
+                async fn $test() {
+                    super::$test(&super::MemoryCatalog::new()).await;
+                }
+            )*
+        }
+    };
+}
+
+in_memory!(
+    items_have_names_and_places,
+    the_trash_gives_up_names,
+    moves_keep_the_folders_a_tree,
+    grants_are_kept_and_recorded,
+);
+
 const ROOT: ItemId = ItemId::ROOT;
 
 fn id(number: u128) -> ItemId {
@@ -139,16 +164,11 @@ fn new(number: u128, kind: ItemKind, parent: ItemId, name: &str) -> NewItem {
     NewItem { id: id(number), kind, parent, name: name.to_owned() }
 }
 
-async fn folder(catalog: &PostgresCatalog, number: u128, parent: ItemId, name: &str) -> Result<()> {
+async fn folder(catalog: &dyn Catalog, number: u128, parent: ItemId, name: &str) -> Result<()> {
     catalog.create(&new(number, ItemKind::Folder, parent, name)).await
 }
 
-async fn project(
-    catalog: &PostgresCatalog,
-    number: u128,
-    parent: ItemId,
-    name: &str,
-) -> Result<()> {
+async fn project(catalog: &dyn Catalog, number: u128, parent: ItemId, name: &str) -> Result<()> {
     catalog.create(&new(number, ItemKind::Project, parent, name)).await
 }
 
@@ -157,7 +177,7 @@ fn kind<T>(result: Result<T>) -> Option<CatalogErrorKind> {
     result.err().map(|error| error.kind)
 }
 
-async fn names(catalog: &PostgresCatalog, folder: ItemId) -> Vec<String> {
+async fn names(catalog: &dyn Catalog, folder: ItemId) -> Vec<String> {
     catalog.children(folder).await.unwrap().into_iter().map(|item| item.name).collect()
 }
 
@@ -206,7 +226,7 @@ async fn tables_are_made_once(catalog: &PostgresCatalog) {
     assert!(PostgresCatalog::connect("postgres://localhost/none", "Not A Schema").is_err());
 }
 
-async fn items_have_names_and_places(catalog: &PostgresCatalog) {
+async fn items_have_names_and_places(catalog: &dyn Catalog) {
     let root = catalog.item(ROOT).await.unwrap().unwrap();
     assert_eq!((root.kind, root.parent, root.in_trash), (ItemKind::Folder, None, false));
     assert_eq!(names(catalog, ROOT).await, [""; 0]);
@@ -257,7 +277,7 @@ async fn items_have_names_and_places(catalog: &PostgresCatalog) {
     assert_eq!(kind(catalog.rename(id(99), "none").await), Some(NotFound));
 }
 
-async fn the_trash_gives_up_names(catalog: &PostgresCatalog) {
+async fn the_trash_gives_up_names(catalog: &dyn Catalog) {
     use CatalogErrorKind::*;
     folder(catalog, 1, ROOT, "old").await.unwrap();
     project(catalog, 2, id(1), "design").await.unwrap();
@@ -301,7 +321,7 @@ async fn the_trash_gives_up_names(catalog: &PostgresCatalog) {
     assert_eq!(names(catalog, id(1)).await, ["design"]);
 }
 
-async fn moves_keep_the_folders_a_tree(catalog: &PostgresCatalog) {
+async fn moves_keep_the_folders_a_tree(catalog: &dyn Catalog) {
     use CatalogErrorKind::*;
     folder(catalog, 1, ROOT, "a").await.unwrap();
     folder(catalog, 2, id(1), "b").await.unwrap();
@@ -351,7 +371,7 @@ async fn moves_keep_the_folders_a_tree(catalog: &PostgresCatalog) {
     assert_eq!(catalog.path(id(2)).await.unwrap().len(), MAX_DEPTH + 1);
 }
 
-async fn grants_are_kept_and_recorded(catalog: &PostgresCatalog) {
+async fn grants_are_kept_and_recorded(catalog: &dyn Catalog) {
     use CatalogErrorKind::*;
     folder(catalog, 1, ROOT, "team").await.unwrap();
     project(catalog, 2, id(1), "design").await.unwrap();

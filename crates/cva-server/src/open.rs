@@ -5,7 +5,8 @@ use {
         ServerOptions,
         api::project_info,
         error::ApiError,
-        ids::{ProjectIds, directory_of},
+        ids::directory_of,
+        known::{Known, catalog_id, catalog_project, no_such_project},
         project_storage::ProjectStorage,
         task::{self, Work},
     },
@@ -25,6 +26,7 @@ use {
         },
         time::Instant,
     },
+    uuid::Uuid,
 };
 
 /// The projects that are open. Each has a [task](task) that loads it, edits it, looks for changes
@@ -34,7 +36,7 @@ pub(crate) struct Projects(Arc<Shared>);
 
 pub(crate) struct Shared {
     storage: Arc<dyn Storage>,
-    ids: ProjectIds,
+    known: Known,
     pub(crate) options: ServerOptions,
 
     /// One for each project that can still be loaded at the same time.
@@ -49,6 +51,9 @@ pub(crate) struct Shared {
 struct Listed {
     project: OpenProject,
     last_joined: Instant,
+
+    /// The ID of the project in the catalog, if there is one.
+    id: Option<Uuid>,
 }
 
 #[derive(Clone)]
@@ -71,10 +76,15 @@ pub(crate) struct Revision {
 }
 
 impl Revision {
-    /// A revision of the project at `path`. Fails if there is more to say about it than
-    /// `max_bytes`.
-    pub(crate) fn new(live: LiveProject, path: &str, max_bytes: usize) -> Result<Self, ApiError> {
-        Ok(Self { info: project_info(&live, directory_of(path), max_bytes)?, live })
+    /// A revision of the project at `path`, which is called `name` if that is not the name of its
+    /// project file. Fails if there is more to say about it than `max_bytes`.
+    pub(crate) fn new(
+        live: LiveProject,
+        path: &str,
+        name: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<Self, ApiError> {
+        Ok(Self { info: project_info(&live, directory_of(path), name, max_bytes)?, live })
     }
 }
 
@@ -87,24 +97,36 @@ pub(crate) struct OpenProject {
 }
 
 impl Projects {
-    /// The projects that `ids` has IDs for can be opened.
-    pub(crate) fn new(storage: Arc<dyn Storage>, options: ServerOptions, ids: ProjectIds) -> Self {
+    /// The projects that `known` says there are can be opened.
+    pub(crate) fn new(storage: Arc<dyn Storage>, options: ServerOptions, known: Known) -> Self {
         let loading = Semaphore::new(options.limits.loading_projects);
         let editing = Semaphore::new(options.limits.editing_projects);
         let open = Mutex::default();
-        Self(Arc::new(Shared { storage, ids, options, loading, editing, open }))
+        Self(Arc::new(Shared { storage, known, options, loading, editing, open }))
     }
 
     /// Opens the project with this ID, or joins those who have it open.
     pub(crate) async fn open(&self, id: &str) -> Result<OpenProject, ApiError> {
-        // Only what the storage listed as a project has an ID, so nothing else can be asked for.
-        let missing = || ApiError::new(StatusCode::NOT_FOUND, "there is no such project");
-        let path = self.0.ids.path(id).ok_or_else(missing)?;
-        // A storage should not list anything else. If it does, that is still not asked for.
-        if check_path(&path).is_err() || !is_project(&path) {
-            return Err(missing());
-        }
-        let mut project = self.join(&path)?;
+        let mut project = match &self.0.known {
+            Known::Listed(ids) => {
+                // Only what the storage listed as a project has an ID, so nothing else can be
+                // asked for.
+                let path = ids.path(id).ok_or_else(no_such_project)?;
+                self.join(&path, None, None)?
+            }
+            Known::Cataloged(catalog) => {
+                let id = catalog_id(id).ok_or_else(no_such_project)?;
+                match self.joined(id) {
+                    Some(project) => project,
+                    // The catalog is only asked when the project is not open.
+                    None => {
+                        let (path, name) =
+                            catalog_project(&**catalog, &*self.0.storage, id).await?;
+                        self.join(&path, Some(id), Some(name.into()))?
+                    }
+                }
+            }
+        };
         let closed = |_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "the project was closed");
         let loaded = project.state.wait_for(|state| !matches!(state, State::Loading)).await;
         if let State::Failed(error) = &*loaded.map_err(closed)? {
@@ -118,8 +140,26 @@ impl Projects {
         self.0.editing.acquire().await.ok()
     }
 
-    /// Gives a project, which may still be loading, after starting its task if there is none.
-    fn join(&self, path: &str) -> Result<OpenProject, ApiError> {
+    /// Gives the project with this ID in the catalog, which may still be loading, if it is open.
+    fn joined(&self, id: Uuid) -> Option<OpenProject> {
+        let mut open = self.0.open();
+        let listed = open.values_mut().find(|listed| listed.id == Some(id))?;
+        listed.last_joined = Instant::now();
+        Some(listed.project.clone())
+    }
+
+    /// Gives the project at `path`, which may still be loading, after starting its task if there
+    /// is none. `id` and `name` are those that it has in the catalog, if there is one.
+    fn join(
+        &self,
+        path: &str,
+        id: Option<Uuid>,
+        name: Option<Arc<str>>,
+    ) -> Result<OpenProject, ApiError> {
+        // A storage should not list anything else. If it does, that is still not asked for.
+        if check_path(path).is_err() || !is_project(path) {
+            return Err(no_such_project());
+        }
         let mut open = self.0.open();
         if let Some(listed) = open.get_mut(path) {
             listed.last_joined = Instant::now();
@@ -135,9 +175,9 @@ impl Projects {
         let (sender, state) = watch::channel(State::Loading);
         let (works, received) = unbounded_channel();
         let project = OpenProject { path: path.into(), state, works };
-        let listed = Listed { project: project.clone(), last_joined: Instant::now() };
+        let listed = Listed { project: project.clone(), last_joined: Instant::now(), id };
         open.insert(path.to_owned(), listed);
-        let entry = Entry { shared: self.0.clone(), path: path.to_owned(), is_listed: true };
+        let entry = Entry { shared: self.0.clone(), path: path.to_owned(), name, is_listed: true };
         tokio::spawn(task::run(entry, sender, received));
         Ok(project)
     }
@@ -159,6 +199,9 @@ impl Shared {
 pub(crate) struct Entry {
     pub(crate) shared: Arc<Shared>,
     pub(crate) path: String,
+
+    /// What the project is called, if that is not the name of its project file.
+    pub(crate) name: Option<Arc<str>>,
 
     /// Whether it has not left yet. After that, the place can be another's.
     is_listed: bool,

@@ -5,8 +5,18 @@
 //!
 //! Projects are opened when somebody first asks for them and closed when nobody has for a while.
 //!
-//! Viewers know a project by an ID that the server makes up when it first lists the project. There
-//! is no catalog yet that keeps these, so they only last until the server stops.
+//! Viewers know a project by an ID. Without a catalog, the server makes one up when it first lists
+//! the project, and only keeps it until it stops.
+//!
+//! # With a catalog
+//!
+//! [`serve_with_catalog`] is for a server whose projects are in a [`Catalog`], which says what
+//! they are called and which folders they are in. Their IDs are those of the catalog, and stay the
+//! same for good. The storage then only has their files, each project in a directory for its ID
+//! ([`cva_storage::project_directory`]), and nothing else in it is a project.
+//!
+//! Nobody signs in yet. So the grants of the catalog are not looked at, and whoever can reach the
+//! server can see all its projects, as without a catalog.
 //!
 //! # Editing
 //!
@@ -57,6 +67,7 @@ mod editing;
 mod error;
 mod ids;
 mod item;
+mod known;
 mod listing;
 mod live_socket;
 mod load;
@@ -69,8 +80,8 @@ mod task;
 
 use {
     crate::{
-        connection::serve_connections, ids::ProjectIds, listing::Listing, open::Projects,
-        symbols::Symbols,
+        connection::serve_connections, ids::ProjectIds, known::Known, listing::Listing,
+        open::Projects, symbols::Symbols,
     },
     axum::{
         Router,
@@ -78,6 +89,7 @@ use {
         middleware,
         routing::{any, get},
     },
+    cva_catalog::Catalog,
     cva_kicad_project::DesignLimits,
     cva_storage::Storage,
     std::{path::PathBuf, sync::Arc, time::Duration},
@@ -120,7 +132,7 @@ pub struct ServerOptions {
 
     /// Whether projects can use schematics and symbol libraries outside of their own directories,
     /// anywhere in the storage. Saving a project then also changes such schematics. This is for a
-    /// server whose users can all change every project anyway.
+    /// server whose users can all change every project anyway. With a catalog, no project can.
     ///
     /// Without this, such files are refused, whether they are there or not. The directory of a
     /// project is the one that its project file is in, with all that is below, so a project at the
@@ -262,24 +274,53 @@ pub async fn serve(listener: TcpListener, storage: Arc<dyn Storage>, options: Se
     serve_connections(listener, connections, router(storage, options)).await;
 }
 
+/// The same for the projects of `catalog`, whose files are in `storage`. See
+/// [the crate](crate#with-a-catalog).
+pub async fn serve_with_catalog(
+    listener: TcpListener,
+    storage: Arc<dyn Storage>,
+    catalog: Arc<dyn Catalog>,
+    options: ServerOptions,
+) {
+    let connections = options.limits.connections;
+    let router = router_with_catalog(storage, catalog, options);
+    serve_connections(listener, connections, router).await;
+}
+
 /// What [`serve`] answers requests with. It has to run in a Tokio runtime with a clock. This does
 /// not see connections, so whoever uses it without [`serve`] has to limit those, and how long they
 /// last.
 pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
+    router_for(storage, options, Known::Listed(ProjectIds::default()))
+}
+
+/// What [`serve_with_catalog`] answers requests with, which is to it what [`router`] is to
+/// [`serve`].
+pub fn router_with_catalog(
+    storage: Arc<dyn Storage>,
+    catalog: Arc<dyn Catalog>,
+    mut options: ServerOptions,
+) -> Router {
+    // Each project only has its own directory. Otherwise, the grants on one would be for the files
+    // of all.
+    options.share_files = false;
+    router_for(storage, options, Known::Cataloged(catalog))
+}
+
+fn router_for(storage: Arc<dyn Storage>, options: ServerOptions, known: Known) -> Router {
     let hosts = options.hosts.clone().into();
     let web = options.web.clone();
     let viewers = Arc::new(Semaphore::new(options.limits.viewers));
     let command_room = Arc::new(Semaphore::new(options.limits.command_bytes));
     let (https, can_edit) = (options.https, options.editing.is_some());
-    let ids = ProjectIds::default();
-    let listing = Listing::new(storage.clone(), ids.clone());
+    let listing = Listing::new(storage.clone(), known.clone());
     let limits = options.limits;
     let symbols = Symbols::new(storage.clone(), &options);
     if can_edit && options.symbols.is_some() {
         let symbols = symbols.clone();
         tokio::spawn(async move { symbols.prepare().await });
     }
-    let projects = Projects::new(storage, options, ids);
+    let projects = Projects::new(storage, options, known);
     let server = Server {
         listing,
         projects,

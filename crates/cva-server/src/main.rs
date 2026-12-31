@@ -1,7 +1,8 @@
 //! `cva-server`: serves the KiCad projects in a directory.
 
 use {
-    cva_server::{RecoveryStore, ServerOptions, serve},
+    cva_catalog::Catalog,
+    cva_server::{RecoveryStore, ServerOptions, serve, serve_with_catalog},
     cva_storage_disk::DiskStorage,
     std::{
         env,
@@ -15,7 +16,8 @@ use {
 
 const USAGE: &str = "\
 Usage: cva-server [--listen ADDRESS:PORT] [--host NAME]... [--https] [--web DIRECTORY]
-                    [--edit DIRECTORY] [--symbols DIRECTORY] [--share-files] DIRECTORY
+                    [--edit DIRECTORY] [--symbols DIRECTORY] [--share-files]
+                    [--catalog URL [--schema NAME] [--dsql]] DIRECTORY
 
 Serves the KiCad projects in DIRECTORY to web viewers. Without --edit, files are only read.
 
@@ -37,6 +39,14 @@ Serves the KiCad projects in DIRECTORY to web viewers. Without --edit, files are
   --share-files          Lets projects use schematics and symbol libraries that are in DIRECTORY but
                          outside of their own directories. Whoever can add or edit a project can
                          then read those of all others, and change their schematics with --edit.
+  --catalog URL          The PostgreSQL database with the catalog of a shared server, such as
+                         postgres://user@host/database. Leave the password out of it: PGPASSWORD
+                         or ~/.pgpass can have it. The projects are then those of the catalog,
+                         which `cva-admin import` adds, and DIRECTORY only has their files. Nobody
+                         signs in yet, so the grants of the catalog are not looked at.
+  --schema NAME          The schema with the tables of the catalog (default: cirtoverria).
+  --dsql                 The catalog is in an Amazon Aurora DSQL cluster, which signs in with AWS
+                         credentials and no password.
 
 Symbolic links in DIRECTORY and in that of --symbols are treated as if they were not there.
 ";
@@ -49,7 +59,17 @@ struct Arguments {
     edit: Option<PathBuf>,
     symbols: Option<PathBuf>,
     share_files: bool,
+    catalog: Option<CatalogArguments>,
     directory: String,
+}
+
+/// Where the catalog is.
+struct CatalogArguments {
+    url: String,
+
+    /// The schema, if not the usual one.
+    schema: Option<String>,
+    dsql: bool,
 }
 
 /// Reads the arguments, or gives `None` if they ask for help.
@@ -57,6 +77,7 @@ fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Argum
     let mut listen = SocketAddr::from(([127, 0, 0, 1], 8017));
     let (mut hosts, mut https, mut share_files) = (Vec::new(), false, false);
     let (mut web, mut edit, mut symbols, mut directory) = (None, None, None, None);
+    let (mut catalog, mut schema, mut dsql) = (None, None, false);
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
         match argument.as_str() {
@@ -78,13 +99,37 @@ fn arguments(mut arguments: impl Iterator<Item = String>) -> Result<Option<Argum
             "--edit" => edit = Some(value()?.into()),
             "--symbols" => symbols = Some(value()?.into()),
             "--share-files" => share_files = true,
+            "--catalog" => catalog = Some(value()?),
+            "--schema" => schema = Some(value()?),
+            "--dsql" => dsql = true,
             option if option.starts_with('-') => return Err(format!("unknown option: {option}")),
             _ if directory.is_some() => return Err("only one directory can be served".to_owned()),
             _ => directory = Some(argument),
         }
     }
     let directory = directory.ok_or("no directory given")?;
-    Ok(Some(Arguments { listen, hosts, https, web, edit, symbols, share_files, directory }))
+    let catalog = match catalog {
+        Some(url) => Some(CatalogArguments { url, schema, dsql }),
+        None if schema.is_some() || dsql => {
+            return Err("--schema and --dsql are for a catalog, which needs --catalog".to_owned());
+        }
+        None => None,
+    };
+    // Each project of a catalog only has its own files, or the grants on one would be for all.
+    if catalog.is_some() && share_files {
+        return Err("with --catalog, projects cannot share files (--share-files)".to_owned());
+    }
+    Ok(Some(Arguments {
+        listen,
+        hosts,
+        https,
+        web,
+        edit,
+        symbols,
+        share_files,
+        catalog,
+        directory,
+    }))
 }
 
 /// An address as it is in the URLs that lead to it.
@@ -119,8 +164,31 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Connects to the catalog, and makes sure that its tables are those that this server knows.
+async fn connect(arguments: CatalogArguments) -> Result<Arc<dyn Catalog>, String> {
+    let CatalogArguments { url, schema, dsql } = arguments;
+    #[cfg(feature = "catalog")]
+    {
+        use cva_catalog_postgres::{DEFAULT_SCHEMA, PostgresCatalog};
+
+        let schema = schema.as_deref().unwrap_or(DEFAULT_SCHEMA);
+        let failed = |error| format!("the catalog: {error}");
+        let catalog = PostgresCatalog::connect_to(&url, schema, dsql).await.map_err(failed)?;
+        catalog.check().await.map_err(failed)?;
+        Ok(Arc::new(catalog))
+    }
+    #[cfg(not(feature = "catalog"))]
+    {
+        let _ = (url, schema, dsql);
+        let message = "this cva-server was built without catalogs: build it with the feature \
+                       `catalog`, or `dsql` for Amazon Aurora DSQL";
+        Err(message.to_owned())
+    }
+}
+
 async fn run(arguments: Arguments) -> Result<(), String> {
-    let Arguments { listen, hosts, https, web, edit, symbols, share_files, directory } = arguments;
+    let Arguments { listen, hosts, https, web, edit, symbols, share_files, catalog, directory } =
+        arguments;
     let storage = DiskStorage::new(&directory).map_err(|e| format!("{directory}: {e}"))?;
     let root = storage.root().display().to_string();
     // Otherwise every page would just be missing.
@@ -146,8 +214,20 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let failed = |error| format!("cannot listen on {listen}: {error}");
     let listener = TcpListener::bind(listen).await.map_err(failed)?;
     let address = listener.local_addr().map_err(failed)?;
-    println!("Serving the projects in {root} on http://{address}");
-    serve(listener, Arc::new(storage), options).await;
+    let Some(catalog) = catalog else {
+        println!("Serving the projects in {root} on http://{address}");
+        serve(listener, Arc::new(storage), options).await;
+        return Ok(());
+    };
+    let catalog = connect(catalog).await?;
+    println!(
+        "Serving the projects of the catalog, with their files in {root}, on http://{address}"
+    );
+    println!(
+        "Nobody signs in yet, so grants are not looked at: whoever can reach this server sees \
+         every project."
+    );
+    serve_with_catalog(listener, Arc::new(storage), catalog, options).await;
     Ok(())
 }
 
@@ -172,6 +252,12 @@ mod tests {
         assert_eq!((all.symbols, plain.symbols), (Some("e".into()), None));
         assert!(!all.https && read_all("--https a").https);
         assert!(!all.share_files && read_all("--share-files a").share_files);
+        assert!(all.catalog.is_none());
+        let cataloged = read_all("--catalog postgres://h/d --dsql a --schema s").catalog.unwrap();
+        assert_eq!((cataloged.url.as_str(), cataloged.dsql), ("postgres://h/d", true));
+        assert_eq!(cataloged.schema.as_deref(), Some("s"));
+        let usual = read_all("a --catalog postgres://h/d").catalog.unwrap();
+        assert!(usual.schema.is_none() && !usual.dsql);
         assert_eq!(read_all("--host [::2] a").hosts, ["[::2]"]);
         assert_eq!(host(all.listen.ip()), "[::]");
         assert_eq!(host(plain.listen.ip()), "127.0.0.1");
@@ -186,6 +272,10 @@ mod tests {
             "--port 1 designs",
             "a b",
             "--host a:1 b",
+            "--catalog",
+            "--schema s a",
+            "--dsql a",
+            "--catalog c --share-files a",
         ] {
             assert!(read(bad).is_err(), "{bad}");
         }
