@@ -25,9 +25,9 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 uuid.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 cva-protocol.workspace = true
 cva-server.workspace = true
 cva-storage-disk.workspace = true
 serde_json.workspace = true
 tower.workspace = true
-axum.workspace = true
