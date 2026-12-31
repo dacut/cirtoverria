@@ -139,6 +139,10 @@ async fn projects_are_added_from_directories() {
     // A directory that the storage is in has the files of every project.
     write(directory.join("top.kicad_pro"), "{}");
     run(&*catalog, &from(directory.clone())).await.unwrap_err();
+    // So does one in the storage that the directories of the projects are in.
+    write(storage.join("v1/stray.kicad_pro"), "{}");
+    run(&*catalog, &from(storage.join("v1"))).await.unwrap_err();
+    fs::remove_file(storage.join("v1/stray.kicad_pro")).unwrap();
     // An ID that has files already is not given others, and keeps its own.
     let again = import(&*catalog, &storage, &source, Some("new"), ItemId::ROOT, added.id).await;
     again.unwrap_err();

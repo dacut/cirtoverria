@@ -120,6 +120,8 @@ async fn copy(source: &DiskStorage, paths: &[String], project: &Dir) -> Result<(
 /// project has, and not a project without files. If the catalog refuses the project, its files
 /// are removed again. If the catalog does not say whether it has it, they are kept.
 ///
+/// This needs a Tokio runtime, as the storage that the files are read from does.
+///
 /// Gives what was copied, for people.
 pub async fn import(
     catalog: &dyn Catalog,
@@ -134,9 +136,13 @@ pub async fn import(
     // Without links, so that one directory is in the other if it is so by name.
     let source_at = fs::canonicalize(source).map_err(in_source)?;
     let storage_at = fs::canonicalize(storage).map_err(in_storage)?;
-    if storage_at.starts_with(&source_at) {
-        let message = "is in the directory of the project, so the files of every project in it \
-                       would become files of this one: put the project in a directory of its own";
+    let directory = project_directory(id.0);
+    let (above, own) = directory.rsplit_once('/').unwrap_or(("", &directory));
+    // Also if the source is in the storage, and the directories of the projects are in it.
+    if storage_at.join(above).starts_with(&source_at) {
+        let message = "has its projects in the directory of the project, so the files of every \
+                       one of them would become files of this one: put the project in a \
+                       directory of its own";
         return Err(format!("the storage {} {message}", storage.display()));
     }
 
@@ -161,8 +167,6 @@ pub async fn import(
     }
     let source_files = DiskStorage::new(&source_at).map_err(in_source)?;
 
-    let directory = project_directory(id.0);
-    let (above, own) = directory.rsplit_once('/').unwrap_or(("", &directory));
     let mut projects =
         Dir::open_ambient_dir(&storage_at, ambient_authority()).map_err(in_storage)?;
     for step in above.split('/').filter(|step| !step.is_empty()) {
@@ -191,12 +195,10 @@ pub async fn import(
             error.kind,
             CatalogErrorKind::Unavailable | CatalogErrorKind::Busy | CatalogErrorKind::Other
         );
-        let is_it = |item: &Item| {
-            item.kind == ItemKind::Project && item.parent == Some(folder) && item.name == name
-        };
         let now = if is_unknown { catalog.item(id).await } else { Ok(None) };
         match now {
-            Ok(Some(item)) if is_it(&item) => {}
+            // Nothing else has the ID. Somebody can have renamed or moved the project since.
+            Ok(Some(Item { kind: ItemKind::Project, .. })) => {}
             Ok(_) => {
                 remove();
                 return Err(failed(error));

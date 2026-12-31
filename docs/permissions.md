@@ -975,8 +975,8 @@ answer is that there is no such project.
 - **It copies through no links.** Those in the directory are left out. One that somebody puts in
   the place of a file or a directory while the command runs makes it fail, and does not get the
   files of another project copied.
-- **The storage cannot be in the directory that is added.** The new project would have the files
-  of every other one. So a project at the top of the directory that a server had so far has to be
+- **The projects of the storage cannot be in the directory that is added.** The new project would
+  have the files of every other one. So a project at the top of the directory that a server had so far has to be
   moved to a directory of its own first.
 - **A directory for the ID that is there already is left alone,** and the command fails.
 
