@@ -59,6 +59,10 @@ pub struct Status {
     /// Those of them that somebody else has changed where they are stored, so that saving would
     /// overwrite that.
     pub conflicts: Vec<String>,
+
+    /// The files with changes that are set aside: they were made to other files than those that
+    /// are stored now, and are not in what is shown.
+    pub set_aside: Vec<String>,
 }
 
 /// What is known of a drawing besides its scene.

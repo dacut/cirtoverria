@@ -75,8 +75,8 @@ pub(crate) async fn live(
         let message = "too many viewers are connected; try again later";
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, message));
     };
-    let path = parameters(query)?.project;
-    let project = server.projects.open(&path).await?;
+    let project = server.projects.open(&parameters(query)?.project).await?;
+    let path = project.path().to_owned();
     let max_bytes = if server.can_edit { MAX_COMMAND_BYTES } else { MAX_MESSAGE_BYTES };
     let upgrade = upgrade.max_message_size(max_bytes).max_frame_size(max_bytes);
     Ok(upgrade.on_upgrade(move |socket| async move {

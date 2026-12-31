@@ -19,6 +19,7 @@ use {
     cva_storage::{BoxFuture, MemoryStorage, Storage, StoredFile, Version, Written},
     futures_util::{SinkExt as _, StreamExt as _},
     std::{
+        collections::HashSet,
         fs,
         path::Path,
         sync::{
@@ -50,7 +51,7 @@ async fn requests() {
     let binary = ("binary/binary.kicad_pro", "binary");
     assert_eq!(projects, [("bad/bad.kicad_pro", "bad"), binary, (PROJECT, "demo")]);
 
-    let project: ProjectInfo = get(&server, &format!("/api/project?project={PROJECT}")).await;
+    let project: ProjectInfo = get(&server, &project_url(&server).await).await;
     assert_eq!((project.name.as_str(), project.position.revision), ("demo", 1));
     assert_eq!((project.drawings.len(), project.drawings[0].id.as_str()), (1, ROOT));
     assert_eq!(project.drawings[0].size, Some([297.0, 210.0]));
@@ -59,11 +60,58 @@ async fn requests() {
     assert_eq!((scene.items.len(), position), (WIRES, project.position));
 }
 
+/// A storage should only list projects at paths that it allows. If it lists another, the server
+/// does not ask for that, even where projects can use files outside of their directories.
+#[tokio::test]
+async fn projects_at_paths_that_are_not_allowed() {
+    const PATH: &str = "a/../demo/other.kicad_pro";
+    let storage = storage();
+    storage.insert(PATH, "{}");
+    let server = router(storage, ServerOptions { share_files: true, ..options() });
+    assert_eq!(get_error(&server, &url_of(&server, PATH).await).await.0, 404);
+    assert_eq!(get::<ProjectInfo>(&server, &project_url(&server).await).await.name, "demo");
+}
+
+/// A project is known by an ID that says nothing about where it is, and keeps it.
+#[tokio::test]
+async fn projects_keep_their_ids() {
+    let storage = storage();
+    let server = router(storage.clone(), options());
+    let list = async |server: &Router| -> Vec<ProjectEntry> { get(server, "/api/projects").await };
+    let first = list(&server).await;
+    let ids: HashSet<&str> = first.iter().map(|project| project.id.as_str()).collect();
+    assert_eq!(ids.len(), first.len());
+    // Nothing of the path is in it.
+    assert!(ids.iter().all(|id| !id.contains(['/', '.'])), "{ids:?}");
+    assert_eq!(list(&server).await, first);
+
+    // One that is gone for a while is the same project when it is back.
+    let id = project_id(&server).await;
+    let url = project_url(&server).await;
+    let project_file = storage.read(PROJECT, 100).await.unwrap().unwrap().contents;
+    storage.remove(PROJECT);
+    assert_eq!(list(&server).await.len(), first.len() - 1);
+    assert_eq!(get_error(&server, &url).await.0, 404);
+    storage.insert(PROJECT, project_file);
+    assert_eq!(project_id(&server).await, id);
+    assert_eq!(get::<ProjectInfo>(&server, &url).await.name, "demo");
+
+    // A new one gets an ID when it is listed, which is no other's.
+    storage.insert("demo/second.kicad_pro", "{}");
+    let second = id_of(&server, "demo/second.kicad_pro").await;
+    assert!(!ids.contains(second.as_str()));
+
+    // Another server knows none of these.
+    let other = router(storage, options());
+    assert_eq!(get_error(&other, &url).await, (404, "there is no such project".to_owned()));
+    assert_ne!(project_id(&other).await, id);
+}
+
 /// What many get is not compressed for each of them.
 #[tokio::test]
 async fn nothing_is_compressed() {
     let server = router(storage(), options());
-    let project = format!("project={PROJECT}");
+    let project = format!("project={}", project_id(&server).await);
     for path in
         ["projects", &format!("project?{project}"), &format!("scene?{project}&drawing={ROOT}")]
     {
@@ -83,13 +131,18 @@ async fn errors() {
         ("/", 404),
         ("/api/none", 404),
         ("/api/project", 400),
-        ("/api/project?project=../x.kicad_pro", 400),
-        ("/api/project?project=demo/demo.kicad_sch", 404),
-        ("/api/project?project=none.kicad_pro", 404),
-        ("/api/project?project=bad/bad.kicad_pro", 422),
-        ("/api/project?project=binary/binary.kicad_pro", 422),
-        ("/api/scene?project=demo/demo.kicad_pro", 400),
-        ("/api/scene?project=demo/demo.kicad_pro&drawing=none", 404),
+        // A project is only known by its ID, and not by where it is.
+        ("/api/project?project=demo/demo.kicad_pro", 404),
+        ("/api/project?project=", 404),
+        ("/api/project?project=00000000-0000-4000-8000-000000000000", 404),
+        ("/api/scene?project=00000000-0000-4000-8000-000000000000&drawing=none", 404),
+        (&url_of(&server, "bad/bad.kicad_pro").await, 422),
+        (&url_of(&server, "binary/binary.kicad_pro").await, 422),
+        (&project_url(&server).await.replace("/project?", "/scene?"), 400),
+        (
+            &format!("{}&drawing=none", project_url(&server).await.replace("/project?", "/scene?")),
+            404,
+        ),
     ] {
         let (actual, message) = get_error(&server, path).await;
         assert_eq!(actual, status, "{path}: {message}");
@@ -97,7 +150,7 @@ async fn errors() {
     }
 
     // Those that never get to what they are for say why in the same way.
-    let live = format!("/api/live?project={PROJECT}");
+    let live = project_url(&server).await.replace("/project?", "/live?");
     assert!(!get_error(&server, &live).await.1.is_empty());
     let post = Request::post("/api/session").header("host", "localhost").body(Body::empty());
     let response = server.clone().oneshot(post.unwrap()).await.unwrap();
@@ -156,7 +209,7 @@ async fn web_viewer() {
 async fn repaired_projects() {
     let storage = storage();
     let server = router(storage.clone(), options());
-    let path = "/api/project?project=bad/bad.kicad_pro";
+    let path = &url_of(&server, "bad/bad.kicad_pro").await;
     assert_eq!(get_error(&server, path).await.0, 422);
     storage.insert("bad/bad.kicad_pro", "{}");
     let project: ProjectInfo = get(&server, path).await;
@@ -165,33 +218,35 @@ async fn repaired_projects() {
 
 #[tokio::test]
 async fn limits() {
-    let path = format!("/api/project?project={PROJECT}");
-    let limited = |change: fn(&mut ServerOptions)| {
+    let limited = async |change: fn(&mut ServerOptions)| {
         let mut options = options();
         change(&mut options);
-        router(storage(), options)
+        let server = router(storage(), options);
+        let path = project_url(&server).await;
+        (server, path)
     };
-    let bytes = limited(|options| options.limits.project_bytes = 1_000);
+    let (bytes, path) = limited(|options| options.limits.project_bytes = 1_000).await;
     assert_eq!(get_error(&bytes, &path).await.0, 413);
-    let files = limited(|options| options.limits.project_files = 1);
+    let (files, path) = limited(|options| options.limits.project_files = 1).await;
     assert_eq!(get_error(&files, &path).await.0, 413);
-    let design = limited(|options| {
+    let (design, path) = limited(|options| {
         options.limits.design = DesignLimits { bytes: 1_000, ..options.limits.design }
-    });
+    })
+    .await;
     assert_eq!(get_error(&design, &path).await.0, 413);
-    let memory = limited(|options| options.limits.design.memory = 10_000);
+    let (memory, path) = limited(|options| options.limits.design.memory = 10_000).await;
     assert_eq!(get_error(&memory, &path).await.0, 413);
-    let drawing = limited(|options| options.limits.drawing_bytes = 1_000);
+    let (drawing, path) = limited(|options| options.limits.drawing_bytes = 1_000).await;
     let (status, message) = get_error(&drawing, &path).await;
     assert_eq!(status, 413);
     assert!(message.contains("1000 bytes of memory"), "{message}");
 
     // Even if the names are short enough as they are, they can be too long as JSON.
-    let info = limited(|options| options.limits.info_bytes = 100);
+    let (info, path) = limited(|options| options.limits.info_bytes = 100).await;
     let (status, message) = get_error(&info, &path).await;
     assert_eq!(status, 413);
     assert!(message.contains("100 bytes"), "{message}");
-    let info = limited(|options| options.limits.info_bytes = 1_000);
+    let (info, path) = limited(|options| options.limits.info_bytes = 1_000).await;
     assert_eq!(get::<ProjectInfo>(&info, &path).await.drawings.len(), 1);
 
     // Projects make room for others once nobody looks at them.
@@ -201,8 +256,9 @@ async fn limits() {
     options.limits.open_projects = 1;
     options.idle_time = Duration::from_millis(50);
     let server = router(storage, options);
+    let path = project_url(&server).await;
     let first: ProjectInfo = get(&server, &path).await;
-    let other = "/api/project?project=other.kicad_pro";
+    let other = &url_of(&server, "other.kicad_pro").await;
     assert_eq!(get_error(&server, other).await.0, 503);
     let wait = async {
         while request(&server, other, "localhost").await.status() != StatusCode::OK {
@@ -272,7 +328,7 @@ async fn receive_project(server: &Router, socket: &mut Socket) -> ProjectInfo {
         ServerMessage::Project(position) => position,
         other => panic!("{other:?}"),
     };
-    let project: ProjectInfo = get(server, &format!("/api/project?project={PROJECT}")).await;
+    let project: ProjectInfo = get(server, &project_url(server).await).await;
     assert_eq!(project.position.instance, position.instance);
     assert!(project.position.revision >= position.revision);
     project
@@ -522,8 +578,8 @@ async fn files_that_change_while_waiting() {
     watch(&mut socket, &position).await;
 
     let slow = tokio::spawn({
-        let server = server.clone();
-        async move { get::<ProjectInfo>(&server, "/api/project?project=slow.kicad_pro").await }
+        let (server, slow) = (server.clone(), url_of(&server, "slow.kicad_pro").await);
+        async move { get::<ProjectInfo>(&server, &slow).await }
     });
     sleep(interval * 5).await;
     let mut ends = [10; WIRES];
@@ -874,7 +930,9 @@ async fn following_a_board() {
     let [sheet, info] = &project.drawings[..] else { panic!("{project:?}") };
     assert_eq!((sheet.id.as_str(), &info.kind), (ROOT, &DrawingKind::Board));
     let (id, name, file) = (info.id.as_str(), info.name.as_str(), info.file.as_str());
-    assert_eq!((id, name, file, info.size), (BOARD, "demo", BOARD, Some([420.0, 297.0])));
+    // The file is named from the directory of the project.
+    let expected = (BOARD, "demo", "demo.kicad_pcb", Some([420.0, 297.0]));
+    assert_eq!((id, name, file, info.size), expected);
     assert_eq!((project.problems.len(), project.error), (0, None));
 
     let (mut scene, position) = get_scene_of(&server, BOARD).await;
@@ -940,7 +998,6 @@ async fn boards_are_kept() {
 /// Whatever is wrong with a board, the schematic can be seen.
 #[tokio::test]
 async fn broken_boards() {
-    let path = format!("/api/project?project={PROJECT}");
     let good = board(&[10; WIRES], "");
     // It takes more to draw this than the schematic.
     let long = board(&[10; WIRES], &"text".repeat(2_000));
@@ -958,7 +1015,7 @@ async fn broken_boards() {
         let storage = storage();
         storage.insert(BOARD, contents);
         let server = router(storage, options);
-        let project: ProjectInfo = get(&server, &path).await;
+        let project: ProjectInfo = get(&server, &project_url(&server).await).await;
         assert_eq!((project.drawings.len(), &project.error), (2, &None));
         assert_eq!(project.drawings[1].size.is_none(), expected.is_some(), "{project:?}");
         assert_eq!(project.problems.len(), usize::from(expected.is_some()), "{project:?}");
@@ -978,21 +1035,22 @@ async fn broken_boards() {
     storage_with_both.insert(BOARD, good.as_str());
     for storage in [storage(), storage_with_both] {
         let drawings = 1 + usize::from(storage.version(BOARD).await.unwrap().is_some());
-        let project: ProjectInfo = get(&router(storage, few_files.clone()), &path).await;
+        let server = router(storage, few_files.clone());
+        let project: ProjectInfo = get(&server, &project_url(&server).await).await;
         assert_eq!((project.drawings.len(), project.problems.len()), (drawings, 0));
     }
 
     let storage = storage();
     storage.insert(BOARD, good);
     let unreadable = BadStorage { storage, unreadable: BOARD, ..BadStorage::default() };
-    let project: ProjectInfo = get(&router(Arc::new(unreadable), options()), &path).await;
+    let server = router(Arc::new(unreadable), options());
+    let project: ProjectInfo = get(&server, &project_url(&server).await).await;
     assert_eq!((project.drawings.len(), project.problems.len()), (2, 1), "{project:?}");
 }
 
 /// A project needs no schematic if it has a board, unless its project file says that it has one.
 #[tokio::test]
 async fn only_a_board() {
-    let path = format!("/api/project?project={PROJECT}");
     let sheet = r#"{"uuid": "00000000-0000-0000-0000-000000000001", "name": "a",
         "filename": "demo.kicad_sch"}"#;
     let listed = format!(r#"{{"schematic": {{"top_level_sheets": [{sheet}]}}}}"#);
@@ -1009,7 +1067,8 @@ async fn only_a_board() {
         if let Some(board) = board {
             storage.insert(BOARD, board);
         }
-        let project: ProjectInfo = get(&router(storage, options()), &path).await;
+        let server = router(storage, options());
+        let project: ProjectInfo = get(&server, &project_url(&server).await).await;
         assert_eq!(project.drawings.len(), drawings, "{project:?}");
         assert_eq!(project.problems.len(), problems, "{project:?}");
     }
@@ -1025,7 +1084,7 @@ async fn schematic_with_the_name_of_the_board() {
     storage.insert(PROJECT, project);
     storage.insert(BOARD, schematic(&[10; WIRES]));
     let server = router(storage, options());
-    let project: ProjectInfo = get(&server, &format!("/api/project?project={PROJECT}")).await;
+    let project: ProjectInfo = get(&server, &project_url(&server).await).await;
     let [drawing] = &project.drawings[..] else { panic!("{project:?}") };
     assert!(drawing.id == BOARD && matches!(drawing.kind, DrawingKind::Sheet { .. }));
     assert_eq!(project.problems, [""; 0]);

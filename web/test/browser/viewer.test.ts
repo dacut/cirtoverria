@@ -27,7 +27,7 @@ import {
   placeInDrawing,
   schematic,
 } from "../kicad-files.ts";
-import type { ProjectInfo } from "../../src/protocol.ts";
+import type { ProjectEntry, ProjectInfo } from "../../src/protocol.ts";
 
 const web = join(import.meta.dirname, "../..");
 const program = process.env["CIRTOVERRIA_SERVER"] ?? join(web, "../target/debug/cva-server");
@@ -51,17 +51,36 @@ let page: Page;
 let errors: string[];
 /** Whether the test took the server away from the page, and it is not back yet. */
 let isServerAway: boolean;
+/** Whether the test started the server again, so that it has other IDs for projects than the page. */
+let isServerNew: boolean;
 let screenshots: number;
 
 function write(file: string, contents: string) {
   writeFileSync(join(directory, "demo", file), contents);
 }
 
+const PROJECT = "demo/demo.kicad_pro";
+
+/** What the server knows the project by, which is something else each time that it is started. */
+async function projectId(): Promise<string> {
+  const projects = (await (await fetch(`${address}/api/projects`)).json()) as ProjectEntry[];
+  const found = projects.find(({ path }) => path === PROJECT);
+  assert.ok(found, "the server does not list the project");
+  return found.id;
+}
+
+/** The address of the page of the project, as the list of projects links to it. */
+async function pageOf(drawing?: string): Promise<string> {
+  const parameters = new URLSearchParams({ project: await projectId(), at: PROJECT });
+  if (drawing !== undefined) parameters.set("drawing", drawing);
+  return `${address}/?${parameters}`;
+}
+
 /** Waits until the server has these kinds of drawings, as it can have those of another test. */
 async function expectDrawings(expected: string) {
   let kinds = "";
   for (let tries = 0; tries < 100; tries++) {
-    const response = await fetch(`${address}/api/project?project=demo/demo.kicad_pro`);
+    const response = await fetch(`${address}/api/project?project=${await projectId()}`);
     const { drawings = [] } = (await response.json()) as Partial<ProjectInfo>;
     kinds = drawings.map(({ kind }) => kind).join(" ");
     if (kinds === expected) return;
@@ -103,8 +122,9 @@ async function loseServer() {
   await page.locator(".connection.live").waitFor({ state: "hidden" });
 }
 
-async function returnServer() {
-  await serve();
+async function returnServer(isEditable = false) {
+  isServerNew = true;
+  await serve(isEditable);
   // By the time that the page answers, it has told what failed before.
   await page.evaluate(() => null);
   isServerAway = false;
@@ -146,13 +166,18 @@ beforeEach(async () => {
   page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
   errors = [];
   isServerAway = false;
+  isServerNew = false;
   screenshots = 0;
   page.on("pageerror", (error) => errors.push(String(error)));
   // Refusals of the content policy are only told here.
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     // These are only expected while there is no server.
-    if (!(isServerAway && isFailedConnection(message.text()))) errors.push(message.text());
+    if (isServerAway && isFailedConnection(message.text())) return;
+    // A server that was started again does not know the project by the ID that the page has. The
+    // page then finds out what it is called now.
+    if (isServerNew && /status of 404/.test(message.text())) return;
+    errors.push(message.text());
   });
 });
 
@@ -161,7 +186,7 @@ afterEach(async () => {
 });
 
 async function open() {
-  await page.goto(`${address}/?project=demo/demo.kicad_pro`);
+  await page.goto(await pageOf());
   await page.locator(".message").waitFor({ state: "hidden" });
 }
 
@@ -377,8 +402,10 @@ test("a drawing can arrive before the project lists it", async () => {
   const isReleased = new Promise<void>((resolve) => (release = resolve));
   let answers = 0;
   await page.route("**/api/project?*", async (route) => {
-    const isFirst = answers++ === 0;
     const response = await route.fetch();
+    // The server was started again, and does not know the project by the ID from before.
+    if (!response.ok()) return route.fulfill({ response });
+    const isFirst = answers++ === 0;
     const info = await response.json();
     if (isFirst) {
       info.drawings = info.drawings.filter(({ kind }: { kind: string }) => kind !== "board");
@@ -480,6 +507,7 @@ test("the page connects again after the server was away", async () => {
   await page.locator(".connection.live").waitFor();
   // Until now, it can be the drawing of another test.
   await expectColor(100, 50, RED);
+  const before = await projectId();
   await loseServer();
   // The first of these is soon followed by the second.
   await page
@@ -492,13 +520,19 @@ test("the page connects again after the server was away", async () => {
   await page.locator(".connection.live").waitFor();
   await expectColor(100, 80, RED);
   await page.getByText("Child <b>").waitFor({ state: "hidden" });
+  // The server has given the project another ID, and the address of the page says which.
+  const id = await projectId();
+  assert.notEqual(id, before);
+  assert.equal(new URL(page.url()).searchParams.get("project"), id);
   expectNoErrors();
 });
 
 test("problems are shown", async () => {
-  await page.goto(`${address}/?project=demo/none.kicad_pro`);
+  // An ID that the server does not know, and nothing that says where the project is.
+  await page.goto(`${address}/?project=none`);
+  await page.getByText("The server has no such project.").waitFor();
   await page.getByText("Trying again.").waitFor();
-  await page.goto(`${address}/?project=demo/demo.kicad_pro&drawing=none`);
+  await page.goto(await pageOf("none"));
   await page.getByText("This drawing is not in the project.").waitFor();
 
   write("demo.kicad_sch", schematic(1, 50, child.replace("child.kicad_sch", "none.kicad_sch")));
@@ -739,12 +773,62 @@ test("conflicts are for the user to decide", () =>
     write("demo.kicad_sch", schematic(1, 150, child));
     const conflict = page.locator(".conflicts");
     await conflict.waitFor();
-    assert.match(await conflict.innerText(), /demo\/demo\.kicad_sch/);
+    // Files are named from the directory of the project.
+    assert.match(await conflict.innerText(), /changed demo\.kicad_sch/);
     await page.getByRole("button", { name: "Save the project" }).click();
     await page.getByText("somebody else has changed these files").waitFor();
     assert.ok(read().includes("(xy 20 150)"));
     await conflict.getByRole("button", { name: "Save, and lose" }).click();
     await conflict.waitFor({ state: "hidden" });
     assert.match(read(), /\(xy 20 75\.4\)/);
+    expectNoErrors();
+  }));
+
+test("changes are set aside if the files are others when the server is back", () =>
+  withEditing(async () => {
+    await open();
+    const notice = page.locator(".set-aside");
+    /** Moves the wire, and has somebody else move it while the server is away. */
+    const loseChanges = async (from: number, to: number, others: number) => {
+      await drag([100, from], [100, to]);
+      await expectColor(100, to, SELECTED);
+      await page.keyboard.press("Escape");
+      await loseServer();
+      write("demo.kicad_sch", schematic(1, others, child));
+      await returnServer(true);
+      await notice.waitFor();
+      // What is shown is what is stored.
+      await expectColor(100, others, RED);
+      await expectColor(100, to, PAGE);
+    };
+
+    await loseChanges(50, 75.4, 150);
+    // Files are named from the directory of the project. The text is said aloud, and the buttons
+    // are named by what they do.
+    assert.match(
+      await notice.ariaSnapshot(),
+      /status[^]*Changes to demo\.kicad_sch[^]*button "Restore [^]*button "Discard /,
+    );
+    assert.equal(await save().isDisabled(), true);
+    // Nothing can be edited until somebody has answered.
+    await drag([100, 150], [100, 175.4]);
+    await page.getByText("That did not work: nothing can be changed").waitFor();
+    await page.keyboard.press("Escape");
+    page.once("dialog", (dialog) => void dialog.accept());
+    await notice.getByRole("button", { name: "Discard" }).click();
+    await notice.waitFor({ state: "hidden" });
+    await expectColor(100, 150, RED);
+    assert.equal(await save().isDisabled(), true);
+
+    // By 20 steps of the grid again.
+    await loseChanges(150, 175.4, 50);
+    // With the keyboard alone. The focus then goes to the drawing, not to nothing.
+    await notice.getByRole("button", { name: "Restore" }).focus();
+    await page.keyboard.press("Enter");
+    await notice.waitFor({ state: "hidden" });
+    await page.locator(".conflicts").waitFor();
+    await expectColor(100, 175.4, RED);
+    assert.equal(await save().isEnabled(), true);
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "CANVAS");
     expectNoErrors();
   }));

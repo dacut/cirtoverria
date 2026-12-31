@@ -32,6 +32,11 @@ const MAX_USELESS = 3;
  */
 const SIGN_OF_LIFE = 30_000;
 
+/** What to say if the server has no project with the ID that the page has. */
+export const UNKNOWN_PROJECT =
+  "The server has no such project. If the server was started again, open the project from the " +
+  "list of projects.";
+
 /** How many drawings to keep, so that they are shown at once when the user goes back. */
 const KEPT_DRAWINGS = 8;
 
@@ -127,6 +132,13 @@ export interface ProjectEvents {
 
   /** The drawing that was asked for could not be loaded. */
   drawingProblem(id: string, problem: string): void;
+
+  /**
+   * The server has no project with the ID. This comes after {@link connection} says so, each time
+   * before the server is asked again. Whoever knows what the server calls the project by now can
+   * {@link ProjectClient.moveTo | go on} with that.
+   */
+  unknown(): void;
 }
 
 /** A command without an answer. */
@@ -143,7 +155,8 @@ interface KeptDrawing {
 
 /** Follows a project and one of its drawings, and connects again whenever that is needed. */
 export class ProjectClient {
-  private readonly path: string;
+  /** The ID of the project. */
+  private project: string;
   private readonly events: ProjectEvents;
   private readonly network: Network;
 
@@ -163,6 +176,8 @@ export class ProjectClient {
   private current: string | null = null;
   private socket: WebSocket | null = null;
   private delay = FIRST_DELAY;
+  /** Counts the times that it connects, as only the last one counts. */
+  private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private signs: ReturnType<typeof setInterval> | undefined;
   private isClosed = false;
@@ -180,10 +195,13 @@ export class ProjectClient {
   /** How many scenes of the drawing in a row could not be followed either. */
   private useless = 0;
 
-  /** With the same `author` as before, the user can still undo what they did before. */
-  constructor(path: string, events: ProjectEvents, author = randomId(), network = BROWSER) {
+  /**
+   * Follows the project with the ID `project`. With the same `author` as before, the user can still
+   * undo what they did before.
+   */
+  constructor(project: string, events: ProjectEvents, author = randomId(), network = BROWSER) {
     this.author = author;
-    this.path = path;
+    this.project = project;
     this.events = events;
     this.network = network;
     events.connection(false, null);
@@ -238,7 +256,7 @@ export class ProjectClient {
   /** What there is to know about an item, or `null` if it is not there. */
   async item(drawing: string, item: string): Promise<ItemInfo | null> {
     try {
-      const parameters = { project: this.path, drawing, item };
+      const parameters = { project: this.project, drawing, item };
       const response = await request(this.network, "/api/item", parameters);
       return (await response.json()) as ItemInfo;
     } catch (error) {
@@ -249,15 +267,30 @@ export class ProjectClient {
 
   /** The symbols that fit best to what the user typed. */
   async symbols(search: string): Promise<SymbolInfo[]> {
-    const parameters = { project: this.path, search };
+    const parameters = { project: this.project, search };
     return (await (await request(this.network, "/api/symbols", parameters)).json()) as SymbolInfo[];
   }
 
   /** What an item would look like. */
   async preview(item: NewItem): Promise<Scene> {
-    const parameters = { project: this.path, item: JSON.stringify(item) };
+    const parameters = { project: this.project, item: JSON.stringify(item) };
     const response = await request(this.network, "/api/preview", parameters);
     return decodeScene(new Uint8Array(await response.arrayBuffer()));
+  }
+
+  /**
+   * Goes on with another ID for the same project. A server without a catalog gives a project a new
+   * one each time that it starts. Commands without an answer are sent again, as after any lost
+   * connection.
+   */
+  moveTo(project: string) {
+    if (this.isClosed || project === this.project) return;
+    this.project = project;
+    // A connection is to the project with the old ID, which the server knows, so it is left alone.
+    if (this.socket) return;
+    clearTimeout(this.timer);
+    this.delay = FIRST_DELAY;
+    void this.connect();
   }
 
   close() {
@@ -271,19 +304,26 @@ export class ProjectClient {
   }
 
   private async connect() {
+    const attempt = ++this.attempt;
+    const isOutdated = () => this.isClosed || attempt !== this.attempt;
     try {
       const { permissions } = await fetchSession(this.network);
       // Unlike this, a WebSocket would not say why it failed.
       const info = await this.fetchInfo();
-      if (this.isClosed) return;
+      if (isOutdated()) return;
       this.events.permissions(permissions);
       this.showInfo(info);
     } catch (error) {
-      this.connectLater(messageOf(error));
+      if (isOutdated()) return;
+      // A server without a catalog only knows the ID until it stops. The project can also be gone
+      // for now, and then the ID is good again once it is back.
+      const isUnknown = error instanceof ServerError && error.status === 404;
+      this.connectLater(isUnknown ? UNKNOWN_PROJECT : messageOf(error));
+      if (isUnknown) this.events.unknown();
       return;
     }
 
-    const query = new URLSearchParams({ project: this.path });
+    const query = new URLSearchParams({ project: this.project });
     const socket = this.network.connect(`/api/live?${query}`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
@@ -367,7 +407,7 @@ export class ProjectClient {
   }
 
   private async fetchInfo(): Promise<ProjectInfo> {
-    const response = await request(this.network, "/api/project", { project: this.path });
+    const response = await request(this.network, "/api/project", { project: this.project });
     return (await response.json()) as ProjectInfo;
   }
 
@@ -467,7 +507,7 @@ export class ProjectClient {
     }
     this.triesAgain = false;
     try {
-      const parameters = { project: this.path, drawing: id };
+      const parameters = { project: this.project, drawing: id };
       const response = await request(this.network, "/api/scene", parameters);
       // An answer that is not read to its end keeps its connection, and browsers only have a few.
       const body = await response.arrayBuffer();

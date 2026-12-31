@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
-import { type Network, ProjectClient, fetchProjects, randomId } from "../src/client.ts";
+import {
+  type Network,
+  ProjectClient,
+  UNKNOWN_PROJECT,
+  fetchProjects,
+  randomId,
+} from "../src/client.ts";
 import {
   type ClientMessage,
   PROTOCOL_VERSION,
@@ -16,7 +22,9 @@ function example(name: string): Uint8Array<ArrayBuffer> {
   return new Uint8Array(Buffer.from(readFileSync(file, "utf8").replaceAll(/\s/g, ""), "hex"));
 }
 
-const PROJECT = "demo/demo.kicad_pro";
+/** The ID of the project. */
+const PROJECT = "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d";
+const LISTED = { id: PROJECT, path: "demo/demo.kicad_pro", name: "demo" };
 const INSTANCE = "a6498aff-3f2e-46ca-b23f-1e271db5243b";
 const OTHER_INSTANCE = "0b2f6a52-52a1-4a0e-a2f4-3c4d1d4f6a10";
 
@@ -30,17 +38,22 @@ function info(revision: number, ...ids: string[]): ProjectInfo {
     page: "1",
     parent: null,
   }));
-  const rest = { error: null, problems: [], unsaved: [], conflicts: [] };
+  const rest = { error: null, problems: [], unsaved: [], conflicts: [], setAside: [] };
   return { instance: INSTANCE, revision, name: "demo", ...rest, drawings };
 }
 
 class FakeSocket {
+  readonly url: string;
   readyState = 0;
   binaryType = "";
   readonly sent: ClientMessage[] = [];
   onopen = () => {};
   onclose = () => {};
   onmessage = (_: { data: string | ArrayBuffer }) => {};
+
+  constructor(url = "") {
+    this.url = url;
+  }
 
   open() {
     this.readyState = 1;
@@ -75,6 +88,8 @@ function headersOf(instance: string, revision: number): Record<string, string> {
 class FakeServer implements Network {
   version = PROTOCOL_VERSION;
   isDown = false;
+  /** The ID that it knows the project by. It is another one after it was started again. */
+  id = PROJECT;
   project = info(1, "a", "b");
   revision = 1;
   sceneError: string | null = null;
@@ -102,13 +117,18 @@ class FakeServer implements Network {
     if (path.startsWith("/api/symbols")) {
       return Response.json([{ library: "L", name: "R", description: "", units: 1 }]);
     }
-    if (path.startsWith("/api/projects")) return Response.json([{ path: PROJECT, name: "demo" }]);
-    if (path.startsWith("/api/project?")) return Response.json(this.project);
+    if (path.startsWith("/api/projects")) return Response.json([LISTED]);
+    if (path.startsWith("/api/project?")) {
+      if (path !== `/api/project?project=${this.id}`) {
+        return Response.json({ error: "there is no such project" }, { status: 404 });
+      }
+      return Response.json(this.project);
+    }
     if (this.sceneError) return Response.json({ error: this.sceneError }, { status: 503 });
     return new Response(example("before"), { headers: this.position() });
   }
-  connect(): WebSocket {
-    const socket = new FakeSocket();
+  connect(path: string): WebSocket {
+    const socket = new FakeSocket(path);
     this.sockets.push(socket);
     return socket as unknown as WebSocket;
   }
@@ -148,6 +168,8 @@ async function settle() {
 }
 
 interface Seen {
+  /** How often the server did not know the project. */
+  unknown: number;
   projects: number;
   drawings: [string, Scene | null][];
   connections: [boolean, string | null][];
@@ -156,7 +178,7 @@ interface Seen {
 
 function start(context: TestContext, server: FakeServer) {
   context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const seen: Seen = { projects: 0, drawings: [], connections: [], problems: [] };
+  const seen: Seen = { unknown: 0, projects: 0, drawings: [], connections: [], problems: [] };
   const events = {
     permissions: (permissions: readonly string[]) => assert.deepEqual(permissions, ["view"]),
     project: () => void seen.projects++,
@@ -164,6 +186,7 @@ function start(context: TestContext, server: FakeServer) {
     connection: (isLive: boolean, problem: string | null) =>
       void seen.connections.push([isLive, problem]),
     drawingProblem: (_: string, problem: string) => void seen.problems.push(problem),
+    unknown: () => void seen.unknown++,
   };
   const client = new ProjectClient(PROJECT, events, "me", server);
   // A test that fails may leave it busy.
@@ -424,6 +447,52 @@ test("a lost connection is made again", async (context) => {
   assert.equal(server.sockets.length, 2);
 });
 
+test("a project goes on with the ID that the server gives it after it was started again", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  server.socket.open();
+  let done = 0;
+  void client.run({ type: "undo" }).then(() => done++);
+  const [sent] = server.socket.sent.filter(({ type }) => type === "command");
+
+  const other = "0b2f6a52-52a1-4a0e-a2f4-3c4d1d4f6a10";
+  server.id = other;
+  server.socket.close();
+  context.mock.timers.tick(625);
+  await settle();
+  assert.deepEqual(seen.connections.at(-1), [false, UNKNOWN_PROJECT]);
+  assert.equal(seen.unknown, 1);
+  // No connection is tried for a project that is not there, but the server is asked again: the
+  // project can also have been gone, and then the ID is good again once it is back.
+  context.mock.timers.tick(1_250);
+  await settle();
+  assert.deepEqual([server.sockets.length, seen.unknown], [1, 2]);
+
+  // Without waiting any longer.
+  client.moveTo(other);
+  await settle();
+  assert.equal(server.sockets.length, 2);
+  assert.ok(server.socket.url.includes(other), server.socket.url);
+  server.socket.open();
+  assert.deepEqual(seen.connections.at(-1), [true, null]);
+  // What was not answered is asked again.
+  assert.deepEqual(
+    server.socket.sent.filter(({ type }) => type === "command"),
+    [sent],
+  );
+  server.socket.tell({ type: "done", id: (sent as { id: string }).id, revision: 2 });
+  await settle();
+  assert.equal(done, 1);
+
+  // Nothing that was on its way for the old ID comes in between.
+  context.mock.timers.tick(60_000);
+  await settle();
+  assert.deepEqual([server.sockets.length, seen.unknown], [2, 2]);
+  assert.ok(server.requests.at(-1)!.includes(other));
+});
+
 test("problems are told", async (context) => {
   const server = new FakeServer();
   server.sceneError = "the server is busy";
@@ -438,7 +507,7 @@ test("problems are told", async (context) => {
   assert.equal(seen.drawings.length, 1);
   assert.equal(server.scenes(), 2);
 
-  assert.deepEqual(await fetchProjects(server), [{ path: PROJECT, name: "demo" }]);
+  assert.deepEqual(await fetchProjects(server), [LISTED]);
   server.version = PROTOCOL_VERSION + 1;
   await assert.rejects(fetchProjects(server), /another version/);
 });

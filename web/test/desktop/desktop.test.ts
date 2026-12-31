@@ -125,7 +125,7 @@ test("projects are drawn, moved, and followed", async (t) => {
 
 test("large sheets can be moved", async (t) => {
   await application.run(() => {
-    location.search = "?project=large/large.kicad_pro";
+    location.search = "?at=large/large.kicad_pro";
   });
   await waitFor("the drawing", () => has(".connection.live"));
   await expectColor(100, 5, RED);

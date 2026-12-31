@@ -41,12 +41,14 @@ fn project() -> ProjectInfo {
         name: "demo".to_owned(),
         error: None,
         problems: vec!["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist".into()],
-        unsaved: vec![root.to_owned()],
+        unsaved: vec!["demo.kicad_sch".to_owned()],
         conflicts: Vec::new(),
+        set_aside: Vec::new(),
+        // The IDs happen to have paths in them. The files are named from the project's directory.
         drawings: vec![
-            drawing(root, "demo", root, Some([297.0, 210.0]), sheet("1", None)),
-            drawing(&child, "Power", "demo/none.kicad_sch", None, sheet("2", Some(root))),
-            drawing(board, "demo", board, Some([420.0, 297.0]), DrawingKind::Board),
+            drawing(root, "demo", "demo.kicad_sch", Some([297.0, 210.0]), sheet("1", None)),
+            drawing(&child, "Power", "none.kicad_sch", None, sheet("2", Some(root))),
+            drawing(board, "demo", "demo.kicad_pcb", Some([420.0, 297.0]), DrawingKind::Board),
         ],
     }
 }
@@ -56,7 +58,11 @@ fn responses() {
     let permissions = vec![Permission::View, Permission::Edit, Permission::Save];
     let session = SessionInfo { protocol_version: PROTOCOL_VERSION, permissions };
     check(&session, include_str!("examples/session.json"));
-    let entry = ProjectEntry { path: "demo/demo.kicad_pro".to_owned(), name: "demo".to_owned() };
+    let entry = ProjectEntry {
+        id: "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d".to_owned(),
+        path: "demo/demo.kicad_pro".to_owned(),
+        name: "demo".to_owned(),
+    };
     check(&vec![entry], include_str!("examples/projects.json"));
     check(&project(), include_str!("examples/project.json"));
     let item = ItemInfo {
@@ -117,7 +123,7 @@ fn commands(drawing: &str) -> Vec<ClientMessage> {
         Edit::Turn { items: vec![item], turn: Turn::UpsideDown },
     ];
     let edits = edits.map(|edit| Command::Edit { drawing: drawing.to_owned(), edit });
-    let overwrite = vec![drawing.to_owned()];
+    let overwrite = vec!["demo.kicad_sch".to_owned()];
     let others = [
         Command::Undo,
         Command::Redo,
@@ -125,6 +131,7 @@ fn commands(drawing: &str) -> Vec<ClientMessage> {
         Command::Discard,
         Command::Annotate { drawing: Some(drawing.to_owned()), reset: true },
         Command::Annotate { drawing: None, reset: false },
+        Command::Restore,
     ];
     let command = |(number, command)| ClientMessage::Command {
         id: uuid(number),

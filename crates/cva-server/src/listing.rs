@@ -1,7 +1,7 @@
 //! Looking for projects.
 
 use {
-    crate::{api::project_entries, error::ApiError, load::compute},
+    crate::{api::project_entries, error::ApiError, ids::ProjectIds, load::compute},
     axum::{body::Bytes, http::StatusCode},
     cva_storage::Storage,
     std::sync::Arc,
@@ -13,14 +13,15 @@ use {
 #[derive(Clone)]
 pub(crate) struct Listing {
     storage: Arc<dyn Storage>,
+    ids: ProjectIds,
     last: Arc<Mutex<Option<Found>>>,
 }
 
 /// The [entries](project_entries) of projects, or `known` if they are the same. Those who are slow
 /// to accept them then share one copy, however often they ask.
-fn entries(paths: Vec<String>, known: Option<Bytes>) -> Bytes {
-    let entries = project_entries(paths);
-    known.filter(|known| *known == entries).unwrap_or(entries)
+fn entries(paths: Vec<String>, ids: &ProjectIds, known: Option<Bytes>) -> Result<Bytes, ApiError> {
+    let entries = project_entries(paths, ids)?;
+    Ok(known.filter(|known| *known == entries).unwrap_or(entries))
 }
 
 struct Found {
@@ -30,8 +31,9 @@ struct Found {
 }
 
 impl Listing {
-    pub(crate) fn new(storage: Arc<dyn Storage>) -> Self {
-        Self { storage, last: Arc::default() }
+    /// What is found gets its ID from `ids`.
+    pub(crate) fn new(storage: Arc<dyn Storage>, ids: ProjectIds) -> Self {
+        Self { storage, ids, last: Arc::default() }
     }
 
     /// The [projects](project_entries), as they are now or later.
@@ -44,14 +46,14 @@ impl Listing {
             return found.projects.clone();
         }
 
-        let storage = self.storage.clone();
+        let (storage, ids) = (self.storage.clone(), self.ids.clone());
         // In a task of its own, this goes on if whoever asked gives up. The storage may not be able
         // to stop, and others would then start while it is still at it.
         let search = tokio::spawn(async move {
             let started = Instant::now();
             let known = last.take().and_then(|found| found.projects.ok());
             let projects = match storage.projects().await {
-                Ok(paths) => compute(move || entries(paths, known)).await,
+                Ok(paths) => compute(move || entries(paths, &ids, known)).await.flatten(),
                 Err(error) => Err(error.into()),
             };
             *last = Some(Found { started, projects: projects.clone() });
@@ -70,7 +72,8 @@ mod tests {
 
     #[test]
     fn the_same_entries() {
-        let find = |path: &str, known| entries(vec![path.to_owned()], known);
+        let ids = ProjectIds::default();
+        let find = |path: &str, known| entries(vec![path.to_owned()], &ids, known).unwrap();
         let first = find("a.kicad_pro", None);
         let same = find("a.kicad_pro", Some(first.clone()));
         assert_eq!(same.as_ptr(), first.as_ptr());

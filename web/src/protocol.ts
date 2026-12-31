@@ -1,7 +1,7 @@
 /** What the server and its viewers send each other. See `crates/cva-protocol/src/lib.rs`. */
 
 /** The only version of the protocol that this speaks. */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const INSTANCE_HEADER = "cirtoverria-instance";
 export const REVISION_HEADER = "cirtoverria-revision";
@@ -17,6 +17,9 @@ export interface ErrorInfo {
 }
 
 export interface ProjectEntry {
+  /** What the server knows the project by. It says nothing about where the project is. */
+  readonly id: string;
+  /** Where the project file is, for people. Nothing is asked for with it. */
   readonly path: string;
   readonly name: string;
 }
@@ -32,10 +35,15 @@ export interface ProjectInfo extends Position {
   /** Why the project could not be loaded when it last changed. All else is from before that. */
   readonly error: string | null;
   readonly problems: readonly string[];
-  /** The files with changes that are not saved. */
+  /** The files with changes that are not saved, as paths from the directory of the project. */
   readonly unsaved: readonly string[];
   /** Those of them that somebody else has changed on the server's disk. */
   readonly conflicts: readonly string[];
+  /**
+   * The files with changes that the server has set aside, since they were made to other files
+   * than those that are stored now. Nothing can be edited until they are restored or discarded.
+   */
+  readonly setAside: readonly string[];
   /** The sheets of the schematic, in the order of their pages, and then the board. */
   readonly drawings: readonly DrawingInfo[];
 }
@@ -43,6 +51,7 @@ export interface ProjectInfo extends Position {
 interface AnyDrawingInfo {
   readonly id: string;
   readonly name: string;
+  /** The path of the file from the directory of the project. */
   readonly file: string;
   /** The width and height of the page in millimeters. */
   readonly size: readonly [number, number] | null;
@@ -99,7 +108,8 @@ export type Command =
   | { readonly type: "redo" }
   /** Overwrites what others changed in these files, but not in others. */
   | { readonly type: "save"; readonly overwrite: readonly string[] }
-  | { readonly type: "discard" };
+  | { readonly type: "discard" }
+  | { readonly type: "restore" };
 
 /** In the units of the sheet's scene, which are whole numbers. */
 export type XY = readonly [number, number];

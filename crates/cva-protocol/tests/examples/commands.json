@@ -8,8 +8,9 @@
   {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000007", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "edit", "drawing": "demo/demo.kicad_sch", "edit": {"type": "turn", "items": ["5c0f6ac6-5e0c-4c8c-9a6b-000000000020"], "turn": "upsideDown"}}},
   {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000008", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "undo"}},
   {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000009", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "redo"}},
-  {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000010", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "save", "overwrite": ["demo/demo.kicad_sch"]}},
+  {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000010", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "save", "overwrite": ["demo.kicad_sch"]}},
   {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000011", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "discard"}},
   {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000012", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "annotate", "drawing": "demo/demo.kicad_sch", "reset": true}},
-  {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000013", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "annotate", "drawing": null, "reset": false}}
+  {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000013", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "annotate", "drawing": null, "reset": false}},
+  {"type": "command", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000014", "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01", "command": {"type": "restore"}}
 ]

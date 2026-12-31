@@ -81,7 +81,8 @@ fn escaped(text: &str) -> String {
 }
 
 async fn search(server: &Router, text: &str) -> Vec<String> {
-    let path = format!("/api/symbols?project={PROJECT}&search={}", escaped(text));
+    let id = project_id(server).await;
+    let path = format!("/api/symbols?project={id}&search={}", escaped(text));
     let found: Vec<SymbolInfo> = get(server, &path).await;
     found.into_iter().map(|symbol| format!("{}:{}", symbol.library, symbol.name)).collect()
 }
@@ -149,7 +150,7 @@ async fn finding_symbols() {
     let (server, shared) = start_with("finding", storage.clone(), sharing);
     assert_eq!(search(&server, "").await, ["Device:R", "Device:C", "Other:X"]);
     assert_eq!(search(&server, "resistor").await, ["Device:R"]);
-    let path = format!("/api/symbols?project={PROJECT}&search=crystal");
+    let path = format!("/api/symbols?project={}&search=crystal", project_id(&server).await);
     let found: Vec<SymbolInfo> = get(&server, &path).await;
     let expected = SymbolInfo {
         library: "Other".to_owned(),
@@ -205,8 +206,7 @@ async fn libraries_of_others() {
     // The server's own are not hidden by one that cannot be used.
     assert_eq!(search(&server, "").await, ["Own:Mine", "Device:R", "Device:C", "Other:X"]);
 
-    let info =
-        async || -> ProjectInfo { get(&server, &format!("/api/project?project={PROJECT}")).await };
+    let info = async || -> ProjectInfo { get(&server, &project_url(&server).await).await };
     let problems = info().await.problems;
     let [problem] = &problems[..] else { panic!("{problems:?}") };
     assert!(problem.contains("outside of the project's directory"), "{problem}");
@@ -245,7 +245,7 @@ async fn many_libraries_of_others() {
         .collect();
     storage.insert(TABLE, table(&rows));
     let (server, _) = start("many-others", storage, Limits::default());
-    let info: ProjectInfo = get(&server, &format!("/api/project?project={PROJECT}")).await;
+    let info: ProjectInfo = get(&server, &project_url(&server).await).await;
     let [problem] = &info.problems[..] else { panic!("{:?}", info.problems) };
     assert!(problem.len() < 1_000 && problem.ends_with("more"), "{problem}");
 }
@@ -334,8 +334,9 @@ async fn placing_symbols() {
 #[tokio::test]
 async fn previews() {
     let (server, _) = start("previews", storage(), Limits::default());
+    let id = project_id(&server).await;
     let preview = async |item: &str| {
-        let path = format!("/api/preview?project={PROJECT}&item={}", escaped(item));
+        let path = format!("/api/preview?project={id}&item={}", escaped(item));
         let response = request(&server, &path, "localhost").await;
         (response.status().as_u16(), body(response).await)
     };
@@ -387,9 +388,10 @@ async fn libraries_that_are_too_large() {
 #[tokio::test]
 async fn only_for_those_who_can_edit() {
     let server = router(storage(), options());
+    let id = project_id(&server).await;
     for path in ["symbols", "preview"] {
         let item = escaped(&serde_json::to_string(&symbol(1, "Device", "R", [0, 0])).unwrap());
-        let path = format!("/api/{path}?project={PROJECT}&search=r&item={item}");
+        let path = format!("/api/{path}?project={id}&search=r&item={item}");
         assert_eq!(request(&server, &path, "localhost").await.status(), 404);
     }
     let address = listen(server).await;

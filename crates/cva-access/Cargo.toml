@@ -1,0 +1,15 @@
+[package]
+name = "cva-access"
+description = "What somebody can do with shared electronic designs, worked out from grants and folders"
+keywords = ["eda", "permissions", "access"]
+categories = ["authentication"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+uuid.workspace = true

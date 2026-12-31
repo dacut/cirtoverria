@@ -59,7 +59,8 @@ them. A server that opens files from strangers also needs limits on size, memory
 none on time yet, and a project can be made to take much longer to load than others of its size.
 Before a server is open to strangers, it should load projects in a process that it can stop.
 
-All crates but the server and its storage on disk still build for WebAssembly, and CI checks it.
+All crates but the server, its storage on disk and its catalog in PostgreSQL still build for
+WebAssembly, and CI checks it.
 That keeps open the option of running commands in the browser too, if waiting for the server ever
 feels slow.
 
@@ -126,8 +127,10 @@ revision.
 
 **Unsaved work is on the disk.** After each command, and before it is answered, the server writes
 the schematics with unsaved changes to a directory of its own on the local disk, all at once. After
-a crash, they take the place of the stored files. The directory also has the IDs of the last
-commands, so that one that is sent again is not carried out twice. A log of the commands to carry
+a crash, they take the place of the stored files. If those are others by then, the changes are set
+aside instead, and the user is asked whether to restore or discard them (see
+[project IDs without a catalog](permissions.md#project-ids-without-a-catalog)). The directory also
+has the IDs of the last commands, so that one that is sent again is not carried out twice. A log of the commands to carry
 out again was the first plan. The files are simpler: there is nothing to repeat, they do not grow
 with time, and they still work after the server was updated. What they do not have is what each
 person can undo, so that is lost in a crash. A client that reconnects catches up from the last

@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       # rustfmt.toml uses `imports_granularity`, which only nightly rustfmt supports.
       - uses: dtolnay/rust-toolchain@nightly
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - id: rust-version
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
@@ -59,8 +59,22 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # For the tests of the catalog. Nothing is kept in it, and it is gone after the job, so its
+      # password is no secret.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - id: rust-version
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
@@ -75,12 +89,18 @@ jobs:
       # (with a message) since there is no KiCad checkout here.
       - run: cargo test --workspace --exclude cva-desktop --all-features
 
+      # The catalog, in the database above. The step before leaves these out, as they need one.
+      # The same tests for Aurora DSQL need a cluster, and are not run here.
+      - run: cargo test -p cva-catalog-postgres --all-features -- --include-ignored postgres
+        env:
+          CVA_TEST_POSTGRES: postgres://postgres:postgres@localhost:5432/postgres
+
   web:
     name: Web viewer
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - uses: actions/setup-node@v5
         with:
@@ -122,7 +142,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - uses: actions/setup-node@v5
         with:
@@ -168,7 +188,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - id: rust-version
         run: echo "version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
@@ -180,10 +200,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # The server needs a network, which Tokio does not have there. The desktop application has the
-      # server in it. Storage on disk needs a file system, which cap-std does not have there.
+      # The server needs a network, which Tokio does not have there, and so does the catalog in
+      # PostgreSQL. The desktop application has the server in it. Storage on disk needs a file
+      # system, which cap-std does not have there.
       #
       # Zstandard, in cva-kicad-package, is C, which Clang compiles for WebAssembly.
-      - run: cargo build --workspace --exclude cva-server --exclude cva-desktop --exclude cva-storage-disk --all-features --target wasm32-unknown-unknown
+      - run: cargo build --workspace --exclude cva-server --exclude cva-desktop --exclude cva-storage-disk --exclude cva-catalog-postgres --all-features --target wasm32-unknown-unknown
         env:
           CC_wasm32_unknown_unknown: clang

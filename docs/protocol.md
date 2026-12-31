@@ -31,11 +31,12 @@ What is easy to get wrong is marked like this:
 
 ### Which version it describes
 
-Protocol version **2**, as of December 2026. The version is one whole number. There is no
+Protocol version **3**, as of December 2026. The version is one whole number. There is no
 negotiation and no compatibility between versions: a viewer only works with a server whose
 [`protocolVersion`](#get-apisession) is the same as its own.
 
-Version 1 was the same, but had other names for the two headers of a scene.
+Version 2 named a project by the path of its project file, and files by their paths in the server's
+storage. It had no [`restore`](#restore), and nothing was set aside. Version 1 was the same as that, but had other names for the two headers of a scene.
 
 ### What it does not cover
 
@@ -65,7 +66,7 @@ If it is allowed to, it sends commands, and sees their effect in the same way as
 
 | Term | Meaning |
 |---|---|
-| **Project** | A KiCad project, named by the path of its project file in the server's storage |
+| **Project** | A KiCad project, named by an [ID](#projects-and-their-files) that the server gives it |
 | **Drawing** | Something in a project that is shown: one use of a schematic sheet, or the board |
 | **Scene** | What a drawing looks like, as bytes in a format of its own |
 | **Revision** | A number that rises each time anything in an open project changes |
@@ -144,17 +145,32 @@ saved in the project's files, so use version 4 if that is nobody's business.
 > with the usual form. If a command's ID was sent in another form, the answer has an ID that the
 > viewer does not find among those it sent.
 
-### Paths
+### Projects and their files
 
-Files are named by their path from the root of the server's storage, with `/` between the steps, as
-in `demo/demo.kicad_pro`. A path must not
+A project is named by an ID that the server gives it, in the [list of projects](#get-apiprojects).
+Viewers must not look into it. It says nothing about where the project is, so a server can move
+and rename projects without anything changing for viewers.
 
-- be empty, start or end with `/`, or have an empty step,
-- have the steps `.` or `..`,
-- contain `\`, `:`, or the character with the code zero, or
-- have more than 1,024 bytes in UTF-8.
+**How long an ID lasts depends on the server.** One with a catalog of its projects keeps them for
+good. The reference server has none yet: it makes up an ID when it first lists a project, and only
+keeps it until it stops. After that, a request with the ID gets the status 404, as for any ID
+that the server does not know. A viewer that had the project open then
+[looks for it again](#9-losing-the-connection).
 
-A project's path must end in `.kicad_pro`, in upper or lower case.
+A project that is gone keeps its ID for as long as the server knows it, and has it again when it is
+back. To the server, a disk that was unplugged looks the same as a deleted project.
+
+Files of a project are named by their path from the directory of the project, with `/` between the
+steps, as in `demo.kicad_sch` or `sheets/power.kicad_sch`. Where a server lets projects share files
+with others, a name can start with `../` for each step out of that directory. Otherwise, a name
+does not
+
+- start or end with `/`, or have an empty step, or
+- have the steps `.` or `..`.
+
+Nothing in the protocol says where a project or a file is in the server's storage, except
+[`path`](#get-apiprojects), which is only for people. Texts for people can still have such paths in
+them, and so can the IDs of drawings, which viewers do not look into either.
 
 ### Coordinates
 
@@ -212,8 +228,8 @@ members of that, not in an object of their own:
 Parameters are in the query, encoded as in HTML forms (`application/x-www-form-urlencoded`). All of
 them are required. Names that are not known are ignored, and the same name twice is an error.
 
-> **Pitfall:** In this encoding, `+` is a space. Drawing IDs can contain `#`, and paths can contain
-> `&`, `+`, and `%`. Use a function that encodes form parameters, and do not put strings together.
+> **Pitfall:** In this encoding, `+` is a space. Drawing IDs can contain `#`, `&`, `+`, and `%`. Use
+> a function that encodes form parameters, and do not put strings together.
 
 ### Responses
 
@@ -237,7 +253,7 @@ JSON.
 |---|---|---|
 | 400 | A parameter is missing, twice there, or malformed | Does not help |
 | 403 | The server may not read a file, or the WebSocket is asked for by [another site](#11-security) | Does not help |
-| 404 | There is no such project, drawing, item, library, symbol, or address, or nothing can be edited here | Once the project changes |
+| 404 | There is no such project, drawing, item, library, symbol, or address, or nothing can be edited here. The server also says this for the ID of a project that it [no longer knows](#projects-and-their-files) | Once the project changes, or with the ID that the project has now |
 | 405 | Not a `GET` (or `HEAD`) request | Does not help |
 | 413 | The project or library is larger than the server allows | Once the files change |
 | 421 | The server does not go by the name in the `Host` header | Does not help |
@@ -253,7 +269,7 @@ For large projects, this can take many seconds.
 What the server is, and what the user can do.
 
 ```json
-{ "protocolVersion": 2, "permissions": ["view", "edit", "save"] }
+{ "protocolVersion": 3, "permissions": ["view", "edit", "save"] }
 ```
 
 | Member | Type | Meaning |
@@ -278,15 +294,20 @@ then.
 The projects that can be opened.
 
 ```json
-[{ "path": "demo/demo.kicad_pro", "name": "demo" }]
+[{ "id": "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d", "path": "demo/demo.kicad_pro", "name": "demo" }]
 ```
 
 | Member | Type | Meaning |
 |---|---|---|
-| `path` | string | The path of the project file, for the parameter `project` |
+| `id` | string | The [ID](#projects-and-their-files) of the project, for the parameter `project` |
+| `path` | string | Where the project file is in the server's storage, for people, with `/` between the steps. Nothing is asked for with it |
 | `name` | string | The name to show |
 
 A project in the list can still fail to open.
+
+A project keeps its `id` from one list to the next. A viewer whose server only keeps IDs until it
+stops can keep `path` with the ID, to find the project again after that. Two projects never have
+the same `path` at the same time.
 
 ### `GET /api/project`
 
@@ -299,13 +320,14 @@ What there is to know about a project, besides its scenes.
   "name": "demo",
   "error": null,
   "problems": ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
-  "unsaved": ["demo/demo.kicad_sch"],
+  "unsaved": ["demo.kicad_sch"],
   "conflicts": [],
+  "setAside": [],
   "drawings": [
     {
       "id": "demo/demo.kicad_sch",
       "name": "demo",
-      "file": "demo/demo.kicad_sch",
+      "file": "demo.kicad_sch",
       "size": [297.0, 210.0],
       "kind": "sheet",
       "page": "1",
@@ -314,7 +336,7 @@ What there is to know about a project, besides its scenes.
     {
       "id": "demo/demo.kicad_sch/5c0f6ac6-5e0c-4c8c-9a6b-2f8d3b3f6a7e",
       "name": "Power",
-      "file": "demo/none.kicad_sch",
+      "file": "none.kicad_sch",
       "size": null,
       "kind": "sheet",
       "page": "2",
@@ -323,7 +345,7 @@ What there is to know about a project, besides its scenes.
     {
       "id": "demo/demo.kicad_pcb",
       "name": "demo",
-      "file": "demo/demo.kicad_pcb",
+      "file": "demo.kicad_pcb",
       "size": [420.0, 297.0],
       "kind": "board"
     }
@@ -337,8 +359,9 @@ What there is to know about a project, besides its scenes.
 | `name` | string | The project's name |
 | `error` | string or `null` | Why the project could not be loaded again when its files last changed. Everything else, and all scenes, are then from before that |
 | `problems` | list of strings | What went wrong while loading, for people. The rest did load |
-| `unsaved` | list of paths | Files with changes that are not saved |
-| `conflicts` | list of paths | Those of `unsaved` that somebody else has changed in the storage since |
+| `unsaved` | list of [file names](#projects-and-their-files) | Files with changes that are not saved |
+| `conflicts` | list of file names | Those of `unsaved` that somebody else has changed in the storage since |
+| `setAside` | list of file names | Files with changes that the server has [set aside](#restore). They are not in what is shown |
 | `drawings` | list | The sheets, in the order of their pages, and then the board if there is one |
 
 Members of a drawing:
@@ -347,7 +370,7 @@ Members of a drawing:
 |---|---|---|
 | `id` | string | What tells the drawing from others in the project |
 | `name` | string | The name to show |
-| `file` | path | The file that it is from. Several sheets can have the same |
+| `file` | [file name](#projects-and-their-files) | The file that it is from. Several sheets can have the same |
 | `size` | `[number, number]` or `null` | Width and height of the page in millimeters. `null` if the file could not be read. The scene is empty then |
 | `kind` | `"sheet"` or `"board"` | What it is |
 | `page` | string | Sheets only: the page number, which can be any text |
@@ -447,7 +470,7 @@ A scene of a sheet that only has one new item, to show it at the pointer before 
 where projects can be edited. `item` is a [new item](#new-items) as JSON:
 
 ```
-GET /api/preview?project=demo%2Fdemo.kicad_pro&item=%7B%22type%22%3A%22junction%22%2C...%7D
+GET /api/preview?project=8a4b2c1e-...&item=%7B%22type%22%3A%22junction%22%2C...%7D
 ```
 
 The body is an encoded scene. It has no position, and cannot be watched. `id` must be a UUID, but it
@@ -459,7 +482,7 @@ library or symbol, and 422 if the item is not possible, such as a label without 
 
 ## 5. The WebSocket
 
-`GET /api/live?project=PATH` with the usual headers for a WebSocket (RFC 6455, version 13) follows a
+`GET /api/live?project=ID` with the usual headers for a WebSocket (RFC 6455, version 13) follows a
 project. It can fail with the same [errors](#errors) as other requests, before the switch to the
 WebSocket. No subprotocol or extension is used, and requests for them are ignored.
 
@@ -701,6 +724,7 @@ A command is an object with a `type`:
 | [`redo`](#undo-and-redo) | | Does it again |
 | [`save`](#save) | `overwrite` | Writes all changes to the project's files |
 | [`discard`](#discard) | | Forgets all changes that are not saved |
+| [`restore`](#restore) | | Goes on with the changes that were set aside |
 
 ### Answers
 
@@ -743,7 +767,8 @@ messages stay in the network's buffers.
 All commands are rejected if the user has no permission, if `author` is not a UUID, or if the server
 has too many commands to carry out. Commands that edit are also rejected while the project [cannot
 be loaded](#if-the-project-cannot-be-loaded). Then only `discard`, `save`, or a repair of the file
-helps.
+helps. And they are rejected while changes are [set aside](#restore), until somebody sends `restore`
+or `discard`.
 
 ### `edit`
 
@@ -789,19 +814,19 @@ What others did stays. `redo` does again what the author's last `undo` took back
 - Commands that changed nothing are left out.
 - `save` is no edit, and does not keep anybody from undoing what was before it. The file then has
   changes that are not saved again.
-- What can be undone is forgotten when the project is loaded again: after `discard`, after a
-  restart, after the project was closed, and mostly when others change its files.
+- What can be undone is forgotten when the project is loaded again: after `discard` and `restore`,
+  after a restart, after the project was closed, and mostly when others change its files.
 
 The reference server keeps the last 200 edits of each author, or fewer if they are very large.
 
 ### `save`
 
 ```json
-{ "type": "save", "overwrite": ["demo/demo.kicad_sch"] }
+{ "type": "save", "overwrite": ["demo.kicad_sch"] }
 ```
 
 Writes all files in `unsaved`, whoever changed them. `overwrite` has the files with
-[`conflicts`](#get-apiproject) that are to be written anyway. What others did there is lost, so ask
+[`conflicts`](#get-apiproject) that are to be written anyway, named as they are there. What others did there is lost, so ask
 the user first. It is an empty list if there are none.
 
 - If there is a conflict in a file that is not in `overwrite`, the command is rejected and nothing
@@ -830,7 +855,37 @@ were saved.
 ```
 
 Forgets all changes that are not saved, whoever made them, and loads the project from its files.
-Nobody can undo this, or anything before it. Ask the user first.
+Those that are [set aside](#restore) are forgotten too. Nobody can undo this, or anything before it.
+Ask the user first.
+
+### `restore`
+
+```json
+{ "type": "restore" }
+```
+
+A server keeps the changes that are not saved when a project is closed, or when the server stops.
+When the project is opened again, the files in the storage can be others than those that the
+changes were made to: somebody else has changed them, or there is another project at this place by
+now. Only the user can tell. So the server then **sets the changes aside:** it shows the project as
+it is stored, without them, and names their files in [`setAside`](#get-apiproject). `unsaved` is
+empty then, and nothing can be edited.
+
+`restore` takes them for changes to this project. Their files are in `unsaved` again, and those
+that somebody else has changed are in `conflicts`, as if it had happened while the project was
+open. It is rejected if nothing is set aside, such as when somebody else has just answered.
+
+If the project cannot be loaded with the changes, they are restored all the same, and the project
+is shown without them, with [`error`](#if-the-project-cannot-be-loaded) saying why. Somebody then
+has to save or discard them. If it cannot be loaded at all, `restore` is rejected, and they stay set
+aside.
+
+[`discard`](#discard) forgets them instead. Ask the user which of the two it should be, and say that
+the files have changed.
+
+Changes that were restored and not saved are set aside again the next time that the project is
+opened, as their files are still others. A file that is stored exactly as it would be saved is
+none: then the server saved it, and stopped before it took note of that.
 
 ## 8. Edits
 
@@ -1035,7 +1090,10 @@ Connections are lost, and the viewer then does not know which of its commands ar
    part, so that not all viewers come back at the same moment.
 2. Request `/api/session`. If the version is another, stop: the page has to be loaded again.
    Permissions can be others as well.
-3. Request `/api/project`, and connect.
+3. Request `/api/project`, and connect. If the status is 404, the server may have been started
+   again, and then knows the project by [another ID](#projects-and-their-files). Request
+   `/api/projects`, and go on with the `id` of the project that has the `path` of this one. If
+   there is none, wait and start over: the project can also be gone for a while.
 4. Send `watch` for each drawing, with the last position that the viewer has. The server sends what
    is missing, or `reload`.
 5. Send all commands without an answer again, in the same order, with the same `id` and `author`.
@@ -1123,6 +1181,7 @@ What a viewer has to keep:
 | What | For how long |
 |---|---|
 | `author` | As long as its user can undo |
+| The `id` of the project, and its `path` | As long as the project is open. The `path` is only for [finding it again](#9-losing-the-connection) |
 | Commands without an answer, in order | Until `done` or `rejected` |
 | The description, with its position | Until there is a newer one |
 | Scenes, with their positions | As long as they are useful. Old ones can be brought up to date with `watch` |
@@ -1165,8 +1224,16 @@ Advice:
 - **Count scenes that bring no progress**, wait longer after each, and stop after a few. See
   [`reload`](#reload).
 - **Check `conflicts` before saving**, and ask the user which files to overwrite.
+- **Check `setAside`** in every description, and ask the user whether to [restore](#restore) or
+  discard these changes. Let no one edit before that, since the server would refuse it.
 
 ## 13. Writing a server
+
+**Projects.** Give each project an ID that says nothing about where it is and that nobody can
+guess, such as a random UUID, and keep it for as long as you can. Never give the ID of one project
+to another, also not to a new one at the same place. Answer 404 for an ID that you do not know, and
+for anything that is not an ID, such as a path. Name files from the directory of the project in
+`file`, `unsaved`, `conflicts`, `setAside`, and `overwrite`.
 
 **Revisions.** Make a random instance when a project is opened. Raise the revision by one each time
 the description or any scene changes, and send nothing if neither did. For each project, keep the
@@ -1202,12 +1269,20 @@ all the time holds up the rest.
 Several commands can be carried out together as one revision. Each still needs its own answer, and
 one that is rejected must not keep the others from being carried out.
 
+**Changes that are not saved.** Keep them with what tells the version of each file that they were
+made to. When a project is opened and one of these files is another by now, [set the changes
+aside](#restore) and do not show them. Keep them until somebody restores or discards them, also if
+you stop before that.
+
 **Loading again.** If a changed file cannot be read, keep the last good project and say why in
 `error`. Wait until files have stayed the same for a moment, as other programs may still be writing
 them.
 
 **Things to test:**
 
+- A request with the path of a project in place of its ID, and with an ID from before a restart.
+- A project whose files others changed while it was closed with changes that were not saved. And
+  one whose files you saved yourself, but could not take note of.
 - A command that is sent twice, on one connection and on two.
 - A `save` that is sent twice, with a change by somebody else in between. The second must not
   overwrite that.
@@ -1223,17 +1298,17 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 
 ```
 → GET /api/session
-← 200 {"protocolVersion":2,"permissions":["view","edit","save"]}
+← 200 {"protocolVersion":3,"permissions":["view","edit","save"]}
 
-→ GET /api/project?project=demo%2Fdemo.kicad_pro
+→ GET /api/project?project=8a4b…
 ← 200 {"instance":"a649…","revision":1,"name":"demo","error":null,"problems":[],"unsaved":[],
-       "conflicts":[],"drawings":[{"id":"demo/demo.kicad_sch", …}]}
+       "conflicts":[],"setAside":[],"drawings":[{"id":"demo/demo.kicad_sch", …}]}
 
-→ GET /api/live?project=demo%2Fdemo.kicad_pro   (WebSocket)
+→ GET /api/live?project=8a4b…   (WebSocket)
 ← 101
 ← {"type":"project","instance":"a649…","revision":1}
                                                  The viewer has this, and does nothing.
-→ GET /api/scene?project=demo%2Fdemo.kicad_pro&drawing=demo%2Fdemo.kicad_sch
+→ GET /api/scene?project=8a4b…&drawing=demo%2Fdemo.kicad_sch
 ← 200, cirtoverria-instance: a649…, cirtoverria-revision: 1, and the scene
 
 → {"type":"watch","drawing":"demo/demo.kicad_sch","instance":"a649…","revision":1}
@@ -1244,8 +1319,8 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 ← binary: {"drawing":"demo/demo.kicad_sch","from":1,"revision":2} and the change
 ← {"type":"done","id":"0160…","revision":2}
 ← {"type":"project","instance":"a649…","revision":2}
-→ GET /api/project?project=demo%2Fdemo.kicad_pro
-← 200 {"instance":"a649…","revision":2, …, "unsaved":["demo/demo.kicad_sch"], …}
+→ GET /api/project?project=8a4b…
+← 200 {"instance":"a649…","revision":2, …, "unsaved":["demo.kicad_sch"], …}
 
 → {"type":"command","id":"a465…","author":"0f3f…","command":{"type":"save","overwrite":[]}}
 ← {"type":"done","id":"a465…","revision":3}
@@ -1274,13 +1349,13 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
 `/api/session`:
 
 ```json
-{ "protocolVersion": 2, "permissions": ["view", "edit", "save"] }
+{ "protocolVersion": 3, "permissions": ["view", "edit", "save"] }
 ```
 
 `/api/projects`:
 
 ```json
-[{ "path": "demo/demo.kicad_pro", "name": "demo" }]
+[{ "id": "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d", "path": "demo/demo.kicad_pro", "name": "demo" }]
 ```
 
 `/api/project`:
@@ -1292,13 +1367,14 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
   "name": "demo",
   "error": null,
   "problems": ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
-  "unsaved": ["demo/demo.kicad_sch"],
+  "unsaved": ["demo.kicad_sch"],
   "conflicts": [],
+  "setAside": [],
   "drawings": [
     {
       "id": "demo/demo.kicad_sch",
       "name": "demo",
-      "file": "demo/demo.kicad_sch",
+      "file": "demo.kicad_sch",
       "size": [297.0, 210.0],
       "kind": "sheet",
       "page": "1",
@@ -1307,7 +1383,7 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
     {
       "id": "demo/demo.kicad_sch/5c0f6ac6-5e0c-4c8c-9a6b-2f8d3b3f6a7e",
       "name": "Power",
-      "file": "demo/none.kicad_sch",
+      "file": "none.kicad_sch",
       "size": null,
       "kind": "sheet",
       "page": "2",
@@ -1316,7 +1392,7 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
     {
       "id": "demo/demo.kicad_pcb",
       "name": "demo",
-      "file": "demo/demo.kicad_pcb",
+      "file": "demo.kicad_pcb",
       "size": [420.0, 297.0],
       "kind": "board"
     }
@@ -1529,7 +1605,7 @@ Every command, edit, and new item, each in its `command` message:
     "type": "command",
     "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000010",
     "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01",
-    "command": { "type": "save", "overwrite": ["demo/demo.kicad_sch"] }
+    "command": { "type": "save", "overwrite": ["demo.kicad_sch"] }
   },
   {
     "type": "command",
@@ -1548,6 +1624,12 @@ Every command, edit, and new item, each in its `command` message:
     "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000013",
     "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01",
     "command": { "type": "annotate", "drawing": null, "reset": false }
+  },
+  {
+    "type": "command",
+    "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000014",
+    "author": "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01",
+    "command": { "type": "restore" }
   }
 ]
 ```

@@ -5,6 +5,7 @@ use {
         ServerOptions,
         api::project_info,
         error::ApiError,
+        ids::{ProjectIds, directory_of},
         project_storage::ProjectStorage,
         task::{self, Work},
     },
@@ -33,6 +34,7 @@ pub(crate) struct Projects(Arc<Shared>);
 
 pub(crate) struct Shared {
     storage: Arc<dyn Storage>,
+    ids: ProjectIds,
     pub(crate) options: ServerOptions,
 
     /// One for each project that can still be loaded at the same time.
@@ -69,34 +71,40 @@ pub(crate) struct Revision {
 }
 
 impl Revision {
-    /// Fails if there is more to say about the project than `max_bytes`.
-    pub(crate) fn new(live: LiveProject, max_bytes: usize) -> Result<Self, ApiError> {
-        Ok(Self { info: project_info(&live, max_bytes)?, live })
+    /// A revision of the project at `path`. Fails if there is more to say about it than
+    /// `max_bytes`.
+    pub(crate) fn new(live: LiveProject, path: &str, max_bytes: usize) -> Result<Self, ApiError> {
+        Ok(Self { info: project_info(&live, directory_of(path), max_bytes)?, live })
     }
 }
 
 /// An open project, which stays open while this exists.
 #[derive(Clone)]
 pub(crate) struct OpenProject {
+    path: Arc<str>,
     state: watch::Receiver<State>,
     works: UnboundedSender<Work>,
 }
 
 impl Projects {
-    pub(crate) fn new(storage: Arc<dyn Storage>, options: ServerOptions) -> Self {
+    /// The projects that `ids` has IDs for can be opened.
+    pub(crate) fn new(storage: Arc<dyn Storage>, options: ServerOptions, ids: ProjectIds) -> Self {
         let loading = Semaphore::new(options.limits.loading_projects);
         let editing = Semaphore::new(options.limits.editing_projects);
-        Self(Arc::new(Shared { storage, options, loading, editing, open: Mutex::default() }))
+        let open = Mutex::default();
+        Self(Arc::new(Shared { storage, ids, options, loading, editing, open }))
     }
 
-    /// Opens a project, or joins those who have it open.
-    pub(crate) async fn open(&self, path: &str) -> Result<OpenProject, ApiError> {
-        check_path(path)?;
-        if !is_project(path) {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "this is not a project"));
+    /// Opens the project with this ID, or joins those who have it open.
+    pub(crate) async fn open(&self, id: &str) -> Result<OpenProject, ApiError> {
+        // Only what the storage listed as a project has an ID, so nothing else can be asked for.
+        let missing = || ApiError::new(StatusCode::NOT_FOUND, "there is no such project");
+        let path = self.0.ids.path(id).ok_or_else(missing)?;
+        // A storage should not list anything else. If it does, that is still not asked for.
+        if check_path(&path).is_err() || !is_project(&path) {
+            return Err(missing());
         }
-
-        let mut project = self.join(path)?;
+        let mut project = self.join(&path)?;
         let closed = |_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "the project was closed");
         let loaded = project.state.wait_for(|state| !matches!(state, State::Loading)).await;
         if let State::Failed(error) = &*loaded.map_err(closed)? {
@@ -126,7 +134,7 @@ impl Projects {
 
         let (sender, state) = watch::channel(State::Loading);
         let (works, received) = unbounded_channel();
-        let project = OpenProject { state, works };
+        let project = OpenProject { path: path.into(), state, works };
         let listed = Listed { project: project.clone(), last_joined: Instant::now() };
         open.insert(path.to_owned(), listed);
         let entry = Entry { shared: self.0.clone(), path: path.to_owned(), is_listed: true };
@@ -187,6 +195,11 @@ pub(crate) fn is_used(state: &watch::Sender<State>) -> bool {
 }
 
 impl OpenProject {
+    /// Where the project file is in the storage.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
     /// The latest revision that there is. It takes memory for as long as it is kept, so nobody
     /// should while waiting for something.
     pub(crate) fn latest(&mut self) -> Arc<Revision> {

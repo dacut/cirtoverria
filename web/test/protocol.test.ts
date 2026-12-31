@@ -31,13 +31,14 @@ const project: ProjectInfo = {
   name: "demo",
   error: null,
   problems: ["demo/none.kicad_sch (used by demo/demo.kicad_sch) does not exist"],
-  unsaved: [sheet],
+  unsaved: ["demo.kicad_sch"],
   conflicts: [],
+  setAside: [],
   drawings: [
     {
       id: sheet,
       name: "demo",
-      file: sheet,
+      file: "demo.kicad_sch",
       size: [297, 210],
       kind: "sheet",
       page: "1",
@@ -46,13 +47,13 @@ const project: ProjectInfo = {
     {
       id: `${sheet}/5c0f6ac6-5e0c-4c8c-9a6b-2f8d3b3f6a7e`,
       name: "Power",
-      file: "demo/none.kicad_sch",
+      file: "none.kicad_sch",
       size: null,
       kind: "sheet",
       page: "2",
       parent: sheet,
     },
-    { id: board, name: "demo", file: board, size: [420, 297], kind: "board" },
+    { id: board, name: "demo", file: "demo.kicad_pcb", size: [420, 297], kind: "board" },
   ],
 };
 
@@ -60,7 +61,9 @@ test("responses are as the types say", () => {
   const permissions = ["view", "edit", "save"];
   const session: SessionInfo = { protocolVersion: PROTOCOL_VERSION, permissions };
   assert.deepEqual(example("session"), session);
-  const projects: ProjectEntry[] = [{ path: "demo/demo.kicad_pro", name: "demo" }];
+  const projects: ProjectEntry[] = [
+    { id: "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d", path: "demo/demo.kicad_pro", name: "demo" },
+  ];
   assert.deepEqual(example("projects"), projects);
   assert.deepEqual(example("project"), project);
   const fields = [{ name: "Netclass", value: "Slow" }];
@@ -135,10 +138,11 @@ test("commands are as the types say", () => {
     ...edits.map((edit): Command => ({ type: "edit", drawing: sheet, edit })),
     { type: "undo" },
     { type: "redo" },
-    { type: "save", overwrite: [sheet] },
+    { type: "save", overwrite: ["demo.kicad_sch"] },
     { type: "discard" },
     { type: "annotate", drawing: sheet, reset: true },
     { type: "annotate", drawing: null, reset: false },
+    { type: "restore" },
   ];
   const author = "0f3f8a5c-8f0e-4b0e-9d55-6c1b2f6f7a01";
   const messages = commands.map((command, index): ClientMessage => ({

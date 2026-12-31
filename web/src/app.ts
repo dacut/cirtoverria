@@ -12,9 +12,14 @@ import { DARK, LIGHT, Viewer } from "./viewer.ts";
 
 const TITLE = "Cirtoverria";
 
-/** The address of a project, or of one of its drawings. */
-function address(project: string, drawing?: string): string {
+/**
+ * The address of the project with this ID, or of one of its drawings. `at` is where the server
+ * said that the project is, if it did. A server without a catalog gives projects new IDs each time
+ * that it starts, and the address is still good then.
+ */
+function address(project: string, at: string | null, drawing?: string): string {
   const parameters = new URLSearchParams({ project });
+  if (at !== null) parameters.set("at", at);
   if (drawing !== undefined) parameters.set("drawing", drawing);
   return `?${parameters}`;
 }
@@ -43,8 +48,8 @@ async function showProjects() {
   document.body.replaceChildren(main);
   try {
     const projects = await fetchProjects();
-    const items = projects.map(({ name, path }) => {
-      const link = element("a", { href: address(path) }, name, element("small", {}, path));
+    const items = projects.map(({ id, name, path }) => {
+      const link = element("a", { href: address(id, path) }, name, element("small", {}, path));
       return element("li", {}, link);
     });
     main.append(
@@ -59,7 +64,12 @@ async function showProjects() {
 }
 
 class ProjectPage {
-  private readonly project: string;
+  /** The ID of the project. */
+  private project: string;
+  /** Where the project is, if the address of the page says so. */
+  private readonly at: string | null;
+  /** Whether it is asking the server what the project is called by now. */
+  private isLooking = false;
   private readonly client: ProjectClient;
   private readonly viewer: Viewer;
   private readonly editor: Editor;
@@ -96,6 +106,15 @@ class ProjectPage {
       void this.save(this.info?.conflicts ?? []);
     }),
     button("Discard mine", "Lose all changes here that are not saved", () => this.discard()),
+  );
+  /** A change that the user did not make, so it is said aloud. */
+  private readonly setAsideText = element("p", { role: "status" });
+  private readonly setAside = element(
+    "div",
+    { className: "set-aside", hidden: true },
+    this.setAsideText,
+    button("Restore", "Restore the changes that were set aside", () => void this.restore()),
+    button("Discard", "Discard the changes that were set aside", () => this.discard("setAside")),
   );
   private readonly symbolButton = button("Symbol", "Place symbols (A)", () =>
     this.choose("symbol"),
@@ -186,8 +205,9 @@ class ProjectPage {
   );
   private readonly message = element("div", { className: "message", role: "status" });
 
-  constructor(project: string, chosen: string | null) {
+  constructor(project: string, at: string | null, chosen: string | null) {
     this.project = project;
+    this.at = at;
     this.chosen = chosen;
     const page = element(
       "div",
@@ -213,6 +233,7 @@ class ProjectPage {
         { className: "notices" },
         this.connectionProblem,
         this.projectError,
+        this.setAside,
         this.conflicts,
         this.editProblem,
         this.problems,
@@ -226,7 +247,7 @@ class ProjectPage {
     this.drawings.addEventListener("click", (event) => this.onLinkClick(event));
     addEventListener("popstate", () => {
       const parameters = new URLSearchParams(location.search);
-      if (parameters.get("project") !== project) location.reload();
+      if (parameters.get("project") !== this.project) location.reload();
       else this.select(parameters.get("drawing"));
     });
 
@@ -250,8 +271,30 @@ class ProjectPage {
       drawingProblem: (id: string, problem: string) => {
         if (id === this.wanted) this.say(problem, () => this.client.retry());
       },
+      unknown: () => void this.findAgain(),
     };
-    this.client = new ProjectClient(project, events, authorOf(project));
+    // Where the project is stays the same when the server gives it another ID.
+    this.client = new ProjectClient(project, events, authorOf(at ?? project));
+  }
+
+  /**
+   * Looks for the project where it was, and goes on with the ID that it has there now. The server
+   * has given it another one if it was started again.
+   */
+  private async findAgain() {
+    if (this.at === null || this.isLooking) return;
+    this.isLooking = true;
+    try {
+      const found = (await fetchProjects()).find(({ path }) => path === this.at);
+      if (!found || found.id === this.project) return;
+      this.project = found.id;
+      history.replaceState(null, "", address(found.id, this.at, this.chosen ?? undefined));
+      this.client.moveTo(found.id);
+    } catch {
+      // The client asks again soon, and says what is wrong until then.
+    } finally {
+      this.isLooking = false;
+    }
   }
 
   /** Has the server do something, and tells the user if it refuses. Gives whether it did it. */
@@ -321,21 +364,42 @@ class ProjectPage {
     this.showSaving();
   }
 
-  private discard() {
-    const count = this.info?.unsaved.length ?? 0;
+  /** Asks, and then loses the changes that are not saved, or those that are set aside. */
+  private discard(which: "unsaved" | "setAside" = "unsaved") {
+    const count = this.info?.[which].length ?? 0;
     const files = count === 1 ? "one file" : `${count} files`;
-    const question = `Lose the changes to ${files} that are not saved, whoever made them?`;
-    if (count > 0 && confirm(question)) void this.run({ type: "discard" });
+    const what = which === "unsaved" ? "are not saved" : "were set aside";
+    const question = `Lose the changes to ${files} that ${what}, whoever made them?`;
+    if (count > 0 && confirm(question)) void this.finish({ type: "discard" });
+  }
+
+  private restore() {
+    return this.finish({ type: "restore" });
+  }
+
+  /** Does what a button in a notice is for. The button is gone then, and the focus with it. */
+  private async finish(command: Command) {
+    const hadFocus = this.setAside.contains(document.activeElement);
+    if ((await this.run(command)) && hadFocus) this.viewer.focus();
   }
 
   private showSaving() {
-    const { unsaved = [], conflicts = [] } = this.info ?? {};
+    const { unsaved = [], conflicts = [], setAside = [] } = this.info ?? {};
     this.projectTools.hidden = !this.permissions.includes("edit");
     this.saveButton.textContent = this.isSaving ? "Saving…" : "Save";
     this.saveButton.disabled = this.isSaving || unsaved.length === 0;
     this.discardButton.disabled = this.isSaving || unsaved.length === 0;
     this.saveButton.classList.toggle("unsaved", unsaved.length > 0);
     this.conflicts.hidden = conflicts.length === 0;
+    this.setAside.hidden = setAside.length === 0;
+    const text =
+      setAside.length === 0
+        ? ""
+        : `Changes to ${setAside.join(", ")} were not saved when this project was last open. ` +
+          "The files are others by now, so the changes are set aside and not shown. " +
+          "Nothing can be edited until they are restored or discarded.";
+    // Writing the same again would have it said again.
+    if (this.setAsideText.textContent !== text) this.setAsideText.textContent = text;
     this.conflictText.textContent =
       `Somebody else has changed ${conflicts.join(", ")}, for example with KiCad. ` +
       "Your changes cannot be saved without losing theirs.";
@@ -401,7 +465,7 @@ class ProjectPage {
     const focused =
       document.activeElement?.closest<HTMLElement>("[data-drawing]")?.dataset["drawing"];
     const link = ({ id, name }: DrawingInfo, page?: string) => {
-      const created = element("a", { href: address(this.project, id) });
+      const created = element("a", { href: address(this.project, this.at, id) });
       if (page !== undefined) created.append(element("span", { className: "page" }, page));
       created.append(element("span", { className: "name" }, name));
       created.dataset["drawing"] = id;
@@ -564,12 +628,14 @@ class ProjectPage {
 }
 
 const parameters = new URLSearchParams(location.search);
-const project = parameters.get("project");
-if (project === null) {
+const [project, at] = [parameters.get("project"), parameters.get("at")];
+if (project === null && at === null) {
   void showProjects();
 } else {
   try {
-    new ProjectPage(project, parameters.get("drawing"));
+    // An address can also only say where the project is. No project has an empty ID, so the page
+    // then starts by looking for it there.
+    new ProjectPage(project ?? "", at, parameters.get("drawing"));
   } catch (error) {
     // Such as when the browser has no WebGL2.
     const text = element("p", { role: "alert" }, messageOf(error));

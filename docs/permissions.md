@@ -778,8 +778,21 @@ does not allow passing it on.
 - **There is no local version.** So besides the tests with PostgreSQL, some have to run on a real
   cluster before a release.
 
-DSQL itself was not tried. If it turns out not to work for us, a server on AWS can run PostgreSQL in
-a container, next to the others.
+**DSQL was tried** in December 2026, with a cluster in `us-west-2` and the tests of
+`cva-catalog-postgres`, which are the same as for PostgreSQL. What the catalog needs is there:
+foreign keys, also from a table to itself, `WITH RECURSIVE`, lists as parameters, the names of
+unique keys in errors, and schemas. The changes that [must not both be made](#the-tables) are
+refused there too, by the same writes. One thing was new:
+
+- **A change to any table of the cluster refuses whatever else runs at that moment,** also in
+  another schema, and also what only reads. At first, the catalog tried again at once, and gave up
+  when ten of its tests made their tables at the same time. Now it waits between attempts, longer
+  each time, and tries more often when tables are what changed. So a cluster can be shared with
+  others who change their tables, but should not be with somebody who does so all the time.
+
+What was not tried: a role other than `admin`, which a server should use, and a cluster in more
+than one region. If DSQL turns out not to work for us after all, a server on AWS can run PostgreSQL
+in a container, next to the others.
 
 ### What a small server costs
 
@@ -813,7 +826,8 @@ One query finds the grants that count for an item, and another finds what is sha
 their groups.
 
 **Checking first and then writing is not enough.** Two transactions can each check something that
-the other is about to change, and both succeed. These were tried with PostgreSQL 17:
+the other is about to change, and both succeed. These were tried with PostgreSQL 17, and then with
+Aurora DSQL, where the outcome was the same:
 
 | At the same time | With checks only | What prevents it |
 | --- | --- | --- |
@@ -864,6 +878,44 @@ and out of logs, as `SEC-02` in [AGENTS.md](../AGENTS.md) demands.
 things are harder: all changes would come from one account of our server, unless users link theirs;
 everybody with access to the repository can go around our permissions; and erasing means rewriting
 history that others may have copied.
+
+### The layout of the storage
+
+Everything of a project is under its ID, and nothing else is in a key. This is so in S3, and already
+on the local disk of a server with a catalog, where a key is a path:
+
+| Key | What it is |
+| --- | --- |
+| `v1/projects/<id>/current` | Which revision is the current one. Replaced with a conditional write |
+| `v1/projects/<id>/revisions/<number>.json` | The manifest of a revision: the files of the project, each with its path, size, and hash. Written once, and only if there is none |
+| `v1/projects/<id>/files/<hash>` | What is in a file, under its SHA-256 in hexadecimal. Written once |
+
+`<id>` is the ID as a UUID in lower case, and `<number>` has twelve digits, so that a list is in
+order. A server can be told a prefix to put before all of this. On the local disk, until step 7 of
+the architecture, there are no revisions yet: `v1/projects/<id>/` is the directory of the project
+itself, as KiCad would have it.
+
+Why it is like this:
+
+- **Names and folders are only in the catalog.** Renaming and moving write nothing here, and no key
+  has text that a user chose. So keys are short, and no two of them differ only in case or in the
+  encoding of a letter.
+- **Paths of files are only in manifests,** from the directory of the project, as in the protocol.
+  None leads out of it. The project file is the one `.kicad_pro` at the top.
+- **Erasing is deleting one prefix.** IDs are never used again, so nothing new can appear under it
+  later.
+- **Files are not shared between projects,** even if they are the same. Otherwise, erasing would
+  have to count who else uses a file. And whether an upload was already there would tell that
+  somebody else has the same file.
+- **The trash is in the catalog.** Contents of deleted projects stay where they are.
+- **Two servers cannot both make a revision.** The manifest is only written if there is none with
+  its number, and `current` only if it is still the one that was read.
+- **A new project** gets its files, then its first manifest, then `current`, and then its row in the
+  catalog. What a server leaves behind when it stops in between is under an ID that the catalog
+  does not have, and can be removed after some time.
+
+Unsaved changes are not here. They are on the server's disk, in a directory for each project ID.
+`v1` is there so that another layout can be told from this one.
 
 ## 7. Where this is checked
 
@@ -982,9 +1034,14 @@ file system. Two things to be careful about:
 
 #### Project IDs without a catalog
 
-The server gives a project a random ID when it is first opened, and only keeps it in memory, until
-the server stops. So the protocol is the same as in shared mode. Before it gives an ID, it looks up
-how the path is spelled on the disk. Then two spellings are one project on macOS and Windows too.
+The server gives a project a random ID when it first lists it, and only keeps it in memory, until
+the server stops. So the protocol is the same as in shared mode. Only what the storage lists gets
+an ID, with the path as the storage spells it. Then two spellings are one project on macOS and
+Windows too. _Done._
+
+A page that has a project open when the server is started again asks for the list, and goes on with
+the ID of the project at the same path. So the address of a page also says where the project is,
+as long as the server tells.
 
 **Unsaved changes have to outlast the server,** and the ID does not. After a restart, only the path
 says which project they may belong to. But they are kept with the versions of the files that they
@@ -996,7 +1053,17 @@ were made to, which shows whether these are still the same:
 | Are others by now, or another project's | The changes are set aside, and the user is asked whether to restore or discard them. Today, they are applied at once, as a conflict |
 
 So a new project at the path of an old one does not open with changes that were made to the old one,
-and nothing is lost if it is the same project after all.
+and nothing is lost if it is the same project after all. _Done,_ with these details:
+
+- It is so each time that a project is opened, not only after a restart. The ID lasts as long as the
+  server runs, but another project can be at the same path by then all the same.
+- A file that is stored exactly as it would be saved is not another one. The server saved it, and
+  stopped before it took note of that.
+- While changes are set aside, the project is shown as it is stored, and nobody can edit it.
+  Whoever can edit can answer, for everybody.
+- Restored changes are conflicts for the files that are others, so that saving them still asks
+  before it overwrites anything. Until they are saved, they are set aside again the next time that
+  the project is opened.
 
 **The same goes for a project that disappears and comes back** while the server runs. That it is
 gone does not end its ID, and discards nothing: a checkout with Git or a disk that was unplugged
@@ -1020,7 +1087,14 @@ Each part is useful on its own and can be a pull request of its own, or several.
    trial of the tables and queries on Aurora DSQL, before anything depends on them. Contents stay on
    the local disk for now, but the layout for S3 is decided here, by project ID. The command on the
    server starts here, with the first grant. So do
-   [project IDs without a catalog](#project-ids-without-a-catalog).
+   [project IDs without a catalog](#project-ids-without-a-catalog). _Started:_ the tables and
+   queries are in `cva-catalog-postgres`, behind the interface in `cva-catalog`, and their tests
+   pass with PostgreSQL 17 and with [Aurora DSQL](#which-database). Nothing uses the catalog yet.
+   The protocol is at version 3: projects are known by IDs, which a
+   server without a catalog keeps in memory, and files by their paths from the project. Unsaved
+   changes are set aside when the files are others by now. [The layout of the
+   storage](#the-layout-of-the-storage) is decided. _Still to do:_ the server with the catalog, and
+   the command with the first grant.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
@@ -1086,9 +1160,9 @@ is sent to it.
 
 **What was tried:** Nginx, oauth2-proxy 7.15.6, and our server together, on one computer, with a
 stand-in for the login server and without HTTPS. Also the tables, the queries for inheritance, and
-the changes at the same time, with PostgreSQL 17. And Apache 2.4.67 with WebSockets, without its
-module for signing in. **What was not:** Aurora DSQL, a real login server, the other proxies,
-Cognito, and Keycloak.
+the changes at the same time, with PostgreSQL 17 and with Aurora DSQL. And Apache 2.4.67 with
+WebSockets, without its module for signing in. **What was not:** a real login server, the other
+proxies, Cognito, and Keycloak.
 
 **Not covered here:** accounts for programs, such as a build server that exports files. They can
 send a token of their own, but the proxy has to let it through. They would need a last use instead

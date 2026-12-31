@@ -80,6 +80,19 @@ pub(crate) async fn version(storage: &ProjectStorage, path: &str) -> Result<File
     }
 }
 
+/// Whether a file is stored with exactly this text.
+pub(crate) async fn is_stored(
+    storage: &ProjectStorage,
+    path: &str,
+    text: &str,
+) -> Result<bool, FileError> {
+    match storage.read(path, text.len()).await {
+        Ok(stored) => Ok(stored.is_some_and(|stored| stored.contents == text.as_bytes())),
+        Err(error) if error.kind == FileErrorKind::Unavailable => Err(error),
+        Err(_) => Ok(false),
+    }
+}
+
 /// A project that was read and drawn.
 pub(crate) struct Loaded {
     pub(crate) view: View,
@@ -227,18 +240,11 @@ impl Reader<'_> {
         let Some(edited) = &mut self.edited else { return Ok(None) };
         let Some(file) = edited.get(path) else { return Ok(None) };
         let now = version(self.storage, path).await?;
-        if now != Ok(file.base.clone()) {
-            // Somebody else has changed it, or the server stopped after it was saved and before it
-            // could take note of that.
-            let is_stored = match self.storage.read(path, file.text.len()).await {
-                Ok(stored) => stored.is_some_and(|stored| stored.contents == file.text.as_bytes()),
-                Err(error) if error.kind == FileErrorKind::Unavailable => return Err(error.into()),
-                Err(_) => false,
-            };
-            if is_stored {
-                edited.remove(path);
-                return Ok(None);
-            }
+        // Somebody else has changed it, or the server stopped after it was saved and before it
+        // could take note of that.
+        if now != Ok(file.base.clone()) && is_stored(self.storage, path, &file.text).await? {
+            edited.remove(path);
+            return Ok(None);
         }
         self.files.0.insert(path.to_owned(), now);
         Ok(Some(if file.text.len() > self.bytes_left {
