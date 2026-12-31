@@ -11,8 +11,14 @@
 //!
 //! ```text
 //! CVA_TEST_POSTGRES=... cargo test -p cva-catalog-postgres -- --include-ignored postgres
-//! CVA_TEST_DSQL=... cargo test -p cva-catalog-postgres --features dsql -- --include-ignored dsql
+//! CVA_TEST_DSQL=... cargo test -p cva-catalog-postgres --features dsql -- \
+//!     --include-ignored dsql --test-threads 1
 //! ```
+//!
+//! Those for Aurora DSQL are run one at a time. It refuses whatever runs while somebody changes a
+//! table of the cluster, and each test makes and removes its own. The catalog tries again, so
+//! they mostly pass together as well. But the tests for two changes at the same time hold their
+//! transactions open themselves, and expect that exactly one of the two is refused.
 //!
 //! They are here and not in `tests`, as those for changes at the same time have to hold two
 //! transactions open, which the catalog itself never does.

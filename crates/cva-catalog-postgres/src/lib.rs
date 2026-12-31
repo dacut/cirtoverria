@@ -292,7 +292,7 @@ impl PostgresCatalog {
         for attempt in 0..TABLE_ATTEMPTS {
             match read().await {
                 Err(Failure::Database(error)) if is_conflict(&error) => wait(attempt).await,
-                read => return read,
+                result => return result,
             }
         }
         Err(busy_tables().into())
