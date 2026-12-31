@@ -122,44 +122,14 @@ async fn path_of(catalog: &dyn Catalog, id: ItemId) -> String {
 /// The grant that the command line asks for, if it is one that can be on `item`.
 fn checked_grant(item: &Item, arguments: &GrantArguments) -> Result<Grant, String> {
     let GrantArguments { principal, role, folder, this_folder_only, .. } = arguments;
-    if role.is_none() && folder.is_empty() {
-        return Err("a grant has to give something: use --role, --folder, or both".to_owned());
-    }
-    if item.kind == ItemKind::Project && (!folder.is_empty() || *this_folder_only) {
-        let message = format!(
-            "{:?} is a project: --folder and --this-folder-only are for folders",
-            item.name
-        );
-        return Err(message);
-    }
-    if *this_folder_only && role.is_some() {
-        let message = "a role is for the projects in the folder and below, so it cannot be for \
-                       this folder only: make two grants";
-        return Err(message.to_owned());
-    }
-    if *principal == Principal::Everyone {
-        if role.is_some_and(|role| role > Role::Viewer) {
-            return Err("everyone can be a viewer at most".to_owned());
-        }
-        if folder.iter().any(|permission| permission != FolderPermission::List) {
-            return Err("everyone can list a folder at most".to_owned());
-        }
-    }
-    if *principal == Principal::AuthenticatedUsers {
-        if role.is_some_and(|role| role > Role::Editor) {
-            return Err("whoever has signed in can be an editor at most".to_owned());
-        }
-        if folder.iter().any(|permission| permission == FolderPermission::Admin) {
-            let message = "whoever has signed in cannot have the folder permission admin";
-            return Err(message.to_owned());
-        }
-    }
-    Ok(Grant {
+    let grant = Grant {
         principal: principal.clone(),
         below: !this_folder_only,
         folder: *folder,
         role: *role,
-    })
+    };
+    grant.check(item.kind).map_err(|error| error.to_string())?;
+    Ok(grant)
 }
 
 /// A grant, for people.
