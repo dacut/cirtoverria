@@ -59,8 +59,8 @@ them. A server that opens files from strangers also needs limits on size, memory
 none on time yet, and a project can be made to take much longer to load than others of its size.
 Before a server is open to strangers, it should load projects in a process that it can stop.
 
-All crates but the server, its storage on disk and its catalog in PostgreSQL still build for
-WebAssembly, and CI checks it.
+All crates but the server, its storage on disk, its catalog in PostgreSQL and the command for that
+still build for WebAssembly, and CI checks it.
 That keeps open the option of running commands in the browser too, if waiting for the server ever
 feels slow.
 
@@ -83,6 +83,7 @@ UUIDs from their caller, so that the same input always gives the same result.
 | `cva-storage`             | The async storage interface, with local disk (`cva-storage-disk`) and S3 in crates of their own                                                            |
 | `cva-access`              | What somebody can do, worked out from grants and folders                                                                                                   |
 | `cva-catalog`             | The async interface for folders, grants, and users, with PostgreSQL in a crate of its own                                                                  |
+| `cva-admin`               | The command of whoever runs a shared server: the tables of the catalog, its folders and projects, and the first grants                                    |
 | `cva-protocol`            | What the server and its viewers send each other, with examples that both sides are tested with                                                               |
 | `cva-server`              | HTTP and live updates, checking who sent a request, and permissions                                                                                          |
 | `web/`                      | The TypeScript UI, including an embeddable viewer                                                                                                            |
