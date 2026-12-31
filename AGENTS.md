@@ -62,11 +62,7 @@ pub use {
   label, its state and whether it is editable. A change away from focus SHOULD be announced through a live region. Text
   SHOULD have 4.5:1 contrast and controls 3:1; color SHOULD NOT be the only signal. With each UI screenshot, also read
   the accessibility tree.
-- **CODE-16**: Feature names MUST NOT use another company's trademarked product or feature names; describe it in our
-  own words. The ban applies wherever a user can read the name; identifiers in code are exempt. Naming a format, a
-  protocol or a program we interoperate with is fine as a plain statement of fact ("imports KiCad boards"). For each new
-  feature name, you SHOULD search trademark registers and the vendor's published trademarks, and note the outcome in the
-  PR. When in doubt, pick another name.
+- **CODE-16**: Withdrawn. (Was driving agents to be too pedantic.)
 - **CODE-17**: For the Rust crates you changed, `cargo fmt`, `cargo clippy -p <crate> --all-targets`, and `cargo test`
   or `cargo nextest run -p <crate>` MUST pass.
 - **CODE-18**: Every UI SHOULD reach WCAG 2.2 AA, with controls built to the matching WAI-ARIA Authoring Practices
@@ -119,7 +115,8 @@ pub use {
 - **TEST-03**: A bug fix SHOULD add a test that fails without it, unless the fixed code is a few lines you can check by
   reading. A crash fix SHOULD also add its input to the crate's hostile-input sweep.
 - **TEST-04**: Integration tests SHOULD be one binary per crate, `tests/it/main.rs`.
-- **TEST-05**: You MUST NOT delete, weaken, `#[ignore]` or skip a test to make a check pass.
+- **TEST-05**: You MUST NOT delete, weaken, `#[ignore]`, or skip a test solely to make a check pass. It is ok to change
+  tests to meet adjusted specifications or requirements.
 - **TEST-06**: Cuts and quarantines SHOULD be in a PR of their own, which MUST list every removed test and why. TEST-05
   has one exception: a test that has failed intermittently on at least two unrelated PRs MAY be marked
   `#[ignore = "flaky: #<issue>"]` while its issue is open. A test that fails consistently MUST NOT be.
