@@ -16,7 +16,7 @@ pub struct Step<'a> {
     pub kind: ItemKind,
 
     /// Whether it is the root, which is the one folder that is in no other. The last of a way
-    /// is, and no other.
+    /// is, and no other. This has to come from the item, and not from where it is in the way.
     pub is_root: bool,
 
     /// Whether the grants on the folders that it is in are for it too.
@@ -72,7 +72,8 @@ impl Access {
     ///
     /// This is what it takes to switch whether the item inherits, and to move it if it does.
     /// Both change who can do what with everything below it, as a grant for everything below
-    /// does. Somebody who is an Admin of this folder only cannot.
+    /// does. Somebody who is an Admin of this folder only cannot. It is asked of the item as it
+    /// is before the change: afterwards, they may be one by the grants that the change let in.
     pub fn is_admin_of_all(&self) -> bool {
         match self.kind {
             ItemKind::Folder => self.admin_below && self.role == Some(Role::Admin),
@@ -174,6 +175,9 @@ fn is_whole(way: &[Step<'_>]) -> bool {
 /// The root needs none itself. So if the answer for it is no after a grant on it is taken away,
 /// the change can still be made if each item in the root that inherits has an Admin then. That is
 /// for the caller to ask, with the root as it would be.
+///
+/// A grant for this folder only never counts here. So taking one away needs no asking, for the
+/// root or for any other folder.
 ///
 /// The Admin has to be somebody. A grant for a user who never signed in, or for a group with a
 /// mistake in its name, may be for nobody at all. So it has to be `who`, who makes the change, as

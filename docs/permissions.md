@@ -481,7 +481,7 @@ The page says this when somebody shares a project, above all with Everyone.
 | `createProject` | Creating projects in it |
 | `createSubfolder` | Creating folders in it |
 | `delete` | Removing the folder if it is empty |
-| `admin` | All of the above, renaming, moving, and changing grants |
+| `admin` | All of the above, renaming, moving, and changing grants. Moving a folder that inherits, and changing grants for what is below, [take more](#rules-for-admins) |
 
 A grant on a folder has any of these, a role for projects, or both: "the group Hardware can create
 projects in this folder and below, and is Editor of everything in it". Everything but `delete`
@@ -527,7 +527,8 @@ What follows from it:
 
 - **It needs `admin` on the item,** and for a folder also on everything below it, with the role
   Admin for the projects there. Switching it, on or off, changes who can do what with all of that,
-  as a grant for everything below does. The page lists the inherited grants and asks which to
+  as a grant for everything below does. What counts is what somebody has before the switch, and
+  not what the grants from above would give them after it. The page lists the inherited grants and asks which to
   keep. Those become grants on the item. Whoever does it always stays Admin, or they would shut
   themselves out.
 - **It can shut out the Admins of the folder above.** If the only Admin of the item leaves, an
@@ -569,7 +570,8 @@ Admin. Somebody with `admin` for this folder only is an Admin of it, but does no
 
 The root needs no Admin, but what is in it and inherits can have its only one from there. So when a
 grant on the root is taken away and the root is left without such an Admin, each item in it that
-inherits is checked instead.
+inherits is checked instead. That is only for a grant for everything below. One for this folder
+only gives nothing to what is in a folder, so taking it away needs no check, here or elsewhere.
 
 The Admin that counts has to be a user who has signed in before, or a group that whoever makes the
 change is in. An invitation, or a group with a typing error in its name, may be nobody at all. If it
