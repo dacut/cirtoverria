@@ -1569,6 +1569,7 @@ name = "cva-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cva-catalog",
  "cva-kicad-board",
  "cva-kicad-common",
  "cva-kicad-design",
@@ -1594,6 +1595,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tower",
  "tower-http 0.7.1",
+ "uuid",
 ]
 
 [[package]]

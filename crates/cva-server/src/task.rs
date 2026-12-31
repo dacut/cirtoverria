@@ -72,6 +72,9 @@ struct Task {
     shared: Arc<Shared>,
     path: String,
 
+    /// What the project is called, if that is not the name of its project file.
+    name: Option<Arc<str>>,
+
     /// The files that the project can use.
     storage: ProjectStorage,
 
@@ -114,7 +117,8 @@ pub(crate) async fn run(
     mut works: UnboundedReceiver<Work>,
 ) {
     let shared = entry.shared.clone();
-    let mut task = match Task::open(shared.clone(), entry.path.clone(), &state).await {
+    let (path, name) = (entry.path.clone(), entry.name.clone());
+    let mut task = match Task::open(shared.clone(), path, name, &state).await {
         Ok(task) => task,
         Err(error) => {
             // Whoever comes after this tries again.
@@ -159,6 +163,7 @@ impl Task {
     async fn open(
         shared: Arc<Shared>,
         path: String,
+        name: Option<Arc<str>>,
         state: &watch::Sender<State>,
     ) -> Result<Self, ApiError> {
         let storage = shared.storage(&path);
@@ -199,8 +204,10 @@ impl Task {
         let status = status_of(&storage, error.as_deref(), libraries, editing.as_ref(), &files);
         let (view, instance) = (loaded.view.with_status(status), random_uuid()?);
         let max_info = limits.info_bytes;
-        let of = path.clone();
-        let latest = move || Revision::new(LiveProject::new(instance, view), &of, max_info);
+        let (of, called) = (path.clone(), name.clone());
+        let latest = move || {
+            Revision::new(LiveProject::new(instance, view), &of, called.as_deref(), max_info)
+        };
         let latest = Arc::new(compute(latest).await??);
         // All of this takes time and memory.
         drop(turn);
@@ -208,6 +215,7 @@ impl Task {
         let mut task = Self {
             shared: shared.clone(),
             path,
+            name,
             storage,
             state: state.clone(),
             latest,
@@ -353,13 +361,13 @@ impl Task {
         // is short.
         let max_info =
             if view.is_some() { self.shared.options.limits.info_bytes } else { usize::MAX };
-        let (latest, path) = (self.latest.clone(), self.path.clone());
+        let (latest, path, name) = (self.latest.clone(), self.path.clone(), self.name.clone());
         compute(move || {
             let next = match view {
                 Some(view) => latest.live.updated(view.with_status(status)),
                 None => latest.live.with_status(status),
             };
-            next.map(|next| Revision::new(next, &path, max_info)).transpose()
+            next.map(|next| Revision::new(next, &path, name.as_deref(), max_info)).transpose()
         })
         .await?
     }
