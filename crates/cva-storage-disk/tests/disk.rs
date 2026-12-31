@@ -41,6 +41,16 @@ async fn projects() {
     let storage = DiskStorage::new(&root).unwrap();
     let projects = storage.projects().await.unwrap();
     assert_eq!(projects, ["a/B.KICAD_PRO", "a/b/x y.kicad_pro", &deep, "z.kicad_pro"]);
+    // One directory alone, without those in it.
+    assert_eq!(storage.projects_in("a").await.unwrap(), ["a/B.KICAD_PRO"]);
+    assert_eq!(storage.projects_in("a/b").await.unwrap(), ["a/b/x y.kicad_pro"]);
+    for none in ["d", "none", "none/none", "z.kicad_pro", ".git"] {
+        assert_eq!(storage.projects_in(none).await, Ok(Vec::new()), "{none}");
+    }
+    for bad in ["", "..", "a/..", "/a"] {
+        let error = storage.projects_in(bad).await.unwrap_err();
+        assert_eq!(error.kind, FileErrorKind::InvalidPath, "{bad}");
+    }
 
     assert!(DiskStorage::new(dir.join("none")).is_err());
     assert!(DiskStorage::new(root.join("z.kicad_pro")).is_err());
@@ -50,6 +60,7 @@ async fn projects() {
         let path = "z.kicad_pro";
         for error in [
             storage.projects().await.unwrap_err(),
+            storage.projects_in("a").await.unwrap_err(),
             storage.read(path, 10).await.unwrap_err(),
             storage.version(path).await.unwrap_err(),
         ] {
@@ -160,6 +171,11 @@ async fn links() {
         assert_eq!(storage.version(path).await, Ok(None), "{path}");
     }
     assert_eq!(storage.projects().await.unwrap(), ["a/real.kicad_pro"]);
+    assert_eq!(storage.projects_in("a").await.unwrap(), ["a/real.kicad_pro"]);
+    // Neither a directory that is a link nor one beyond it has anything.
+    for linked in ["in", "out", "out/back/a", "a/loop/a"] {
+        assert_eq!(storage.projects_in(linked).await, Ok(Vec::new()), "{linked}");
+    }
 }
 
 /// Somebody who can put links in the directory while the server runs cannot lead it out of there.

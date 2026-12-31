@@ -1601,6 +1601,7 @@ name = "cva-storage"
 version = "0.1.0"
 dependencies = [
  "cva-kicad-project",
+ "uuid",
 ]
 
 [[package]]

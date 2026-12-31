@@ -136,6 +136,13 @@ mod tests {
         let files = [("b/b.kicad_pro", "{}"), ("a.kicad_pro", "{}"), ("a.kicad_sch", "abc")];
         let storage: MemoryStorage = files.into_iter().collect();
         assert_eq!(now(storage.projects()).unwrap(), ["a.kicad_pro", "b/b.kicad_pro"]);
+        storage.insert("b/c/c.kicad_pro", "{}");
+        storage.insert("bb/b.kicad_pro", "{}");
+        assert_eq!(now(storage.projects_in("b")).unwrap(), ["b/b.kicad_pro"]);
+        assert_eq!(now(storage.projects_in("b/c")).unwrap(), ["b/c/c.kicad_pro"]);
+        assert_eq!(now(storage.projects_in("c")), Ok(Vec::new()));
+        assert_eq!(now(storage.projects_in("b/")).unwrap_err().kind, FileErrorKind::InvalidPath);
+        assert!(storage.remove("b/c/c.kicad_pro") && storage.remove("bb/b.kicad_pro"));
 
         let first = now(storage.read("a.kicad_sch", 3)).unwrap().unwrap();
         assert_eq!(first.contents, b"abc");

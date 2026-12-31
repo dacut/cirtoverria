@@ -13,3 +13,4 @@ version.workspace = true
 
 [dependencies]
 cva-kicad-project.workspace = true
+uuid.workspace = true
