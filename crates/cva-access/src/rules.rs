@@ -8,12 +8,16 @@ use crate::{
 /// A folder or a project with the grants on it, as a step on the way from an item up to the root.
 ///
 /// A way has the item first, then the folder that it is in, and so on, with the root last. It has
-/// all of them, also those above an item that does not inherit. If some are missing at the end,
-/// their grants are missing, and nothing more is allowed for that.
+/// all of them, also those above an item that does not inherit. A way that does not end at the
+/// root, or that cannot be for another reason, allows nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct Step<'a> {
     /// What it is. Only the first of a way can be a project.
     pub kind: ItemKind,
+
+    /// Whether it is the root, which is the one folder that is in no other. The last of a way
+    /// is, and no other.
+    pub is_root: bool,
 
     /// Whether the grants on the folders that it is in are for it too.
     pub inherits: bool,
@@ -53,7 +57,8 @@ impl Access {
         self.here.contains(permission)
     }
 
-    /// Whether they can change the grants on the item at all, and whether it inherits.
+    /// Whether they are an Admin of the item: whether they can change grants on it at all. Which
+    /// ones is another question ([`Self::can_change`]).
     pub fn is_admin(&self) -> bool {
         match self.kind {
             ItemKind::Folder => self.here.contains(FolderPermission::Admin),
@@ -62,8 +67,13 @@ impl Access {
     }
 
     /// Whether they are an Admin of the item and of whatever inherits from it: of the folder, of
-    /// the folders in it, and of the projects in these.
-    fn is_admin_of_all(&self) -> bool {
+    /// the folders in it, and of the projects in these. For a project, that is the same as
+    /// [being its Admin](Self::is_admin).
+    ///
+    /// This is what it takes to switch whether the item inherits, and to move it if it does.
+    /// Both change who can do what with everything below it, as a grant for everything below
+    /// does. Somebody who is an Admin of this folder only cannot.
+    pub fn is_admin_of_all(&self) -> bool {
         match self.kind {
             ItemKind::Folder => self.admin_below && self.role == Some(Role::Admin),
             ItemKind::Project => self.is_admin(),
@@ -109,14 +119,14 @@ fn given(grant: &Grant) -> (FolderPermissions, Option<Role>) {
 /// inherits, those on the folder that it is in count as well, if they are for what is below.
 /// A role in a grant for this folder only gives nothing, as a folder itself has nothing to edit.
 ///
-/// If the way is empty, or has a project where a folder has to be, the answer is nothing.
+/// If the way [cannot be](Step), the answer is nothing, whatever the grants on it are.
 pub fn access(who: &Who, way: &[Step<'_>]) -> Access {
     let Some(item) = way.first() else { return Access::none(ItemKind::Project) };
     let mut access = Access::none(item.kind);
+    if !is_whole(way) {
+        return access;
+    }
     for (above, step) in way.iter().enumerate() {
-        if above > 0 && step.kind != ItemKind::Folder {
-            return Access::none(item.kind);
-        }
         for grant in step.grants.iter().filter(|grant| who.is(&grant.principal)) {
             let (folder, role) = given(grant);
             match item.kind {
@@ -141,24 +151,37 @@ pub fn access(who: &Who, way: &[Step<'_>]) -> Access {
     access
 }
 
-/// Whether the first item of `way` has an Admin, so that somebody can change its grants and
-/// those of whatever inherits from it. The root needs none.
+/// Whether a way can be: it ends at the root and has it nowhere else, and all in it but the first
+/// are folders.
+fn is_whole(way: &[Step<'_>]) -> bool {
+    let last = way.len().saturating_sub(1);
+    let fits = |(at, step): (usize, &Step<'_>)| {
+        let is_folder = step.kind == ItemKind::Folder;
+        step.is_root == (at == last) && (is_folder || (at == 0 && !step.is_root))
+    };
+    !way.is_empty() && way.iter().enumerate().all(fits)
+}
+
+/// Whether the first item of `way` has an Admin of it and of whatever inherits from it
+/// ([`Access::is_admin_of_all`]), who is somebody.
 ///
-/// This is asked of the way as it would be after a change: without a grant, with an item that no
-/// longer inherits, or in another folder. A change that would leave no Admin is refused. Only the
-/// item that is changed has to be asked about, as an Admin of it is one of whatever inherits from
-/// it: for a folder, they have to have `admin` for it and the folders below, and be Admin of the
-/// projects below.
+/// Everything but the root has to have one, so that somebody can change its grants. This is asked
+/// of the way as it would be after a change: without a grant, with an item that no longer
+/// inherits, or in another folder. A change that would leave no Admin is refused. Only the item
+/// that is changed has to be asked about, as an Admin of it and of whatever inherits from it is
+/// one of these too.
+///
+/// The root needs none itself. So if the answer for it is no after a grant on it is taken away,
+/// the change can still be made if each item in the root that inherits has an Admin then. That is
+/// for the caller to ask, with the root as it would be.
 ///
 /// The Admin has to be somebody. A grant for a user who never signed in, or for a group with a
 /// mistake in its name, may be for nobody at all. So it has to be `who`, who makes the change, as
 /// the user and through the groups that they are in, or another user for whom `has_signed_in`
-/// says yes. Groups that `who` is not in do not count, as nobody knows who is in them. The
-/// built-in groups never do, as they cannot be Admin.
+/// says yes. That should say no for a user who is blocked or disabled, too. Groups that `who` is
+/// not in do not count, as nobody knows who is in them. The built-in groups never do, as they
+/// cannot be Admin.
 pub fn has_admin(who: &Who, way: &[Step<'_>], has_signed_in: impl Fn(UserId) -> bool) -> bool {
-    if way.len() == 1 {
-        return true;
-    }
     if access(who, way).is_admin_of_all() {
         return true;
     }

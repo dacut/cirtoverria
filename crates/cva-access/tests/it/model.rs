@@ -144,16 +144,18 @@ pub fn can_change(list: &[Grant], kind: ItemKind, who: &Who, grant: &Grant) -> b
     (grant.folder.is_empty() || of_folders) && (grant.role.is_none() || of_projects)
 }
 
+/// Whether somebody is an Admin of an item and of whatever inherits from it.
+pub fn is_admin_of_all(list: &[Grant], kind: ItemKind, who: &Who) -> bool {
+    match kind {
+        ItemKind::Project => is_admin(list, kind, who),
+        ItemKind::Folder => is_admin_below(list, who) == (true, true),
+    }
+}
+
 /// Whether an item has an Admin who is somebody: `who` without the built-in groups, or one of the
 /// users who have signed in.
-pub fn has_admin(item: &Item, list: &[Grant], who: &Who, signed_in: &[UserId]) -> bool {
-    if item.parent.is_none() {
-        return true;
-    }
-    let is_one = |who: &Who| match item.kind {
-        ItemKind::Project => is_admin(list, item.kind, who),
-        ItemKind::Folder => is_admin_below(list, who) == (true, true),
-    };
+pub fn has_admin(list: &[Grant], kind: ItemKind, who: &Who, signed_in: &[UserId]) -> bool {
     let alone = |id: &UserId| Who::user(*id, "", [], crate::NO_GROUPS);
+    let is_one = |who: &Who| is_admin_of_all(list, kind, who);
     is_one(who) || signed_in.iter().any(|id| is_one(&alone(id)))
 }

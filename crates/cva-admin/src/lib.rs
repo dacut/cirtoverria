@@ -14,7 +14,7 @@ mod arguments;
 mod import;
 
 use {
-    cva_access::{FolderPermission, Grant, Principal, Role},
+    cva_access::{FolderPermission, Grant, GrantError, Principal, Role},
     cva_catalog::{
         Actor, Catalog, CatalogError, Change, Item, ItemId, ItemKind, MAX_DEPTH, NewItem, name_key,
     },
@@ -128,7 +128,25 @@ fn checked_grant(item: &Item, arguments: &GrantArguments) -> Result<Grant, Strin
         folder: *folder,
         role: *role,
     };
-    grant.check(item.kind).map_err(|error| error.to_string())?;
+    // The rules say why not. This says it with the words of the command line.
+    let refused = |error: GrantError| match (error, principal) {
+        (GrantError::Nothing, _) => {
+            "a grant has to give something: use --role, --folder, or both".to_owned()
+        }
+        (GrantError::NotAFolder, _) => {
+            format!("{:?} is a project: --folder and --this-folder-only are for folders", item.name)
+        }
+        (GrantError::TooMuch, Principal::Everyone) => {
+            "everyone can be a viewer and list a folder at most".to_owned()
+        }
+        (GrantError::TooMuch, Principal::AuthenticatedUsers) => {
+            "whoever has signed in can be an editor at most, and cannot have the folder \
+             permission admin"
+                .to_owned()
+        }
+        (error, _) => error.to_string(),
+    };
+    grant.check(item.kind).map_err(refused)?;
     Ok(grant)
 }
 

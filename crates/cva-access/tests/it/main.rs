@@ -6,7 +6,9 @@ mod model;
 use {
     cva_access::{
         Access, BuiltInGroups, FolderPermission, FolderPermissions, Grant, GrantError, ItemKind,
-        Principal, ProjectPermission, Role, Step, UserId, Who, access, has_admin,
+        Principal,
+        ProjectPermission::{self, Admin, Comment, Edit, View},
+        Role, Step, UserId, Who, access, has_admin,
     },
     model::{Can, Item},
     uuid::Uuid,
@@ -44,17 +46,21 @@ fn grant(
     Grant { principal, below, folder: folder.iter().copied().collect(), role }
 }
 
+/// The root.
+fn top(grants: &[Grant]) -> Step<'_> {
+    Step { kind: ItemKind::Folder, is_root: true, inherits: true, grants }
+}
+
 fn folder(inherits: bool, grants: &[Grant]) -> Step<'_> {
-    Step { kind: ItemKind::Folder, inherits, grants }
+    Step { kind: ItemKind::Folder, is_root: false, inherits, grants }
 }
 
 fn project(inherits: bool, grants: &[Grant]) -> Step<'_> {
-    Step { kind: ItemKind::Project, inherits, grants }
+    Step { kind: ItemKind::Project, is_root: false, inherits, grants }
 }
 
 /// What somebody can do with a project, and with a folder.
 fn all_of(access: &Access) -> (Vec<ProjectPermission>, Vec<FolderPermission>) {
-    use ProjectPermission::{Admin, Comment, Edit, View};
     let project = [View, Comment, Edit, Admin].into_iter().filter(|can| access.can(*can));
     let folder = FolderPermission::ALL.into_iter().filter(|can| access.can_in_folder(*can));
     (project.collect(), folder.collect())
@@ -69,7 +75,7 @@ fn nothing() -> (Vec<ProjectPermission>, Vec<FolderPermission>) {
 #[test]
 fn a_grant_for_this_folder_only_stops_there() {
     let on_root = [grant(Principal::AuthenticatedUsers, false, &[FolderPermission::List], None)];
-    let root = folder(true, &on_root);
+    let root = top(&on_root);
     let inside = [folder(true, &[]), root];
     let somebody = alone(1, BuiltInGroups::default());
 
@@ -93,7 +99,7 @@ fn what_does_not_inherit_only_has_its_own_grants() {
     ];
     let on_project = [grant(Principal::User(user(2)), true, &[], Some(Role::Viewer))];
     let boards = folder(true, &on_folder);
-    let root = folder(true, &[]);
+    let root = top(&[]);
     let (member, admin) = (in_hardware(2), alone(1, BuiltInGroups::default()));
 
     // In the folder, the group can create projects, and so can list it, and edits what is in it.
@@ -102,13 +108,13 @@ fn what_does_not_inherit_only_has_its_own_grants() {
     assert!(in_folder.can_in_folder(FolderPermission::List));
     assert!(!in_folder.can_in_folder(FolderPermission::Delete) && !in_folder.is_admin());
     let shared = access(&member, &[project(true, &on_project), boards, root]);
-    assert!(shared.can(ProjectPermission::Edit) && !shared.can(ProjectPermission::Admin));
+    assert!(shared.can(Edit) && !shared.can(Admin));
     assert!(access(&admin, &[project(true, &on_project), boards, root]).is_admin());
 
     // A project that does not inherit shuts out the group, and the Admin of the folder too.
     let private = [project(false, &on_project), boards, root];
     let seen = access(&member, &private);
-    assert!(seen.can(ProjectPermission::View) && !seen.can(ProjectPermission::Comment));
+    assert!(seen.can(View) && !seen.can(Comment));
     assert_eq!(all_of(&access(&in_hardware(3), &private)), nothing());
     assert_eq!(all_of(&access(&admin, &private)), nothing());
 
@@ -126,23 +132,29 @@ fn strangers_cannot_take_over() {
         grant(Principal::Everyone, true, &all, Some(Role::Admin)),
         grant(Principal::AuthenticatedUsers, true, &all, Some(Role::Admin)),
     ];
-    let (root, stranger) = (folder(true, &[]), Who::stranger(BOTH_GROUPS));
+    let (root, stranger) = (top(&[]), Who::stranger(BOTH_GROUPS));
     let signed_in = alone(1, BOTH_GROUPS);
 
     let public = access(&stranger, &[project(true, &grants), root]);
-    assert_eq!(all_of(&public).0, [ProjectPermission::View]);
+    assert_eq!(all_of(&public).0, [View]);
     assert_eq!(
         all_of(&access(&stranger, &[folder(true, &grants), root])).1,
         [FolderPermission::List]
     );
     let theirs = access(&signed_in, &[project(true, &grants), root]);
-    assert!(theirs.can(ProjectPermission::Edit) && !theirs.is_admin());
+    assert!(theirs.can(Edit) && !theirs.is_admin());
     let in_folder = access(&signed_in, &[folder(true, &grants), root]);
     assert!(in_folder.can_in_folder(FolderPermission::Delete) && !in_folder.is_admin());
 
-    // Such grants are also refused when they are made.
-    for stored in &grants {
-        assert_eq!(stored.check(ItemKind::Folder), Err(GrantError::TooMuch));
+    // Such grants are also refused when they are made, for a role or a permission alone too.
+    let too_much = [
+        grant(Principal::Everyone, true, &[], Some(Role::Commenter)),
+        grant(Principal::Everyone, true, &[FolderPermission::CreateProject], None),
+        grant(Principal::AuthenticatedUsers, true, &[], Some(Role::Admin)),
+        grant(Principal::AuthenticatedUsers, false, &[FolderPermission::Admin], None),
+    ];
+    for refused in grants.iter().chain(&too_much) {
+        assert_eq!(refused.check(ItemKind::Folder), Err(GrantError::TooMuch), "{refused:?}");
     }
     let most = [
         grant(Principal::Everyone, true, &[FolderPermission::List], Some(Role::Viewer)),
@@ -179,7 +191,7 @@ fn grants_that_cannot_be_made() {
     // A role for this folder only gives nothing if it is there all the same.
     let stored = [grant(somebody, false, &list, Some(Role::Editor))];
     let who = alone(1, BuiltInGroups::default());
-    let below = access(&who, &[project(true, &[]), folder(true, &stored)]);
+    let below = access(&who, &[project(true, &[]), top(&stored)]);
     assert_eq!(all_of(&below), nothing());
 }
 
@@ -187,7 +199,7 @@ fn grants_that_cannot_be_made() {
 #[test]
 fn nobody_gives_more_than_they_have() {
     let admin_here = [grant(Principal::User(user(1)), false, &[FolderPermission::Admin], None)];
-    let root = folder(true, &admin_here);
+    let root = top(&admin_here);
     let who = alone(1, BuiltInGroups::default());
     let other = Principal::User(user(2));
     let here = grant(other.clone(), false, &[FolderPermission::CreateSubfolder], None);
@@ -199,11 +211,19 @@ fn nobody_gives_more_than_they_have() {
 
     // An Admin of the folders below is not one of the projects in them.
     let of_folders = [grant(Principal::User(user(1)), true, &[FolderPermission::Admin], None)];
-    let top = access(&who, &[folder(true, &of_folders)]);
+    let shared = access(&who, &[folder(true, &of_folders), root]);
     let role = grant(other.clone(), true, &[], Some(Role::Viewer));
-    assert!(top.can_change(&below) && !top.can_change(&role));
+    assert!(shared.can_change(&below) && !shared.can_change(&role));
     let of_both = [Grant::admin(Principal::User(user(1)), ItemKind::Folder)];
-    assert!(access(&who, &[folder(true, &of_both)]).can_change(&role));
+    assert!(access(&who, &[folder(true, &of_both), root]).can_change(&role));
+
+    // Whether a folder inherits is for an Admin of all that is in it. Somebody who is one of this
+    // folder only would otherwise let the grants from above in, or shut them out, where they are
+    // nobody.
+    let (here_only, of_all) = (access(&who, &[folder(false, &admin_here), root]), shared);
+    assert!(here_only.is_admin() && !here_only.is_admin_of_all());
+    assert!(of_all.is_admin() && !of_all.is_admin_of_all());
+    assert!(access(&who, &[folder(false, &of_both), root]).is_admin_of_all());
 
     // Whoever is not an Admin changes no grants, however little they give.
     let editor = [grant(Principal::User(user(1)), true, &[], Some(Role::Editor))];
@@ -214,7 +234,7 @@ fn nobody_gives_more_than_they_have() {
 #[test]
 fn everything_has_an_admin() {
     let hardware = group(ISSUERS[0], GROUPS[0]);
-    let root = folder(true, &[]);
+    let root = top(&[]);
     let nobody_yet = |_| false;
     let (member, outsider) = (in_hardware(1), alone(2, BuiltInGroups::default()));
 
@@ -237,20 +257,69 @@ fn everything_has_an_admin() {
     let of_all = [Grant::admin(Principal::User(user(1)), ItemKind::Folder)];
     assert!(has_admin(&member, &[folder(false, &of_all), root], nobody_yet));
 
-    // The root needs none.
-    assert!(has_admin(&outsider, &[root], nobody_yet));
+    // The root needs none. But what is in it and inherits can have its only one from there, so
+    // that has to be asked about when a grant on the root goes.
+    let (before, after) = (top(&of_all), top(&[]));
+    assert!(has_admin(&member, &[before], nobody_yet) && !has_admin(&member, &[after], nobody_yet));
+    assert!(has_admin(&member, &[folder(true, &[]), before], nobody_yet));
+    assert!(!has_admin(&member, &[folder(true, &[]), after], nobody_yet));
+    assert!(has_admin(&member, &[folder(true, &of_all), after], nobody_yet));
 }
 
-/// A way that cannot be gives nothing.
+/// The built-in groups are whoever the server says, and nobody if it does not use them.
+#[test]
+fn built_in_groups_can_be_off() {
+    let public = [grant(Principal::Everyone, true, &[], Some(Role::Viewer))];
+    let internal = [grant(Principal::AuthenticatedUsers, true, &[], Some(Role::Viewer))];
+    let root = top(&[]);
+    let sees = |who: &Who, grants: &[Grant]| access(who, &[project(true, grants), root]).can(View);
+    let only = |everyone, authenticated_users| BuiltInGroups { everyone, authenticated_users };
+
+    // Everyone is whoever has not signed in, and whoever has.
+    assert!(sees(&Who::stranger(only(true, false)), &public));
+    assert!(sees(&alone(1, only(true, false)), &public));
+    assert!(!sees(&Who::stranger(only(false, true)), &public));
+    assert!(!sees(&alone(1, only(false, true)), &public));
+
+    // Whoever has not signed in is never one of those who have.
+    assert!(sees(&alone(1, only(false, true)), &internal));
+    assert!(!sees(&alone(1, only(true, false)), &internal));
+    assert!(!sees(&Who::stranger(BOTH_GROUPS), &internal));
+
+    // A server is not for the public unless somebody says so.
+    assert!(!sees(&Who::stranger(BuiltInGroups::default()), &public));
+    assert!(sees(&alone(1, BuiltInGroups::default()), &internal));
+}
+
+/// A way that cannot be gives nothing, whatever the grants on it are.
 #[test]
 fn ways_that_are_broken() {
     let admin = [Grant::admin(Principal::User(user(1)), ItemKind::Project)];
+    let of_folder = [Grant::admin(Principal::User(user(1)), ItemKind::Folder)];
     let who = alone(1, BuiltInGroups::default());
-    assert!(access(&who, &[project(true, &admin)]).is_admin());
-    let in_a_project = [project(true, &admin), project(true, &[]), folder(true, &[])];
-    assert_eq!(all_of(&access(&who, &in_a_project)), nothing());
-    assert_eq!(all_of(&access(&who, &[])), nothing());
-    assert!(!has_admin(&who, &[], |_| true));
+    let root = top(&[]);
+    assert!(access(&who, &[project(false, &admin), folder(true, &[]), root]).is_admin());
+    assert!(has_admin(&who, &[project(false, &admin), folder(true, &[]), root], |_| false));
+
+    let lone_root = Step { kind: ItemKind::Project, ..top(&admin) };
+    let broken: [&[Step<'_>]; 7] = [
+        &[],
+        // It does not reach the root, even if nothing above the item would count.
+        &[project(false, &admin)],
+        &[project(false, &admin), folder(true, &[])],
+        &[folder(false, &of_folder)],
+        // Something is in a project.
+        &[project(false, &admin), project(true, &[]), root],
+        &[folder(false, &of_folder), project(true, &[]), root],
+        // The root is in something, or is a project.
+        &[project(false, &admin), root, root],
+    ];
+    for way in broken.into_iter().chain([&[lone_root][..]]) {
+        let allowed = access(&who, way);
+        assert_eq!(all_of(&allowed), nothing(), "{way:?}");
+        assert!(!allowed.is_admin() && !allowed.is_admin_of_all(), "{way:?}");
+        assert!(!has_admin(&who, way, |_| true), "{way:?}");
+    }
 }
 
 /// Numbers that look random, and are the same each time.
@@ -299,10 +368,13 @@ impl Random {
     fn items(&mut self) -> Vec<Item> {
         let mut items =
             vec![Item { parent: None, kind: ItemKind::Folder, inherits: true, grants: Vec::new() }];
-        for _ in 0..self.below(10) {
+        for _ in 0..self.below(16) {
             let folders: Vec<usize> =
                 (0..items.len()).filter(|at| items[*at].kind == ItemKind::Folder).collect();
-            let parent = Some(folders[self.below(folders.len())]);
+            // Often in the newest folder, so that some are deep in each other.
+            let newest = folders.len() - 1;
+            let parent =
+                Some(folders[if self.chance(50) { newest } else { self.below(newest + 1) }]);
             let kind = if self.chance(60) { ItemKind::Folder } else { ItemKind::Project };
             items.push(Item { parent, kind, inherits: self.chance(75), grants: Vec::new() });
         }
@@ -331,7 +403,7 @@ fn way(items: &[Item], mut at: usize) -> Vec<Step<'_>> {
     let mut way = Vec::new();
     loop {
         let Item { parent, kind, inherits, grants } = &items[at];
-        way.push(Step { kind: *kind, inherits: *inherits, grants });
+        way.push(Step { kind: *kind, is_root: parent.is_none(), inherits: *inherits, grants });
         let Some(parent) = parent else { return way };
         at = *parent;
     }
@@ -373,10 +445,10 @@ fn the_rules_agree_with_a_simple_version() {
                 let real = access(&who, &way);
                 for can in Can::ALL {
                     let allowed = match can {
-                        Can::View => real.can(ProjectPermission::View),
-                        Can::Comment => real.can(ProjectPermission::Comment),
-                        Can::Edit => real.can(ProjectPermission::Edit),
-                        Can::Admin => real.can(ProjectPermission::Admin),
+                        Can::View => real.can(View),
+                        Can::Comment => real.can(Comment),
+                        Can::Edit => real.can(Edit),
+                        Can::Admin => real.can(Admin),
                         Can::List => real.can_in_folder(FolderPermission::List),
                         Can::CreateProject => real.can_in_folder(FolderPermission::CreateProject),
                         Can::CreateSubfolder => {
@@ -390,19 +462,21 @@ fn the_rules_agree_with_a_simple_version() {
                 }
                 let simple = model::is_admin(list, item.kind, &who);
                 seen.same("is an Admin", real.is_admin(), simple, &about);
+                let simple = model::is_admin_of_all(list, item.kind, &who);
+                seen.same("is an Admin of all", real.is_admin_of_all(), simple, &about);
                 for probe in &probes {
                     let simple = model::can_change(list, item.kind, &who, probe);
                     let about = || format!("{}, {probe:?}", about());
                     seen.same("can change", real.can_change(probe), simple, &about);
                 }
                 let real = has_admin(&who, &way, |id| signed_in.contains(&id));
-                let simple = model::has_admin(item, list, &named, &signed_in);
+                let simple = model::has_admin(list, item.kind, &named, &signed_in);
                 let about = || format!("{}, signed in: {signed_in:?}", about());
                 seen.same("has an Admin", real, simple, &about);
             }
         }
     }
-    assert_eq!(seen.0.len(), Can::ALL.len() + 3);
+    assert_eq!(seen.0.len(), Can::ALL.len() + 4);
     for (what, [no, yes]) in &seen.0 {
         assert!(*no > 100 && *yes > 100, "{what}: {no} times no and {yes} times yes");
     }

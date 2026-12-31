@@ -525,9 +525,11 @@ projects in shared folders are possible, and there are still no negative permiss
 
 What follows from it:
 
-- **It needs `admin` on the item.** The page lists the inherited grants and asks which to keep.
-  Those become grants on the item. Whoever does it always stays Admin, or they would shut themselves
-  out.
+- **It needs `admin` on the item,** and for a folder also on everything below it, with the role
+  Admin for the projects there. Switching it, on or off, changes who can do what with all of that,
+  as a grant for everything below does. The page lists the inherited grants and asks which to
+  keep. Those become grants on the item. Whoever does it always stays Admin, or they would shut
+  themselves out.
 - **It can shut out the Admins of the folder above.** If the only Admin of the item leaves, an
   [Administrator](#administrators) has to help. To make that rare, the page suggests a second one.
 - **The name can still be seen** by whoever can list the folder. The names of what is in it have to
@@ -538,8 +540,9 @@ What follows from it:
 - **Later grants higher up do not arrive.** When a new colleague gets access to the folder, they do
   not get it to the private project. The page marks such items, and says how many there are when
   somebody shares a folder.
-- **Moving** an item that inherits changes who has access. The page shows who gains and who loses it
-  first. An item that does not inherit keeps its grants.
+- **Moving** an item that inherits changes who has access. So for a folder, it needs the same as
+  switching inheritance. The page shows who gains and who loses it first. An item that does not
+  inherit keeps its grants.
 
 **Shared with me** is a list of what somebody has access to but cannot reach by going down from the
 root, because they cannot list a folder on the way.
@@ -563,6 +566,10 @@ refused, whether it removes a grant, moves something, or switches inheritance of
 check the item that is changed, as whatever inherits from it then has one too. For that, the Admin
 of a folder who counts has what its creator got: `admin` for it and everything below, and the role
 Admin. Somebody with `admin` for this folder only is an Admin of it, but does not count here.
+
+The root needs no Admin, but what is in it and inherits can have its only one from there. So when a
+grant on the root is taken away and the root is left without such an Admin, each item in it that
+inherits is checked instead.
 
 The Admin that counts has to be a user who has signed in before, or a group that whoever makes the
 change is in. An invitation, or a group with a typing error in its name, may be nobody at all. If it
@@ -1024,6 +1031,9 @@ thoroughly.
 | `access` | What somebody can do with an item, from the grants on it and on the folders that it is in. The answer also says which grants they can change ([rule 1](#rules-for-admins)) |
 | `Grant::check` | Whether a grant can be made at all: not one for a [built-in group](#built-in-groups) with too much, not a role for this folder only |
 | `has_admin` | Whether an item still has an Admin after a change ([rule 2](#rules-for-admins)) |
+
+The rules get an item with the folders that it is in, up to the root. If that does not end at the
+root, or has something in a project, they allow nothing, whatever the grants are.
 
 Somebody who asks is the principals that they are: the user, the groups in the token, and the
 built-in groups that the server uses. The tests have the examples of this document. They also
