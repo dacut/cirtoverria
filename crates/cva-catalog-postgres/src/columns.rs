@@ -9,15 +9,12 @@ use {
     cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role, UserId},
     cva_catalog::{
         Actor, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId, ItemKind, Recorded,
+        check_principal,
     },
     sqlx::{Row as _, postgres::PgRow, types::time::OffsetDateTime},
     std::borrow::Cow,
     uuid::Uuid,
 };
-
-/// The most bytes in the issuer of a group, and in its ID. Both are in keys, and Aurora DSQL allows
-/// 1 KiB for all columns of a key together.
-const MAX_PRINCIPAL_BYTES: usize = 400;
 
 /// The columns of an item, in the order in which [`item`] reads them from `first` on.
 pub(crate) const ITEM: &str = "id, kind, parent, name, name_key IS NULL, inherits";
@@ -59,20 +56,10 @@ pub(crate) fn item(row: &PgRow, first: usize) -> Result<Item, Failure> {
 pub(crate) fn principal_columns(
     principal: &Principal,
 ) -> Result<(i16, &str, Cow<'_, str>), CatalogError> {
+    check_principal(principal)?;
     Ok(match principal {
         Principal::User(UserId(id)) => (0, "", id.to_string().into()),
-        Principal::Group { issuer, id } => {
-            let is_valid = |text: &str| {
-                !text.is_empty() && text.len() <= MAX_PRINCIPAL_BYTES && !text.contains('\0')
-            };
-            if !is_valid(issuer) || !is_valid(id) {
-                let message = format!(
-                    "the issuer and the ID of a group need 1 to {MAX_PRINCIPAL_BYTES} bytes each"
-                );
-                return Err(CatalogError::new(CatalogErrorKind::InvalidPrincipal, message));
-            }
-            (1, issuer, id.as_str().into())
-        }
+        Principal::Group { issuer, id } => (1, issuer, id.as_str().into()),
         Principal::AuthenticatedUsers => (2, "", "".into()),
         Principal::Everyone => (3, "", "".into()),
     })
@@ -189,7 +176,7 @@ pub(crate) fn recorded(row: &PgRow) -> Result<Recorded, Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {super::*, cva_catalog::MAX_PRINCIPAL_BYTES};
 
     #[test]
     fn numbers_that_are_not_known_are_refused() {
