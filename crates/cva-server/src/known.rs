@@ -18,7 +18,7 @@ use {
     cva_catalog::{Catalog, CatalogError, CatalogErrorKind, Item, ItemId, ItemKind, MAX_DEPTH},
     cva_protocol::ProjectEntry,
     cva_storage::{Storage, project_directory},
-    std::sync::Arc,
+    std::{collections::HashSet, sync::Arc},
     uuid::Uuid,
 };
 
@@ -81,6 +81,9 @@ pub(crate) async fn catalog_project(
 /// that one. The `path` of a project is the names of the folders that it is in and its own.
 pub(crate) async fn catalog_entries(catalog: &dyn Catalog) -> Result<Bytes, ApiError> {
     let mut entries = Vec::new();
+    // The folders are asked for one after the other. A project that is moved meanwhile can be
+    // found in both, and is listed once.
+    let mut listed = HashSet::new();
     // What is still to be listed of each folder on the way down, with the path of that folder.
     let mut open = vec![(String::new(), catalog.children(ItemId::ROOT).await?.into_iter())];
     while let Some((prefix, items)) = open.last_mut() {
@@ -90,16 +93,21 @@ pub(crate) async fn catalog_entries(catalog: &dyn Catalog) -> Result<Bytes, ApiE
         };
         let path = format!("{prefix}{}", item.name);
         match item.kind {
-            ItemKind::Project => {
+            ItemKind::Project if listed.insert(item.id) => {
                 entries.push(ProjectEntry { id: item.id.to_string(), path, name: item.name });
             }
-            // A catalog has none that are deeper. If it does after all, this still ends.
-            ItemKind::Folder if open.len() <= MAX_DEPTH => match catalog.children(item.id).await {
-                Ok(children) => open.push((path + "/", children.into_iter())),
-                // It was removed in the meantime.
-                Err(error) if error.kind == CatalogErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            },
+            ItemKind::Project => {}
+            // A catalog has none that are deeper: twice as deep as they should be is the most
+            // that a move can leave, when something is created in the folder meanwhile. If it
+            // does after all, this still ends.
+            ItemKind::Folder if open.len() <= 2 * MAX_DEPTH => {
+                match catalog.children(item.id).await {
+                    Ok(children) => open.push((path + "/", children.into_iter())),
+                    // It was removed in the meantime.
+                    Err(error) if error.kind == CatalogErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
             ItemKind::Folder => {}
         }
     }

@@ -698,14 +698,18 @@ what it did, and Admins of the item can see that.
 Folders and projects are named by their IDs, or by names from the top, as in `/Boards/Amplifier`.
 
 - **It refuses grants that nobody of that kind can have.** Everyone can be a viewer and list a
-  folder, and no more. A role cannot be for this folder only, and a project has no permissions for
+  folder, and no more. Whoever has signed in can be an editor at most, and cannot have the folder
+  permission `admin`. A role cannot be for this folder only, and a project has no permissions for
   folders. The other [rules for Admins](#rules-for-admins) are not for it: it is how to get back
   in when they were broken.
+- **The record of changes has its grants, and nothing else so far.** The catalog does not record
+  who created, renamed, or moved something yet.
 - **No grants for single users yet.** There are no users before somebody can sign in, so a grant
   for one would be for nobody.
 - **It says that grants do nothing yet,** each time it makes one.
-- **The password of the database is not on the command line,** where others on the computer could
-  see it. It comes from `PGPASSWORD` or `~/.pgpass`, and Aurora DSQL has none.
+- **The password of the database does not have to be on the command line,** where others on the
+  computer could see it. It can come from `PGPASSWORD` or `~/.pgpass`, and Aurora DSQL has none.
+  Neither program refuses a URL with a password in it, though.
 
 Whoever runs the server, the database, or the AWS account can read all designs, whatever we build.
 The server has to read them to draw them.
@@ -964,7 +968,17 @@ else is in it is not a project.
 
 `cva-admin import` copies the files first, and adds the project to the catalog then. If it stops in
 between, or if the catalog refuses the project, such as for its name, the files are removed again or
-are under an ID that the catalog does not have.
+are under an ID that the catalog does not have. If the database goes away just then, the catalog
+can have the project although it did not say so. The command asks, and keeps the files unless the
+answer is that there is no such project.
+
+- **It copies through no links.** Those in the directory are left out. One that somebody puts in
+  the place of a file or a directory while the command runs makes it fail, and does not get the
+  files of another project copied.
+- **The storage cannot be in the directory that is added.** The new project would have the files
+  of every other one. So a project at the top of the directory that a server had so far has to be
+  moved to a directory of its own first.
+- **A directory for the ID that is there already is left alone,** and the command fails.
 
 What is not done yet, besides what the later parts are for:
 
@@ -975,6 +989,11 @@ What is not done yet, besides what the later parts are for:
   for servers without a catalog, which forget IDs. With one, an ID is only gone when the project
   is, and what is at its path then is another project. The page should not go on with that one.
 - **Nothing removes files that no project has.**
+- **The list of projects is not from one moment.** The server asks for one folder after the other.
+  A project that is moved meanwhile is listed once, with either path, or is missing until the list
+  is asked for again.
+- **The server keeps no log.** It does not pass on what the catalog said went wrong, so nobody can
+  see it, not even whoever runs the server.
 - **Aurora DSQL was not tried again** with the command and the server. Both only use what the
   [trial](#which-database) covered, and were tried with PostgreSQL 17.
 

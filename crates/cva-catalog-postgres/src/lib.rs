@@ -281,13 +281,15 @@ impl PostgresCatalog {
         let (schema, expected) = (&self.sql.schema, schema::VERSION);
         let message = if version > expected {
             format!(
-                "the tables in the schema {schema} are of version {version}, and this server only \
-                 knows {expected}"
+                "the tables in the schema {schema} are of version {version}, and this program \
+                 only knows {expected}"
             )
+        } else if version == 0 {
+            format!("the schema {schema} has no tables yet: make them with `cva-admin tables`")
         } else {
             format!(
                 "the tables in the schema {schema} are of version {version}, and have to be \
-                 updated to {expected}"
+                 brought to {expected} with `cva-admin tables`"
             )
         };
         CatalogError::new(CatalogErrorKind::Other, message)

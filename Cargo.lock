@@ -1172,6 +1172,8 @@ name = "cva-admin"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cap-fs-ext",
+ "cap-std",
  "cva-access",
  "cva-catalog",
  "cva-catalog-postgres",

@@ -74,7 +74,8 @@ impl Database {
 
     async fn prepared(catalog: PostgresCatalog) -> Self {
         let before = catalog.check().await.unwrap_err();
-        assert!(before.message.contains("updated"), "{before}");
+        // It says what to do, which is not so for tables that are newer than this.
+        assert!(before.message.contains("cva-admin tables"), "{before}");
         catalog.update_tables().await.unwrap();
         catalog.check().await.unwrap();
         Self(catalog)

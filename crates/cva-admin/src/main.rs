@@ -19,8 +19,7 @@ async fn carry_out(arguments: Arguments) -> Result<String, String> {
         catalog.update_tables().await.map_err(failed)?;
         return Ok(format!("The tables in the schema {schema} are up to date."));
     }
-    let not_ready = |error| format!("{error}\nMake or update the tables first: cva-admin tables");
-    catalog.check().await.map_err(not_ready)?;
+    catalog.check().await.map_err(failed)?;
     run(&catalog, &command).await
 }
 

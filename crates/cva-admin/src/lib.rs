@@ -58,13 +58,13 @@ pub async fn run(catalog: &dyn Catalog, command: &Command) -> Result<String, Str
                 name: name.clone(),
             };
             catalog.create(&new).await.map_err(failed)?;
-            Ok(format!("Created the folder {} as {}.", path_of(catalog, new.id).await?, new.id))
+            Ok(format!("Created the folder {} as {}.", path_of(catalog, new.id).await, new.id))
         }
         Command::Import { source, storage, name, parent } => {
             let parent = find(catalog, parent).await?;
             let id = ItemId(random_id()?);
             let imported = import(catalog, storage, source, name.as_deref(), parent.id, id).await?;
-            let path = path_of(catalog, id).await?;
+            let path = path_of(catalog, id).await;
             Ok(format!("Added the project {path} as {id}, with {imported}."))
         }
         Command::Grant(arguments) => {
@@ -77,7 +77,7 @@ pub async fn run(catalog: &dyn Catalog, command: &Command) -> Result<String, Str
                 reason: arguments.reason.clone(),
             };
             catalog.grant(item.id, &grant, &change).await.map_err(failed)?;
-            let path = path_of(catalog, item.id).await?;
+            let path = path_of(catalog, item.id).await;
             Ok(format!("Granted on {path}: {}\n{NOT_CHECKED}", described(&grant)))
         }
     }
@@ -106,14 +106,17 @@ async fn find(catalog: &dyn Catalog, reference: &str) -> Result<Item, String> {
 }
 
 /// The names from the top to an item, with a `/` before each, as [`find`] takes them.
-async fn path_of(catalog: &dyn Catalog, id: ItemId) -> Result<String, String> {
-    let nodes = catalog.path(id).await.map_err(failed)?;
+///
+/// This is to say what was done to the item. So if the catalog fails now, it is the ID of the
+/// item, and not an error, which would say that nothing was done.
+async fn path_of(catalog: &dyn Catalog, id: ItemId) -> String {
+    let Ok(nodes) = catalog.path(id).await else { return id.to_string() };
     let mut path = String::new();
     for node in nodes.iter().rev().skip(1) {
         path.push('/');
         path.push_str(&node.item.name);
     }
-    Ok(if path.is_empty() { "/".to_owned() } else { path })
+    if path.is_empty() { "/".to_owned() } else { path }
 }
 
 /// The grant that the command line asks for, if it is one that can be on `item`.
@@ -140,6 +143,15 @@ fn checked_grant(item: &Item, arguments: &GrantArguments) -> Result<Grant, Strin
         }
         if folder.iter().any(|permission| permission != FolderPermission::List) {
             return Err("everyone can list a folder at most".to_owned());
+        }
+    }
+    if *principal == Principal::AuthenticatedUsers {
+        if role.is_some_and(|role| role > Role::Editor) {
+            return Err("whoever has signed in can be an editor at most".to_owned());
+        }
+        if folder.iter().any(|permission| permission == FolderPermission::Admin) {
+            let message = "whoever has signed in cannot have the folder permission admin";
+            return Err(message.to_owned());
         }
     }
     Ok(Grant {
@@ -206,8 +218,10 @@ async fn list(catalog: &dyn Catalog) -> Result<String, String> {
         let mut grants = path.into_iter().next().map(|node| node.grants).unwrap_or_default();
         grants.sort_by_key(|grant| (grant.principal.clone(), grant.below));
         lines.extend(grants.iter().map(|grant| format!("{indent}    - {}", described(grant))));
-        // A catalog has no folders that are deeper. If it does after all, this still ends.
-        if item.kind == ItemKind::Folder && open.len() <= MAX_DEPTH + 1 {
+        // A catalog has no folders that are deeper: twice as deep as they should be is the most
+        // that a move can leave, when something is created in the folder meanwhile. If it does
+        // after all, this still ends.
+        if item.kind == ItemKind::Folder && open.len() <= 2 * MAX_DEPTH + 1 {
             open.push(catalog.children(item.id).await.map_err(failed)?.into_iter());
         }
     }

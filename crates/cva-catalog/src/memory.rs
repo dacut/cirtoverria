@@ -18,6 +18,9 @@ use {
 ///
 /// It does what `cva-catalog-postgres` does, whose tests it also has to pass. Each change is made
 /// while no other is, so none has to be tried again.
+///
+/// The work is done when a method is called, and not when what it gives is awaited. And the time
+/// of a change is kept as it was given, where PostgreSQL keeps microseconds.
 #[derive(Debug)]
 pub struct MemoryCatalog(Mutex<State>);
 
@@ -34,6 +37,9 @@ struct State {
 
     /// What every call fails with, if so.
     error: Option<CatalogError>,
+
+    /// Whether the next change that is made is said to have failed.
+    loses_answer: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +87,7 @@ impl MemoryCatalog {
             changes: Vec::new(),
             change_ids: HashSet::new(),
             error: None,
+            loses_answer: false,
         }))
     }
 
@@ -88,6 +95,13 @@ impl MemoryCatalog {
     /// work again with `None`.
     pub fn fail_with(&self, error: Option<CatalogError>) {
         self.state().error = error;
+    }
+
+    /// Makes the next change that works fail all the same
+    /// ([`Unavailable`](CatalogErrorKind::Unavailable)), with the change made: as when a database
+    /// goes away right after it kept the change, and before it said so.
+    pub fn lose_answer(&self) {
+        self.state().loses_answer = true;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -118,8 +132,13 @@ impl MemoryCatalog {
             return Box::pin(ready(Err(error.clone())));
         }
         let mut changed = state.clone();
-        let result = change(&mut changed);
+        let mut result = change(&mut changed);
         if result.is_ok() {
+            if changed.loses_answer {
+                changed.loses_answer = false;
+                result =
+                    refused(CatalogErrorKind::Unavailable, "the answer of the catalog was lost");
+            }
             *state = changed;
         }
         Box::pin(ready(result))

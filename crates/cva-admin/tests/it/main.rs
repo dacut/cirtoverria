@@ -7,7 +7,7 @@ use {
         http::{Request, StatusCode},
     },
     cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role},
-    cva_admin::{Command, GrantArguments, NOT_CHECKED, run},
+    cva_admin::{Command, GrantArguments, NOT_CHECKED, import, run},
     cva_catalog::{Actor, Catalog as _, Changed, Item, ItemId, ItemKind, MemoryCatalog},
     cva_protocol::{ProjectEntry, ProjectInfo},
     cva_server::{ServerOptions, router_with_catalog},
@@ -83,14 +83,14 @@ async fn projects_are_added_from_directories() {
 
     let catalog = Arc::new(MemoryCatalog::new());
     folder(&catalog, "Boards", "/").await;
-    let import = |name: Option<&str>, parent: &str| Command::Import {
+    let import_as = |name: Option<&str>, parent: &str| Command::Import {
         source: source.clone(),
         storage: storage.clone(),
         name: name.map(str::to_owned),
         parent: parent.to_owned(),
     };
     // The folder is found whatever the case of its name.
-    let said = run(&*catalog, &import(Some("Amplifier"), "/boards")).await.unwrap();
+    let said = run(&*catalog, &import_as(Some("Amplifier"), "/boards")).await.unwrap();
     let added = item(&catalog, "Boards/Amplifier").await;
     assert_eq!((added.kind, added.in_trash), (ItemKind::Project, false));
     assert!(said.contains(&added.id.to_string()) && said.contains("/Boards/Amplifier"), "{said}");
@@ -103,7 +103,7 @@ async fn projects_are_added_from_directories() {
     }
 
     // Without a name, it is called what its project file is.
-    run(&*catalog, &import(None, "/")).await.unwrap();
+    run(&*catalog, &import_as(None, "/")).await.unwrap();
     let second = item(&catalog, "amp").await;
     assert!(second.id != added.id && projects_in(&storage).len() == 2);
 
@@ -123,22 +123,39 @@ async fn projects_are_added_from_directories() {
 
     // What cannot be added leaves nothing behind, in the catalog or in the storage.
     let before = (catalog.children(ItemId::ROOT).await.unwrap(), projects_in(&storage).len());
-    let taken = run(&*catalog, &import(Some("AMP"), "/")).await.unwrap_err();
+    let taken = run(&*catalog, &import_as(Some("AMP"), "/")).await.unwrap_err();
     assert!(taken.contains("name"), "{taken}");
     for (name, parent) in [("a/b", "/"), ("new", "/none"), ("new", "/amp")] {
-        run(&*catalog, &import(Some(name), parent)).await.unwrap_err();
+        run(&*catalog, &import_as(Some(name), parent)).await.unwrap_err();
     }
-    let none = Command::Import {
-        source: storage.clone(),
+    let from = |source: PathBuf| Command::Import {
+        source,
         storage: storage.clone(),
-        name: Some("none".to_owned()),
+        name: Some("new".to_owned()),
         parent: "/".to_owned(),
     };
-    assert!(run(&*catalog, &none).await.unwrap_err().contains("no project file"));
+    let none = run(&*catalog, &from(source.join("sheets"))).await.unwrap_err();
+    assert!(none.contains("no project file"), "{none}");
+    // A directory that the storage is in has the files of every project.
+    write(directory.join("top.kicad_pro"), "{}");
+    run(&*catalog, &from(directory.clone())).await.unwrap_err();
+    // An ID that has files already is not given others, and keeps its own.
+    let again = import(&*catalog, &storage, &source, Some("new"), ItemId::ROOT, added.id).await;
+    again.unwrap_err();
+    assert_eq!(fs::read_to_string(files.join("sheets/power.kicad_sch")).unwrap(), SCHEMATIC);
     write(source.join("second.kicad_pro"), "{}");
-    assert!(run(&*catalog, &import(Some("two"), "/")).await.unwrap_err().contains("more than one"));
+    let two = run(&*catalog, &import_as(Some("two"), "/")).await.unwrap_err();
+    assert!(two.contains("more than one"), "{two}");
     let after = (catalog.children(ItemId::ROOT).await.unwrap(), projects_in(&storage).len());
     assert_eq!(after, before);
+    fs::remove_file(source.join("second.kicad_pro")).unwrap();
+
+    // The catalog can have kept a project although it said that it failed. The files are then
+    // those of that project, and are not removed.
+    catalog.lose_answer();
+    run(&*catalog, &import_as(Some("Kept"), "/")).await.unwrap();
+    let kept = storage.join(project_directory(item(&catalog, "Kept").await.id.0));
+    assert_eq!(fs::read_to_string(kept.join("amp.kicad_sch")).unwrap(), SCHEMATIC);
 }
 
 fn grant(item: &str, principal: Principal) -> GrantArguments {
@@ -163,15 +180,12 @@ async fn grants_on(catalog: &MemoryCatalog, id: ItemId) -> Vec<Grant> {
 #[tokio::test]
 async fn grants_are_made_and_recorded() {
     let directory = directory("grants");
-    write(directory.join("amp.kicad_pro"), "{}");
+    let (source, storage) = (directory.join("source"), directory.join("storage"));
+    write(source.join("amp.kicad_pro"), "{}");
+    fs::create_dir_all(&storage).unwrap();
     let catalog = MemoryCatalog::new();
     folder(&catalog, "Boards", "/").await;
-    let import = Command::Import {
-        source: directory.clone(),
-        storage: directory.clone(),
-        name: None,
-        parent: "/Boards".to_owned(),
-    };
+    let import = Command::Import { source, storage, name: None, parent: "/Boards".to_owned() };
     run(&catalog, &import).await.unwrap();
     let (boards, amp) = (item(&catalog, "Boards").await, item(&catalog, "Boards/amp").await);
     let list = FolderPermissions::NONE.with(FolderPermission::List);
@@ -230,6 +244,15 @@ async fn grants_are_made_and_recorded() {
         GrantArguments {
             folder: list.with(FolderPermission::CreateProject),
             ..grant("/Boards", Principal::Everyone)
+        },
+        // Whoever has signed in can be any stranger with an account, and so is no admin.
+        GrantArguments {
+            role: Some(Role::Admin),
+            ..grant("/Boards", Principal::AuthenticatedUsers)
+        },
+        GrantArguments {
+            folder: list.with(FolderPermission::Admin),
+            ..grant("/Boards", Principal::AuthenticatedUsers)
         },
         // A role is for what is below.
         GrantArguments {

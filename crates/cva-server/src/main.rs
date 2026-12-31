@@ -174,10 +174,7 @@ async fn connect(arguments: CatalogArguments) -> Result<Arc<dyn Catalog>, String
         let schema = schema.as_deref().unwrap_or(DEFAULT_SCHEMA);
         let failed = |error| format!("the catalog: {error}");
         let catalog = PostgresCatalog::connect_to(&url, schema, dsql).await.map_err(failed)?;
-        let not_ready = |error| {
-            format!("the catalog: {error}\nMake or update its tables first: cva-admin tables")
-        };
-        catalog.check().await.map_err(not_ready)?;
+        catalog.check().await.map_err(failed)?;
         Ok(Arc::new(catalog))
     }
     #[cfg(not(feature = "catalog"))]

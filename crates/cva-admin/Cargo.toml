@@ -16,10 +16,13 @@ version.workspace = true
 dsql = ["cva-catalog-postgres/dsql"]
 
 [dependencies]
+cap-fs-ext.workspace = true
+cap-std.workspace = true
 cva-access.workspace = true
 cva-catalog.workspace = true
 cva-catalog-postgres.workspace = true
 cva-storage.workspace = true
+cva-storage-disk.workspace = true
 getrandom.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 uuid.workspace = true
@@ -28,6 +31,5 @@ uuid.workspace = true
 axum.workspace = true
 cva-protocol.workspace = true
 cva-server.workspace = true
-cva-storage-disk.workspace = true
 serde_json.workspace = true
 tower.workspace = true
