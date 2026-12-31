@@ -200,10 +200,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # The server needs a network, which Tokio does not have there. The desktop application has the
-      # server in it. Storage on disk needs a file system, which cap-std does not have there.
+      # The server needs a network, which Tokio does not have there, and so does the catalog in
+      # PostgreSQL. The desktop application has the server in it. Storage on disk needs a file
+      # system, which cap-std does not have there.
       #
       # Zstandard, in cva-kicad-package, is C, which Clang compiles for WebAssembly.
-      - run: cargo build --workspace --exclude cva-server --exclude cva-desktop --exclude cva-storage-disk --all-features --target wasm32-unknown-unknown
+      - run: cargo build --workspace --exclude cva-server --exclude cva-desktop --exclude cva-storage-disk --exclude cva-catalog-postgres --all-features --target wasm32-unknown-unknown
         env:
           CC_wasm32_unknown_unknown: clang
