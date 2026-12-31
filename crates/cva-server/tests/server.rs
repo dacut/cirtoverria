@@ -60,6 +60,18 @@ async fn requests() {
     assert_eq!((scene.items.len(), position), (WIRES, project.position));
 }
 
+/// A storage should only list projects at paths that it allows. If it lists another, the server
+/// does not ask for that, even where projects can use files outside of their directories.
+#[tokio::test]
+async fn projects_at_paths_that_are_not_allowed() {
+    const PATH: &str = "a/../demo/other.kicad_pro";
+    let storage = storage();
+    storage.insert(PATH, "{}");
+    let server = router(storage, ServerOptions { share_files: true, ..options() });
+    assert_eq!(get_error(&server, &url_of(&server, PATH).await).await.0, 404);
+    assert_eq!(get::<ProjectInfo>(&server, &project_url(&server).await).await.name, "demo");
+}
+
 /// A project is known by an ID that says nothing about where it is, and keeps it.
 #[tokio::test]
 async fn projects_keep_their_ids() {

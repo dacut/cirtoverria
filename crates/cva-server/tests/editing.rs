@@ -1304,6 +1304,47 @@ async fn changes_by_others_while_closed() {
     }
 }
 
+/// Changes that were set aside can be restored even if the project cannot be loaded with them. It
+/// is then shown without them, so that somebody can save or discard them.
+#[tokio::test]
+async fn restored_changes_that_cannot_be_loaded() {
+    let storage = two_sheets();
+    let mut options = editable(&directory("restored-not-loaded"));
+    options.idle_time = Duration::from_millis(20);
+    options.limits.project_bytes = 1_000_000;
+    let server = router(storage.clone(), options);
+    let address = listen(server.clone()).await;
+    let mut client = Client::new(&server, &address, ROOT, 1).await;
+    let lines = add_lines(&mut client, 4_000);
+    client.run(lines).await.unwrap();
+    drop(client);
+    sleep(Duration::from_millis(300)).await;
+    // Somebody else has changed the file. And there is room for the other one as it is now, or
+    // for the lines, but not for both.
+    let root = read_text(&*storage, ROOT).await;
+    storage.insert(ROOT, root.replace("(sheet_instances", " (sheet_instances"));
+    storage.insert(CHILD, schematic(&[10]) + &" ".repeat(700_000));
+
+    let root = [ROOT_NAME.to_owned()];
+    let mut client = Client::new(&server, &address, ROOT, 2).await;
+    let before = client.scene.clone();
+    let info = client.info().await;
+    assert_eq!((info.error, &info.set_aside[..]), (None, &root[..]));
+    client.run(Command::Restore).await.unwrap();
+    let info = client.info().await;
+    let error = info.error.unwrap();
+    assert!(error.contains("changes that are not saved"), "{error}");
+    assert_eq!((&info.unsaved[..], &info.conflicts[..]), (&root[..], &root[..]));
+    assert!(info.set_aside.is_empty());
+    assert_eq!(client.scene, before);
+    assert!(client.run(shift(ROOT, 1, 1)).await.unwrap_err().contains(&error));
+
+    client.run(Command::Discard).await.unwrap();
+    let info = client.info().await;
+    assert!(info.error.is_none() && info.unsaved.is_empty(), "{info:?}");
+    client.run(shift(ROOT, 1, 1)).await.unwrap();
+}
+
 fn copy_directory(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {

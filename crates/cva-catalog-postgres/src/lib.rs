@@ -295,7 +295,7 @@ impl PostgresCatalog {
                 read => return read,
             }
         }
-        Err(busy().into())
+        Err(busy_tables().into())
     }
 
     /// Carries out one statement that changes tables, in a transaction of its own.
@@ -308,7 +308,7 @@ impl PostgresCatalog {
                 Err(error) => return Err(Failure::Database(error).into()),
             }
         }
-        Err(busy())
+        Err(busy_tables())
     }
 
     /// Makes a change in a transaction. If the database refuses that because of another one, it
@@ -321,7 +321,7 @@ impl PostgresCatalog {
                     // A change to tables says nothing about who changes these rows.
                     for_rows += u32::from(!is_table_conflict(&error));
                     if for_rows == ATTEMPTS {
-                        break;
+                        return Err(busy());
                     }
                     wait(attempt).await;
                 }
@@ -329,7 +329,7 @@ impl PostgresCatalog {
                 Ok(()) => return Ok(()),
             }
         }
-        Err(busy())
+        Err(busy_tables())
     }
 
     async fn attempt(&self, op: Op<'_>) -> std::result::Result<(), Failure> {
@@ -342,6 +342,8 @@ impl PostgresCatalog {
 /// Waits before something is tried again after `attempt`, which is 0 for the first. Each wait can
 /// be longer than the one before. How long it is, is left to chance: otherwise, those who were in
 /// each other's way would all try again at the same moment.
+///
+/// This is the "full jitter" of "Exponential Backoff And Jitter" in the AWS Architecture Blog.
 async fn wait(attempt: u32) {
     let most = FIRST_WAIT.saturating_mul(1 << attempt.min(16)).min(MAX_WAIT);
     // The standard library has no other random numbers. Each of these states has its own.
@@ -351,6 +353,12 @@ async fn wait(attempt: u32) {
 
 fn busy() -> CatalogError {
     let message = "others kept changing the same folders or projects; try again";
+    CatalogError::new(CatalogErrorKind::Busy, message)
+}
+
+/// The same when it was the tables that others kept changing, which only Aurora DSQL minds.
+fn busy_tables() -> CatalogError {
+    let message = "others kept changing tables in the database of the catalog; try again";
     CatalogError::new(CatalogErrorKind::Busy, message)
 }
 

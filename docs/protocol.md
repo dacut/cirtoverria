@@ -873,8 +873,12 @@ empty then, and nothing can be edited.
 
 `restore` takes them for changes to this project. Their files are in `unsaved` again, and those
 that somebody else has changed are in `conflicts`, as if it had happened while the project was
-open. It is rejected if nothing is set aside, such as when somebody else has just answered. If the
-project cannot be shown with the changes, it is rejected too, and they stay set aside.
+open. It is rejected if nothing is set aside, such as when somebody else has just answered.
+
+If the project cannot be loaded with the changes, they are restored all the same, and the project
+is shown without them, with [`error`](#if-the-project-cannot-be-loaded) saying why. Somebody then
+has to save or discard them. If it cannot be loaded at all, `restore` is rejected, and they stay set
+aside.
 
 [`discard`](#discard) forgets them instead. Ask the user which of the two it should be, and say that
 the files have changed.

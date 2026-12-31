@@ -12,7 +12,7 @@ use {
     axum::{body::Bytes, http::StatusCode},
     cva_kicad_edit::Document,
     cva_live::LiveProject,
-    cva_storage::Storage,
+    cva_storage::{Storage, check_path, is_project},
     std::{
         collections::HashMap,
         sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -98,9 +98,12 @@ impl Projects {
     /// Opens the project with this ID, or joins those who have it open.
     pub(crate) async fn open(&self, id: &str) -> Result<OpenProject, ApiError> {
         // Only what the storage listed as a project has an ID, so nothing else can be asked for.
-        let Some(path) = self.0.ids.path(id) else {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "there is no such project"));
-        };
+        let missing = || ApiError::new(StatusCode::NOT_FOUND, "there is no such project");
+        let path = self.0.ids.path(id).ok_or_else(missing)?;
+        // A storage should not list anything else. If it does, that is still not asked for.
+        if check_path(&path).is_err() || !is_project(&path) {
+            return Err(missing());
+        }
         let mut project = self.join(&path)?;
         let closed = |_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "the project was closed");
         let loaded = project.state.wait_for(|state| !matches!(state, State::Loading)).await;
