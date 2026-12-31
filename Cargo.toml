@@ -14,6 +14,7 @@ version = "0.1.0"
 [workspace.dependencies]
 cva-access = { path = "crates/cva-access", version = "0.1.0" }
 cva-catalog = { path = "crates/cva-catalog", version = "0.1.0" }
+cva-catalog-postgres = { path = "crates/cva-catalog-postgres", version = "0.1.0" }
 cva-image-header = { path = "crates/cva-image-header", version = "0.1.0" }
 cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
 cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }

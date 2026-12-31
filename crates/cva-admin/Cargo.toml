@@ -1,0 +1,33 @@
+[package]
+name = "cva-admin"
+description = "The command of whoever runs a shared server of electronic designs, for its catalog"
+keywords = ["eda", "kicad", "server", "catalog"]
+categories = ["command-line-utilities"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# A catalog in Amazon Aurora DSQL, which signs in with AWS credentials.
+dsql = ["cva-catalog-postgres/dsql"]
+
+[dependencies]
+cva-access.workspace = true
+cva-catalog.workspace = true
+cva-catalog-postgres.workspace = true
+cva-storage.workspace = true
+getrandom.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+uuid.workspace = true
+
+[dev-dependencies]
+cva-protocol.workspace = true
+cva-server.workspace = true
+cva-storage-disk.workspace = true
+serde_json.workspace = true
+tower.workspace = true
+axum.workspace = true

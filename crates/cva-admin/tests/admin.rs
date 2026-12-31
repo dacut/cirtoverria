@@ -1,0 +1,293 @@
+//! Tests of the command with a catalog in memory, and directories on the disk.
+
+use {
+    axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    },
+    cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role},
+    cva_admin::{Command, GrantArguments, NOT_CHECKED, run},
+    cva_catalog::{Actor, Catalog as _, Changed, Item, ItemId, ItemKind, MemoryCatalog},
+    cva_protocol::{ProjectEntry, ProjectInfo},
+    cva_server::{ServerOptions, router_with_catalog},
+    cva_storage::project_directory,
+    cva_storage_disk::DiskStorage,
+    serde_json::from_slice,
+    std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::Arc,
+    },
+    tower::ServiceExt as _,
+};
+
+/// An empty directory for a test.
+fn directory(name: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("admin-{name}"));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn write(path: PathBuf, contents: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+const SCHEMATIC: &str = r#"(kicad_sch (version 20261123) (generator "eeschema")
+    (uuid "00000000-0000-0000-0000-000000000001") (paper "A4") (lib_symbols)
+    (sheet_instances (path "/" (page "1"))))"#;
+
+async fn folder(catalog: &MemoryCatalog, name: &str, parent: &str) -> String {
+    let command = Command::Folder { name: name.to_owned(), parent: parent.to_owned() };
+    run(catalog, &command).await.unwrap()
+}
+
+/// The item that the command line would name `path`.
+async fn item(catalog: &MemoryCatalog, path: &str) -> Item {
+    let mut item = catalog.item(ItemId::ROOT).await.unwrap().unwrap();
+    for name in path.split('/').filter(|name| !name.is_empty()) {
+        let children = catalog.children(item.id).await.unwrap();
+        item = children.into_iter().find(|child| child.name == name).unwrap();
+    }
+    item
+}
+
+async fn get(server: &Router, path: &str) -> (StatusCode, Vec<u8>) {
+    let request = Request::get(path).header("host", "localhost").body(Body::empty()).unwrap();
+    let response = server.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    (status, to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec())
+}
+
+/// The directories of projects in a storage.
+fn projects_in(storage: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(storage.join("v1/projects")) else { return Vec::new() };
+    entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
+}
+
+/// A project that was added is one that a server with the catalog and the storage has.
+#[tokio::test]
+async fn projects_are_added_from_directories() {
+    let directory = directory("import");
+    let (source, storage) = (directory.join("source"), directory.join("storage"));
+    write(source.join("amp.kicad_pro"), "{}");
+    write(source.join("amp.kicad_sch"), SCHEMATIC);
+    write(source.join("sheets/power.kicad_sch"), SCHEMATIC);
+    write(source.join(".git/config"), "hidden");
+    write(source.join(".hidden.kicad_pro"), "{}");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&directory, source.join("link")).unwrap();
+    fs::create_dir_all(&storage).unwrap();
+
+    let catalog = Arc::new(MemoryCatalog::new());
+    folder(&catalog, "Boards", "/").await;
+    let import = |name: Option<&str>, parent: &str| Command::Import {
+        source: source.clone(),
+        storage: storage.clone(),
+        name: name.map(str::to_owned),
+        parent: parent.to_owned(),
+    };
+    // The folder is found whatever the case of its name.
+    let said = run(&*catalog, &import(Some("Amplifier"), "/boards")).await.unwrap();
+    let added = item(&catalog, "Boards/Amplifier").await;
+    assert_eq!((added.kind, added.in_trash), (ItemKind::Project, false));
+    assert!(said.contains(&added.id.to_string()) && said.contains("/Boards/Amplifier"), "{said}");
+    assert!(said.contains("3 files"), "{said}");
+
+    let files = storage.join(project_directory(added.id.0));
+    assert_eq!(fs::read_to_string(files.join("sheets/power.kicad_sch")).unwrap(), SCHEMATIC);
+    for left_out in [".git", ".hidden.kicad_pro", "link"] {
+        assert!(!files.join(left_out).exists(), "{left_out}");
+    }
+
+    // Without a name, it is called what its project file is.
+    run(&*catalog, &import(None, "/")).await.unwrap();
+    let second = item(&catalog, "amp").await;
+    assert!(second.id != added.id && projects_in(&storage).len() == 2);
+
+    let disk = Arc::new(DiskStorage::new(&storage).unwrap());
+    let server = router_with_catalog(disk, catalog.clone(), ServerOptions::default());
+    let (_, listed) = get(&server, "/api/projects").await;
+    let listed: Vec<ProjectEntry> = from_slice(&listed).unwrap();
+    let paths: Vec<&str> = listed.iter().map(|project| project.path.as_str()).collect();
+    assert_eq!(paths, ["amp", "Boards/Amplifier"]);
+    let (status, info) = get(&server, &format!("/api/project?project={}", added.id)).await;
+    let info: ProjectInfo = from_slice(&info).unwrap();
+    assert_eq!((status, info.name.as_str()), (StatusCode::OK, "Amplifier"));
+    let mut sheets: Vec<&str> = info.drawings.iter().map(|drawing| drawing.file.as_str()).collect();
+    sheets.sort_unstable();
+    assert_eq!(sheets, ["amp.kicad_sch"]);
+    assert!(info.error.is_none(), "{info:?}");
+
+    // What cannot be added leaves nothing behind, in the catalog or in the storage.
+    let before = (catalog.children(ItemId::ROOT).await.unwrap(), projects_in(&storage).len());
+    let taken = run(&*catalog, &import(Some("AMP"), "/")).await.unwrap_err();
+    assert!(taken.contains("name"), "{taken}");
+    for (name, parent) in [("a/b", "/"), ("new", "/none"), ("new", "/amp")] {
+        run(&*catalog, &import(Some(name), parent)).await.unwrap_err();
+    }
+    let none = Command::Import {
+        source: storage.clone(),
+        storage: storage.clone(),
+        name: Some("none".to_owned()),
+        parent: "/".to_owned(),
+    };
+    assert!(run(&*catalog, &none).await.unwrap_err().contains("no project file"));
+    write(source.join("second.kicad_pro"), "{}");
+    assert!(run(&*catalog, &import(Some("two"), "/")).await.unwrap_err().contains("more than one"));
+    let after = (catalog.children(ItemId::ROOT).await.unwrap(), projects_in(&storage).len());
+    assert_eq!(after, before);
+}
+
+fn grant(item: &str, principal: Principal) -> GrantArguments {
+    GrantArguments {
+        item: item.to_owned(),
+        principal,
+        role: None,
+        folder: FolderPermissions::NONE,
+        this_folder_only: false,
+        reason: None,
+    }
+}
+
+async fn grants_on(catalog: &MemoryCatalog, id: ItemId) -> Vec<Grant> {
+    let mut grants = catalog.path(id).await.unwrap().swap_remove(0).grants;
+    grants.sort_by_key(|grant| (grant.principal.clone(), grant.below));
+    grants
+}
+
+/// Grants are made as the command line says, recorded, and refused if they give what nobody of
+/// that kind can have.
+#[tokio::test]
+async fn grants_are_made_and_recorded() {
+    let directory = directory("grants");
+    write(directory.join("amp.kicad_pro"), "{}");
+    let catalog = MemoryCatalog::new();
+    folder(&catalog, "Boards", "/").await;
+    let import = Command::Import {
+        source: directory.clone(),
+        storage: directory.clone(),
+        name: None,
+        parent: "/Boards".to_owned(),
+    };
+    run(&catalog, &import).await.unwrap();
+    let (boards, amp) = (item(&catalog, "Boards").await, item(&catalog, "Boards/amp").await);
+    let list = FolderPermissions::NONE.with(FolderPermission::List);
+    let hardware = Principal::Group { issuer: "https://login.example".into(), id: "hw".into() };
+
+    // The usual first grant: whoever has signed in sees what is at the top, and no more.
+    let first = GrantArguments {
+        folder: list,
+        this_folder_only: true,
+        reason: Some("so that people find their folders".into()),
+        ..grant("/", Principal::AuthenticatedUsers)
+    };
+    let said = run(&catalog, &Command::Grant(first)).await.unwrap();
+    assert!(said.contains(NOT_CHECKED), "{said}");
+    let expected =
+        Grant { principal: Principal::AuthenticatedUsers, below: false, folder: list, role: None };
+    assert_eq!(grants_on(&catalog, ItemId::ROOT).await, std::slice::from_ref(&expected));
+    let record = catalog.changes(ItemId::ROOT).await.unwrap();
+    assert_eq!(record.len(), 1);
+    assert_eq!(record[0].what, Changed::Granted(expected));
+    let change = &record[0].change;
+    assert_eq!(change.by, Actor::Command);
+    assert_eq!(change.reason.as_deref(), Some("so that people find their folders"));
+
+    // By ID or by names, for a folder and what is below it, or for a project.
+    let editors = GrantArguments {
+        role: Some(Role::Editor),
+        folder: list.with(FolderPermission::CreateProject),
+        ..grant(&boards.id.to_string(), hardware.clone())
+    };
+    run(&catalog, &Command::Grant(editors)).await.unwrap();
+    let viewers =
+        GrantArguments { role: Some(Role::Viewer), ..grant("/boards/AMP", Principal::Everyone) };
+    run(&catalog, &Command::Grant(viewers)).await.unwrap();
+    let on_boards = grants_on(&catalog, boards.id).await;
+    assert_eq!(on_boards.len(), 1);
+    assert!(on_boards[0].below && on_boards[0].role == Some(Role::Editor));
+    let on_amp = grants_on(&catalog, amp.id).await;
+    assert_eq!(
+        (on_amp.len(), on_amp[0].role, &on_amp[0].principal),
+        (1, Some(Role::Viewer), &Principal::Everyone)
+    );
+
+    // Another grant for the same people takes the place of the first.
+    let admins = GrantArguments { role: Some(Role::Admin), ..grant("/Boards", hardware.clone()) };
+    run(&catalog, &Command::Grant(admins)).await.unwrap();
+    let on_boards = grants_on(&catalog, boards.id).await;
+    assert_eq!((on_boards.len(), on_boards[0].role), (1, Some(Role::Admin)));
+    assert!(on_boards[0].folder.is_empty());
+
+    let refused = [
+        // It gives nothing.
+        grant("/Boards", hardware.clone()),
+        // Everyone can only look.
+        GrantArguments { role: Some(Role::Commenter), ..grant("/Boards", Principal::Everyone) },
+        GrantArguments {
+            folder: list.with(FolderPermission::CreateProject),
+            ..grant("/Boards", Principal::Everyone)
+        },
+        // A role is for what is below.
+        GrantArguments {
+            role: Some(Role::Viewer),
+            this_folder_only: true,
+            ..grant("/Boards", hardware.clone())
+        },
+        // A project is not a folder.
+        GrantArguments {
+            folder: list,
+            role: Some(Role::Viewer),
+            ..grant("/Boards/amp", hardware.clone())
+        },
+        GrantArguments {
+            role: Some(Role::Viewer),
+            this_folder_only: true,
+            ..grant("/Boards/amp", hardware.clone())
+        },
+        // Nothing is there, or nobody is meant.
+        GrantArguments { role: Some(Role::Viewer), ..grant("/Boards/none", hardware.clone()) },
+        GrantArguments { role: Some(Role::Viewer), ..grant("Boards", hardware.clone()) },
+        GrantArguments {
+            role: Some(Role::Viewer),
+            ..grant("/Boards", Principal::Group { issuer: String::new(), id: "hw".into() })
+        },
+    ];
+    let before = (grants_on(&catalog, boards.id).await, grants_on(&catalog, amp.id).await);
+    for arguments in refused {
+        let command = Command::Grant(arguments);
+        assert!(run(&catalog, &command).await.is_err(), "{command:?}");
+    }
+    assert_eq!((grants_on(&catalog, boards.id).await, grants_on(&catalog, amp.id).await), before);
+    assert_eq!(catalog.changes(boards.id).await.unwrap().len(), 2);
+
+    // The list has each item under its folder, with its ID and who was granted what.
+    catalog.trash(amp.id).await.unwrap();
+    folder(&catalog, "Archive", "/Boards").await;
+    let listed = run(&catalog, &Command::List).await.unwrap();
+    let line = |text: &str| {
+        let found = listed.lines().position(|line| line.contains(text));
+        found.unwrap_or_else(|| panic!("no {text} in:\n{listed}"))
+    };
+    let (top, signed_in) = (line(&ItemId::ROOT.to_string()), line("signed in"));
+    let (folder, group, below) = (line(&boards.id.to_string()), line("\"hw\""), line("Archive/"));
+    assert!(top < signed_in && signed_in < folder && folder < group && group < below, "{listed}");
+    assert!(listed.lines().nth(signed_in).unwrap().contains("this folder only"), "{listed}");
+    assert!(listed.lines().nth(group).unwrap().contains("admin"), "{listed}");
+    let indent =
+        |line: usize| listed.lines().nth(line).unwrap().chars().take_while(|c| *c == ' ').count();
+    assert!(indent(top) < indent(folder) && indent(folder) < indent(below), "{listed}");
+    // What is in the trash is not shown, and is only found by its ID.
+    assert!(!listed.contains(&amp.id.to_string()), "{listed}");
+    let again =
+        GrantArguments { role: Some(Role::Editor), ..grant("/Boards/amp", hardware.clone()) };
+    assert!(run(&catalog, &Command::Grant(again.clone())).await.is_err());
+    let by_id = GrantArguments { item: amp.id.to_string(), ..again };
+    run(&catalog, &Command::Grant(by_id)).await.unwrap();
+    assert_eq!(grants_on(&catalog, amp.id).await.len(), 2);
+
+    assert!(run(&catalog, &Command::Tables).await.is_err());
+}

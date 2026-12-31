@@ -57,6 +57,9 @@ use {
     tokio::time::sleep,
 };
 
+/// The schema for the tables of the catalog, unless whoever runs the server wants another.
+pub const DEFAULT_SCHEMA: &str = "cirtoverria";
+
 /// How to start a transaction. Aurora DSQL has this level only.
 const BEGIN: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ";
 
@@ -217,6 +220,23 @@ impl PostgresCatalog {
             .await
             .map_err(unavailable)?;
         Ok(Self { pool, sql })
+    }
+
+    /// Connects to the PostgreSQL database at `url`, or to the Aurora DSQL cluster there if `dsql`
+    /// says so. That fails without the feature `dsql`, and has to run in a Tokio runtime. See
+    /// [`connect`](Self::connect) and `connect_dsql`.
+    pub async fn connect_to(url: &str, schema: &str, dsql: bool) -> Result<Self> {
+        if !dsql {
+            return Self::connect(url, schema);
+        }
+        #[cfg(feature = "dsql")]
+        let connected = Self::connect_dsql(url, schema).await;
+        #[cfg(not(feature = "dsql"))]
+        let connected = Err(CatalogError::new(
+            CatalogErrorKind::Other,
+            "this program was built without Amazon Aurora DSQL: build it with the feature `dsql`",
+        ));
+        connected
     }
 
     /// Makes the tables of the catalog and its root, or brings the tables of an older version up

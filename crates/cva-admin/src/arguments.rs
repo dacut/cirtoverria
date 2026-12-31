@@ -1,0 +1,375 @@
+//! The command line.
+
+use {
+    cva_access::{FolderPermission, FolderPermissions, Principal, Role},
+    cva_catalog_postgres::DEFAULT_SCHEMA,
+    std::{collections::BTreeMap, path::PathBuf},
+};
+
+/// How to use the command.
+pub const USAGE: &str = "\
+Usage: cva-admin [--catalog URL] [--schema NAME] [--dsql] COMMAND
+
+Looks after the catalog of a shared server: its folders, its projects, and who was granted what.
+It talks to the database and not to the server, so whoever can run it can change everything there.
+
+  --catalog URL  The PostgreSQL database with the catalog, such as postgres://user@host/database.
+                 Without this, it is taken from the environment variable CVA_CATALOG. Leave the
+                 password out of it: PGPASSWORD or ~/.pgpass can have it.
+  --schema NAME  The schema with the tables (default: cirtoverria).
+  --dsql         The database is an Amazon Aurora DSQL cluster, which signs in with AWS credentials
+                 and no password.
+
+Commands:
+
+  tables
+      Makes the tables, or brings those of an older version up to date.
+
+  list
+      Shows the folders and projects, each with its ID and the grants on it.
+
+  folder NAME [--in FOLDER]
+      Creates a folder, at the top or in FOLDER.
+
+  import DIRECTORY --storage DIRECTORY [--name NAME] [--in FOLDER]
+      Adds the KiCad project in DIRECTORY as a new project, at the top or in FOLDER. Its files are
+      copied to the directory that the server is started with (--storage). It is called NAME, or
+      what its project file is called.
+
+  grant ITEM (--everyone | --signed-in | --group ID --issuer URL) [--role ROLE]
+        [--folder PERMISSION,...] [--this-folder-only] [--reason TEXT]
+      Makes a grant on a folder or project, in place of the one that the same people may have
+      there, and adds it to the record of changes.
+        --everyone          For everybody, signed in or not. They can be viewers at most.
+        --signed-in         For everybody who has signed in.
+        --group ID          For those who the login server says are in this group, and
+        --issuer URL        the login server, as its tokens name it (iss).
+        --role ROLE         viewer, commenter, editor, or admin, for the project or for the
+                            projects in the folder and below.
+        --folder ...        What they can do with the folder: any of list, create-project,
+                            create-folder, delete, and admin, with commas between them.
+        --this-folder-only  The grant is not for the folders below.
+        --reason TEXT       Why, for the record.
+
+ITEM and FOLDER are IDs, or names from the top with a / before each, such as /Boards/Amplifier.
+A / alone is the folder that all others are in.
+
+The server does not look at grants yet: until it does, whoever can reach it sees every project.
+";
+
+/// What the command line asks for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Arguments {
+    /// The URL of the database, if the command line has it.
+    pub catalog: Option<String>,
+
+    /// The schema with the tables.
+    pub schema: String,
+
+    /// Whether the database is an Aurora DSQL cluster.
+    pub dsql: bool,
+
+    /// What to do.
+    pub command: Command,
+}
+
+/// Something that the command can do.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Command {
+    /// Make the tables, or bring them up to date.
+    Tables,
+
+    /// Show what the catalog has.
+    List,
+
+    /// Create a folder.
+    Folder {
+        /// What it is called.
+        name: String,
+
+        /// The folder to create it in.
+        parent: String,
+    },
+
+    /// Add a project.
+    Import {
+        /// The directory with the KiCad project.
+        source: PathBuf,
+
+        /// The directory that the server is started with.
+        storage: PathBuf,
+
+        /// What it is called, if not what its project file is.
+        name: Option<String>,
+
+        /// The folder to add it to.
+        parent: String,
+    },
+
+    /// Make a grant.
+    Grant(GrantArguments),
+}
+
+/// A grant to make, as the command line has it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrantArguments {
+    /// The folder or project.
+    pub item: String,
+
+    /// Who it is for.
+    pub principal: Principal,
+
+    /// The role for projects.
+    pub role: Option<Role>,
+
+    /// What they can do with the folder.
+    pub folder: FolderPermissions,
+
+    /// Whether it is not for the folders below.
+    pub this_folder_only: bool,
+
+    /// Why.
+    pub reason: Option<String>,
+}
+
+/// The options that take a value.
+const WITH_VALUE: [&str; 10] = [
+    "--catalog",
+    "--schema",
+    "--in",
+    "--storage",
+    "--name",
+    "--group",
+    "--issuer",
+    "--role",
+    "--folder",
+    "--reason",
+];
+
+/// Those that do not.
+const SWITCHES: [&str; 4] = ["--dsql", "--everyone", "--signed-in", "--this-folder-only"];
+
+/// The options and the other words of a command line.
+struct Words {
+    options: BTreeMap<&'static str, String>,
+    others: Vec<String>,
+}
+
+impl Words {
+    fn read(mut words: impl Iterator<Item = String>) -> Result<Option<Self>, String> {
+        let (mut options, mut others) = (BTreeMap::new(), Vec::new());
+        while let Some(word) = words.next() {
+            let option = if let Some(option) = WITH_VALUE.iter().find(|option| **option == word) {
+                (*option, words.next().ok_or(format!("{word} needs a value"))?)
+            } else if let Some(option) = SWITCHES.iter().find(|option| **option == word) {
+                (*option, String::new())
+            } else if matches!(word.as_str(), "-h" | "--help") {
+                return Ok(None);
+            } else if word.len() > 1 && word.starts_with('-') {
+                return Err(format!("unknown option: {word}"));
+            } else {
+                others.push(word);
+                continue;
+            };
+            if options.insert(option.0, option.1).is_some() {
+                return Err(format!("{word} is there twice"));
+            }
+        }
+        others.reverse();
+        Ok(Some(Self { options, others }))
+    }
+
+    fn take(&mut self, option: &str) -> Option<String> {
+        self.options.remove(option)
+    }
+
+    fn has(&mut self, option: &str) -> bool {
+        self.take(option).is_some()
+    }
+
+    /// The next word that is not an option, which is `what`.
+    fn next(&mut self, what: &str) -> Result<String, String> {
+        self.others.pop().ok_or(format!("{what} is missing"))
+    }
+
+    /// Fails if anything was not asked for.
+    fn end(self, command: &str) -> Result<(), String> {
+        if let Some(option) = self.options.keys().next() {
+            return Err(format!("{option} is not an option of {command}"));
+        }
+        match self.others.last() {
+            Some(word) => Err(format!("{word:?} is one word too many for {command}")),
+            None => Ok(()),
+        }
+    }
+}
+
+fn role(name: &str) -> Result<Role, String> {
+    Ok(match name {
+        "viewer" => Role::Viewer,
+        "commenter" => Role::Commenter,
+        "editor" => Role::Editor,
+        "admin" => Role::Admin,
+        _ => {
+            return Err(format!("{name:?} is not a role: use viewer, commenter, editor, or admin"));
+        }
+    })
+}
+
+fn folder_permissions(names: &str) -> Result<FolderPermissions, String> {
+    let permission = |name: &str| {
+        Ok(match name {
+            "list" => FolderPermission::List,
+            "create-project" => FolderPermission::CreateProject,
+            "create-folder" => FolderPermission::CreateSubfolder,
+            "delete" => FolderPermission::Delete,
+            "admin" => FolderPermission::Admin,
+            _ => {
+                return Err(format!(
+                    "{name:?} is not something to do with a folder: use list, create-project, \
+                     create-folder, delete, or admin"
+                ));
+            }
+        })
+    };
+    names.split(',').map(permission).collect()
+}
+
+fn principal(words: &mut Words) -> Result<Principal, String> {
+    let (everyone, signed_in) = (words.has("--everyone"), words.has("--signed-in"));
+    let (group, issuer) = (words.take("--group"), words.take("--issuer"));
+    let one_of = "use one of --everyone, --signed-in, and --group with --issuer";
+    match (everyone, signed_in, group, issuer) {
+        (true, false, None, None) => Ok(Principal::Everyone),
+        (false, true, None, None) => Ok(Principal::AuthenticatedUsers),
+        (false, false, Some(id), Some(issuer)) => Ok(Principal::Group { issuer, id }),
+        (false, false, Some(_), None) => {
+            Err("--group needs --issuer: the same ID is another group elsewhere".to_owned())
+        }
+        (false, false, None, None) => Err(format!("who the grant is for is missing: {one_of}")),
+        _ => Err(format!("a grant is for one of them: {one_of}")),
+    }
+}
+
+/// Reads the arguments, or gives `None` if they ask for help.
+pub fn arguments(words: impl Iterator<Item = String>) -> Result<Option<Arguments>, String> {
+    let Some(mut words) = Words::read(words)? else { return Ok(None) };
+    let catalog = words.take("--catalog");
+    let schema = words.take("--schema").unwrap_or_else(|| DEFAULT_SCHEMA.to_owned());
+    let dsql = words.has("--dsql");
+    let name = words.next("the command")?;
+    let top = || "/".to_owned();
+    let command = match name.as_str() {
+        "tables" => Command::Tables,
+        "list" => Command::List,
+        "folder" => Command::Folder {
+            name: words.next("the name of the folder")?,
+            parent: words.take("--in").unwrap_or_else(top),
+        },
+        "import" => Command::Import {
+            source: words.next("the directory of the project")?.into(),
+            storage: words.take("--storage").ok_or("--storage is missing")?.into(),
+            name: words.take("--name"),
+            parent: words.take("--in").unwrap_or_else(top),
+        },
+        "grant" => Command::Grant(GrantArguments {
+            item: words.next("the folder or project")?,
+            principal: principal(&mut words)?,
+            role: words.take("--role").as_deref().map(role).transpose()?,
+            folder: match words.take("--folder") {
+                Some(names) => folder_permissions(&names)?,
+                None => FolderPermissions::NONE,
+            },
+            this_folder_only: words.has("--this-folder-only"),
+            reason: words.take("--reason"),
+        }),
+        other => return Err(format!("unknown command: {other}")),
+    };
+    words.end(&name)?;
+    Ok(Some(Arguments { catalog, schema, dsql, command }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(line: &[&str]) -> Result<Option<Arguments>, String> {
+        arguments(line.iter().map(|word| (*word).to_owned()))
+    }
+
+    #[test]
+    fn command_line() {
+        let command = |line: &[&str]| read(line).unwrap().unwrap().command;
+        let plain = read(&["list"]).unwrap().unwrap();
+        assert_eq!(
+            (plain.catalog, plain.schema.as_str(), plain.dsql),
+            (None, DEFAULT_SCHEMA, false)
+        );
+        let all = read(&["--dsql", "tables", "--schema", "s", "--catalog", "c"]).unwrap().unwrap();
+        assert_eq!((all.catalog.as_deref(), all.schema.as_str(), all.dsql), (Some("c"), "s", true));
+        assert_eq!(all.command, Command::Tables);
+
+        let folder = Command::Folder { name: "a b".into(), parent: "/".into() };
+        assert_eq!(command(&["folder", "a b"]), folder);
+        let import = Command::Import {
+            source: "d".into(),
+            storage: "s".into(),
+            name: Some("n".into()),
+            parent: "/f".into(),
+        };
+        assert_eq!(
+            command(&["import", "--in", "/f", "d", "--storage", "s", "--name", "n"]),
+            import
+        );
+
+        let granted = command(&[
+            "grant",
+            "/",
+            "--group",
+            "g",
+            "--issuer",
+            "https://i",
+            "--role",
+            "editor",
+            "--folder",
+            "list,create-project,create-folder,delete,admin",
+            "--this-folder-only",
+            "--reason",
+            "r",
+        ]);
+        let expected = GrantArguments {
+            item: "/".into(),
+            principal: Principal::Group { issuer: "https://i".into(), id: "g".into() },
+            role: Some(Role::Editor),
+            folder: FolderPermission::ALL.into_iter().collect(),
+            this_folder_only: true,
+            reason: Some("r".into()),
+        };
+        assert_eq!(granted, Command::Grant(expected));
+        let Command::Grant(everyone) = command(&["grant", "/a", "--everyone"]) else { panic!() };
+        assert_eq!((everyone.principal, everyone.role), (Principal::Everyone, None));
+        assert!(everyone.folder.is_empty() && !everyone.this_folder_only);
+
+        assert!(read(&["grant", "--help"]).unwrap().is_none());
+        for bad in [
+            &[][..],
+            &["--catalog"],
+            &["remove"],
+            &["list", "more"],
+            &["list", "--in", "/"],
+            &["tables", "--unknown"],
+            &["--dsql", "--dsql", "list"],
+            &["folder"],
+            &["import", "d"],
+            &["grant", "/"],
+            &["grant", "--everyone"],
+            &["grant", "/", "--everyone", "--signed-in"],
+            &["grant", "/", "--group", "g"],
+            &["grant", "/", "--issuer", "i"],
+            &["grant", "/", "--everyone", "--role", "owner"],
+            &["grant", "/", "--everyone", "--folder", "list,"],
+        ] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+    }
+}
