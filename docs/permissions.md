@@ -778,8 +778,21 @@ does not allow passing it on.
 - **There is no local version.** So besides the tests with PostgreSQL, some have to run on a real
   cluster before a release.
 
-DSQL itself was not tried. If it turns out not to work for us, a server on AWS can run PostgreSQL in
-a container, next to the others.
+**DSQL was tried** in December 2026, with a cluster in `us-west-2` and the tests of
+`cva-catalog-postgres`, which are the same as for PostgreSQL. What the catalog needs is there:
+foreign keys, also from a table to itself, `WITH RECURSIVE`, lists as parameters, the names of
+unique keys in errors, and schemas. The changes that [must not both be made](#the-tables) are
+refused there too, by the same writes. One thing was new:
+
+- **A change to any table of the cluster refuses whatever else runs at that moment,** also in
+  another schema, and also what only reads. At first, the catalog tried again at once, and gave up
+  when ten of its tests made their tables at the same time. Now it waits between attempts, longer
+  each time, and tries more often when tables are what changed. So a cluster can be shared with
+  others who change their tables, but should not be with somebody who does so all the time.
+
+What was not tried: a role other than `admin`, which a server should use, and a cluster in more
+than one region. If DSQL turns out not to work for us after all, a server on AWS can run PostgreSQL
+in a container, next to the others.
 
 ### What a small server costs
 
@@ -813,7 +826,8 @@ One query finds the grants that count for an item, and another finds what is sha
 their groups.
 
 **Checking first and then writing is not enough.** Two transactions can each check something that
-the other is about to change, and both succeed. These were tried with PostgreSQL 17:
+the other is about to change, and both succeed. These were tried with PostgreSQL 17, and then with
+Aurora DSQL, where the outcome was the same:
 
 | At the same time | With checks only | What prevents it |
 | --- | --- | --- |
@@ -1075,12 +1089,12 @@ Each part is useful on its own and can be a pull request of its own, or several.
    server starts here, with the first grant. So do
    [project IDs without a catalog](#project-ids-without-a-catalog). _Started:_ the tables and
    queries are in `cva-catalog-postgres`, behind the interface in `cva-catalog`, and their tests
-   pass with PostgreSQL 17. The same tests have not run on Aurora DSQL yet, and nothing uses the
-   catalog until they have. The protocol is at version 3: projects are known by IDs, which a
+   pass with PostgreSQL 17 and with [Aurora DSQL](#which-database). Nothing uses the catalog yet.
+   The protocol is at version 3: projects are known by IDs, which a
    server without a catalog keeps in memory, and files by their paths from the project. Unsaved
    changes are set aside when the files are others by now. [The layout of the
-   storage](#the-layout-of-the-storage) is decided. _Still to do:_ the trial on Aurora DSQL, and
-   after it the server with the catalog, and the command with the first grant.
+   storage](#the-layout-of-the-storage) is decided. _Still to do:_ the server with the catalog, and
+   the command with the first grant.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
@@ -1146,9 +1160,9 @@ is sent to it.
 
 **What was tried:** Nginx, oauth2-proxy 7.15.6, and our server together, on one computer, with a
 stand-in for the login server and without HTTPS. Also the tables, the queries for inheritance, and
-the changes at the same time, with PostgreSQL 17. And Apache 2.4.67 with WebSockets, without its
-module for signing in. **What was not:** Aurora DSQL, a real login server, the other proxies,
-Cognito, and Keycloak.
+the changes at the same time, with PostgreSQL 17 and with Aurora DSQL. And Apache 2.4.67 with
+WebSockets, without its module for signing in. **What was not:** a real login server, the other
+proxies, Cognito, and Keycloak.
 
 **Not covered here:** accounts for programs, such as a build server that exports files. They can
 send a token of their own, but the proxy has to let it through. They would need a last use instead

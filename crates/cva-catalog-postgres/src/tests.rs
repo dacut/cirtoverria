@@ -28,6 +28,7 @@ use {
         ItemKind, MAX_DEPTH, NewItem, Result,
     },
     std::{
+        cell::Cell,
         env, process,
         time::{Duration, SystemTime},
     },
@@ -119,6 +120,7 @@ on_each_database!(
     two_grants_are_not_taken_away_at_the_same_time,
     two_items_do_not_get_the_same_name,
     changes_that_are_refused_for_others_are_made_again,
+    tables_of_others_can_change_meanwhile,
 );
 
 const ROOT: ItemId = ItemId::ROOT;
@@ -574,4 +576,30 @@ async fn changes_that_are_refused_for_others_are_made_again(catalog: &PostgresCa
         created.unwrap();
     }
     assert_eq!(names(catalog, id(1)).await, ["a", "b", "c", "d"]);
+}
+
+/// Aurora DSQL refuses whatever runs while somebody changes a table, also one that has nothing to
+/// do with it. Nobody who uses the catalog should hear of that. Here, it happens to the changes
+/// each time, and to what is read only now and then, as that takes less time.
+async fn tables_of_others_can_change_meanwhile(catalog: &PostgresCatalog) {
+    folder(catalog, 1, ROOT, "a").await.unwrap();
+    let is_changing = Cell::new(true);
+    let others = async {
+        for _ in 0..8 {
+            catalog.alone("CREATE TABLE @.others (id integer PRIMARY KEY)").await.unwrap();
+            catalog.alone("DROP TABLE @.others").await.unwrap();
+        }
+        is_changing.set(false);
+    };
+    let used = async {
+        let mut number = 1;
+        while is_changing.get() {
+            number += 1;
+            folder(catalog, number, id(1), &number.to_string()).await.unwrap();
+            assert_eq!(catalog.path(id(number)).await.unwrap().len(), 3);
+            assert_eq!(catalog.children(id(1)).await.unwrap().len() as u128, number - 1);
+            assert!(catalog.item(id(number)).await.unwrap().is_some());
+        }
+    };
+    tokio::join!(others, used);
 }

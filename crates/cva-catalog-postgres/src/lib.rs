@@ -4,8 +4,8 @@
 //! [`PostgresCatalog::connect`] is for PostgreSQL, and `connect_dsql` for Aurora DSQL, which signs
 //! in with AWS credentials. It needs the feature `dsql`. The statements are the same for both, so
 //! they keep to what both can do. This is from PostgreSQL's documentation and the Aurora DSQL
-//! User Guide. It was tried with PostgreSQL 17. **It was not yet tried with Aurora DSQL:** the
-//! tests for that are here, but have not run on a cluster.
+//! User Guide. The tests here pass with PostgreSQL 17, and with an Aurora DSQL cluster in
+//! `us-west-2` in December 2026, as its role `admin`. No other role was tried there.
 //!
 //! # The tables
 //!
@@ -25,6 +25,10 @@
 //!
 //! PostgreSQL makes the second of two such transactions wait and then refuses it. Aurora DSQL lets
 //! both go on and refuses the one that is committed second.
+//!
+//! Aurora DSQL also refuses whatever runs while somebody changes a table of the cluster, even one
+//! in another schema: changes to rows, changes to tables, and now and then what is only read. All
+//! of these are tried again, more times, and after a wait that grows and is left to chance.
 
 mod columns;
 mod ops;
@@ -46,7 +50,11 @@ use {
         AssertSqlSafe, PgPool, Row as _,
         postgres::{PgPoolOptions, PgRow},
     },
-    std::time::Duration,
+    std::{
+        hash::{BuildHasher as _, RandomState},
+        time::Duration,
+    },
+    tokio::time::sleep,
 };
 
 /// How to start a transaction. Aurora DSQL has this level only.
@@ -54,7 +62,18 @@ const BEGIN: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ";
 
 /// How many times a change is tried before others are said to be in its way. Each time that it is
 /// refused, another change was made, so this is only reached when many change the same thing.
-const ATTEMPTS: usize = 8;
+const ATTEMPTS: u32 = 8;
+
+/// The same for a change to the tables. Aurora DSQL refuses one whenever anybody has changed any
+/// table of the cluster since it started, also in another schema. So this takes more attempts when
+/// several servers, or others who use the cluster, do so at the same time. It refuses changes to
+/// rows for that reason too, and those are tried as many times.
+const TABLE_ATTEMPTS: u32 = 24;
+
+/// The longest [wait](wait) before the second attempt, which doubles with each one after that,
+/// and the longest of all.
+const FIRST_WAIT: Duration = Duration::from_millis(10);
+const MAX_WAIT: Duration = Duration::from_secs(2);
 
 /// The most connections to the database at the same time.
 const MAX_CONNECTIONS: u32 = 8;
@@ -111,6 +130,13 @@ impl From<sqlx::Error> for Failure {
 fn is_conflict(error: &sqlx::Error) -> bool {
     let code = error.as_database_error().and_then(|error| error.code());
     code.is_some_and(|code| matches!(&*code, "40001" | "40P01"))
+}
+
+/// Whether Aurora DSQL refused a transaction because somebody changed a table of the cluster
+/// while it ran, whichever table that was. It says so with `OC001` in the message, and has the
+/// same code as when rows were changed.
+fn is_table_conflict(error: &sqlx::Error) -> bool {
+    error.as_database_error().is_some_and(|error| error.message().contains("OC001"))
 }
 
 impl From<Failure> for CatalogError {
@@ -249,18 +275,36 @@ impl PostgresCatalog {
 
     /// The version that the tables were brought to, or 0.
     async fn version(&self) -> std::result::Result<i32, Failure> {
-        let select = self.sql.text("SELECT max(version) FROM @.versions");
-        let row = sqlx::query(select).fetch_one(&self.pool).await?;
-        Ok(row.try_get::<Option<i32>, _>(0)?.unwrap_or(0))
+        self.read(|| async move {
+            let select = self.sql.text("SELECT max(version) FROM @.versions");
+            let row = sqlx::query(select).fetch_one(&self.pool).await?;
+            Ok(row.try_get::<Option<i32>, _>(0)?.unwrap_or(0))
+        })
+        .await
+    }
+
+    /// Reads something. Aurora DSQL also refuses that if somebody changes a table of the cluster
+    /// meanwhile, and it is then read again.
+    async fn read<T, F>(&self, read: impl Fn() -> F) -> std::result::Result<T, Failure>
+    where
+        F: Future<Output = std::result::Result<T, Failure>>,
+    {
+        for attempt in 0..TABLE_ATTEMPTS {
+            match read().await {
+                Err(Failure::Database(error)) if is_conflict(&error) => wait(attempt).await,
+                read => return read,
+            }
+        }
+        Err(busy().into())
     }
 
     /// Carries out one statement that changes tables, in a transaction of its own.
     async fn alone(&self, statement: &str) -> Result<()> {
-        for _ in 0..ATTEMPTS {
+        for attempt in 0..TABLE_ATTEMPTS {
             match sqlx::query(self.sql.text(statement)).execute(&self.pool).await {
                 Ok(_) => return Ok(()),
                 // Aurora DSQL does so when somebody else has just changed the tables.
-                Err(error) if is_conflict(&error) => {}
+                Err(error) if is_conflict(&error) => wait(attempt).await,
                 Err(error) => return Err(Failure::Database(error).into()),
             }
         }
@@ -270,9 +314,17 @@ impl PostgresCatalog {
     /// Makes a change in a transaction. If the database refuses that because of another one, it
     /// is made again from the start.
     async fn change(&self, op: Op<'_>) -> Result<()> {
-        for _ in 0..ATTEMPTS {
+        let mut for_rows = 0;
+        for attempt in 0..TABLE_ATTEMPTS {
             match self.attempt(op).await {
-                Err(Failure::Database(error)) if is_conflict(&error) => {}
+                Err(Failure::Database(error)) if is_conflict(&error) => {
+                    // A change to tables says nothing about who changes these rows.
+                    for_rows += u32::from(!is_table_conflict(&error));
+                    if for_rows == ATTEMPTS {
+                        break;
+                    }
+                    wait(attempt).await;
+                }
                 Err(failure) => return Err(failure.into()),
                 Ok(()) => return Ok(()),
             }
@@ -285,6 +337,16 @@ impl PostgresCatalog {
         ops::run(&mut transaction, &self.sql, op).await?;
         Ok(transaction.commit().await?)
     }
+}
+
+/// Waits before something is tried again after `attempt`, which is 0 for the first. Each wait can
+/// be longer than the one before. How long it is, is left to chance: otherwise, those who were in
+/// each other's way would all try again at the same moment.
+async fn wait(attempt: u32) {
+    let most = FIRST_WAIT.saturating_mul(1 << attempt.min(16)).min(MAX_WAIT);
+    // The standard library has no other random numbers. Each of these states has its own.
+    let chance = RandomState::new().hash_one(attempt) % 1024;
+    sleep(most.mul_f64(chance as f64 / 1024.0)).await;
 }
 
 fn busy() -> CatalogError {
@@ -404,22 +466,22 @@ impl PostgresCatalog {
 
 impl Catalog for PostgresCatalog {
     fn item(&self, id: ItemId) -> BoxFuture<'_, Result<Option<Item>>> {
-        Box::pin(async move { Ok(self.read_item(id).await?) })
+        Box::pin(async move { Ok(self.read(|| self.read_item(id)).await?) })
     }
 
     fn children(&self, folder: ItemId) -> BoxFuture<'_, Result<Vec<Item>>> {
-        Box::pin(async move { Ok(self.read_children(folder).await?) })
+        Box::pin(async move { Ok(self.read(|| self.read_children(folder)).await?) })
     }
 
     fn path(&self, id: ItemId) -> BoxFuture<'_, Result<Vec<Node>>> {
-        Box::pin(async move { Ok(self.read_path(id).await?) })
+        Box::pin(async move { Ok(self.read(|| self.read_path(id)).await?) })
     }
 
     fn shared_with<'a>(
         &'a self,
         principals: &'a [Principal],
     ) -> BoxFuture<'a, Result<Vec<(ItemId, Grant)>>> {
-        Box::pin(async move { Ok(self.read_shared(principals).await?) })
+        Box::pin(async move { Ok(self.read(|| self.read_shared(principals)).await?) })
     }
 
     fn create<'a>(&'a self, item: &'a NewItem) -> BoxFuture<'a, Result<()>> {
@@ -477,6 +539,6 @@ impl Catalog for PostgresCatalog {
     }
 
     fn changes(&self, item: ItemId) -> BoxFuture<'_, Result<Vec<Recorded>>> {
-        Box::pin(async move { Ok(self.read_changes(item).await?) })
+        Box::pin(async move { Ok(self.read(|| self.read_changes(item)).await?) })
     }
 }
