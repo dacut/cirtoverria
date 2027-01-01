@@ -1,8 +1,8 @@
 # Permissions
 
 This is the plan for step 6 of [the architecture](architecture.md#order-of-work): who can see and
-change what on a shared server. Only the first two parts of the [order of work](#9-order-of-work)
-are built. Nobody signs in yet, and no grant is looked at.
+change what on a shared server. Only the first three parts of the [order of work](#9-order-of-work)
+are built. Nobody signs in yet, and the server looks at no grant.
 
 1. [What is decided](#1-what-is-decided)
 2. [What the server does today](#2-what-the-server-does-today)
@@ -417,6 +417,8 @@ message that says why.
 - **Everyone cannot comment or edit.** There would be no name for the history, nobody to undo for,
   and nobody to stop. If a PCB house wants comments from its customers, they sign in.
 - **Neither can be Admin.** Otherwise, a stranger could take a project from its owner.
+- **A grant that gives them more is refused.** If one is there all the same, it only gives what
+  they can have.
 - **They do not appear in "shared with me".** That list would have everything that anybody made
   public. Such projects are found by their folder or by a link. When somebody shares with Everyone,
   the page says whether the folder can be listed by them too.
@@ -479,13 +481,14 @@ The page says this when somebody shares a project, above all with Everyone.
 | `createProject` | Creating projects in it |
 | `createSubfolder` | Creating folders in it |
 | `delete` | Removing the folder if it is empty |
-| `admin` | All of the above, renaming, moving, and changing grants |
+| `admin` | All of the above, renaming, moving, and changing grants. Moving a folder that inherits, and changing grants for what is below, [take more](#rules-for-admins) |
 
 A grant on a folder has any of these, a role for projects, or both: "the group Hardware can create
 projects in this folder and below, and is Editor of everything in it". Everything but `delete`
 includes `list`, since a name that is taken would otherwise tell that something is there.
 
-Whoever creates something gets a grant as its Admin.
+Whoever creates something gets a grant as its Admin. For a folder, that is `admin` for it and
+everything below, and the role Admin for the projects in it.
 
 ### Inheritance
 
@@ -509,7 +512,11 @@ be moved or deleted.
 - **Inherited access is worked out when it is needed.** Windows copies it to every item instead, so
   a change at the top has to be written to everything below.
 - **A role for projects always applies below,** since a folder itself has nothing to edit. If a
-  group should have `list` here only, but a role further down, those are two grants.
+  group should have `list` here only, but a role further down, those are two grants. A grant with a
+  role that is for this folder only is refused, and its role gives nothing if it is there all the
+  same.
+- **A project has nothing below it.** So a grant on one cannot be for "this folder only", and what
+  it says about that means nothing.
 
 **Switching inheritance off is not a denial.** It stops grants, and never takes away one that is on
 the item itself. This matters because group membership is unreliable here. A denial for a group
@@ -518,9 +525,12 @@ projects in shared folders are possible, and there are still no negative permiss
 
 What follows from it:
 
-- **It needs `admin` on the item.** The page lists the inherited grants and asks which to keep.
-  Those become grants on the item. Whoever does it always stays Admin, or they would shut themselves
-  out.
+- **It needs `admin` on the item,** and for a folder also on everything below it, with the role
+  Admin for the projects there. Switching it, on or off, changes who can do what with all of that,
+  as a grant for everything below does. What counts is what somebody has before the switch, and
+  not what the grants from above would give them after it. The page lists the inherited grants and asks which to
+  keep. Those become grants on the item. Whoever does it always stays Admin, or they would shut
+  themselves out.
 - **It can shut out the Admins of the folder above.** If the only Admin of the item leaves, an
   [Administrator](#administrators) has to help. To make that rare, the page suggests a second one.
 - **The name can still be seen** by whoever can list the folder. The names of what is in it have to
@@ -531,8 +541,9 @@ What follows from it:
 - **Later grants higher up do not arrive.** When a new colleague gets access to the folder, they do
   not get it to the private project. The page marks such items, and says how many there are when
   somebody shares a folder.
-- **Moving** an item that inherits changes who has access. The page shows who gains and who loses it
-  first. An item that does not inherit keeps its grants.
+- **Moving** an item that inherits changes who has access. So for a folder, it needs the same as
+  switching inheritance. The page shows who gains and who loses it first. An item that does not
+  inherit keeps its grants.
 
 **Shared with me** is a list of what somebody has access to but cannot reach by going down from the
 root, because they cannot list a folder on the way.
@@ -544,13 +555,27 @@ grants for this folder only. Otherwise, an Admin of the root could give themselv
 it. So the root's Admins decide who can see and create folders at the top, but not what is in them.
 Whoever creates a folder at the top is its first Admin.
 
+In full: to make a grant, somebody has to be an Admin wherever it gives something. That is the item
+itself, the folders below it if the grant has permissions for folders and is for everything below,
+and the projects below it if the grant has a role. An Admin can do everything there, so no more has
+to be compared. Somebody with `admin` for a folder and everything below, but without the role
+Admin, can share the folders and not the projects. Taking a grant away needs the same as making it.
+
 **2. Everything has an Admin.** Apart from the root, each folder and project has at least one, by a
 grant on it or an inherited one that applies to everything below. A change that would leave none is
 refused, whether it removes a grant, moves something, or switches inheritance off. It is enough to
-check the item that is changed, as whatever inherits from it then has one too.
+check the item that is changed, as whatever inherits from it then has one too. For that, the Admin
+of a folder who counts has what its creator got: `admin` for it and everything below, and the role
+Admin. Somebody with `admin` for this folder only is an Admin of it, but does not count here.
+
+The root needs no Admin, but what is in it and inherits can have its only one from there. So when a
+grant on the root is taken away and the root is left without such an Admin, each item in it that
+inherits is checked instead. That is only for a grant for everything below. One for this folder
+only gives nothing to what is in a folder, so taking it away needs no check, here or elsewhere.
 
 The Admin that counts has to be a user who has signed in before, or a group that whoever makes the
-change is in. An invitation, or a group with a typing error in its name, may be nobody at all.
+change is in. An invitation, or a group with a typing error in its name, may be nobody at all. If it
+is through groups, whoever makes the change is that Admin, with all their groups together.
 
 **3. An Admin of a folder can be shut out** of something in it that does not inherit, as in Windows.
 They still see its name. When the last Admin of something has left the company, which we cannot
@@ -1003,6 +1028,21 @@ The rules are in a crate of their own, `cva-access`, which only computes: from g
 and folders to permissions. It has no network, no database, and no clock, and can be tested
 thoroughly.
 
+| Rule | Asks |
+| --- | --- |
+| `access` | What somebody can do with an item, from the grants on it and on the folders that it is in. The answer also says which grants they can change ([rule 1](#rules-for-admins)) |
+| `Grant::check` | Whether a grant can be made at all: not one for a [built-in group](#built-in-groups) with too much, not a role for this folder only |
+| `has_admin` | Whether an item still has an Admin after a change ([rule 2](#rules-for-admins)) |
+
+The rules get an item with the folders that it is in, up to the root. If that does not end at the
+root, or has something in a project, they allow nothing, whatever the grants are.
+
+Somebody who asks is the principals that they are: the user, the groups in the token, and the
+built-in groups that the server uses. The tests have the examples of this document. They also
+compare the rules with a much simpler and slower version, which copies the grants down to each item
+as Windows does, for some thousand random trees of folders, grants, and people. Nothing calls the
+rules yet but the [command on the server](#the-command-on-the-server), for the grants that it makes.
+
 In the server, `Projects::open` only accepts a value that the check returns. Then forgetting the
 check is an error at compile time, not a hole.
 
@@ -1177,7 +1217,8 @@ Each part is useful on its own and can be a pull request of its own, or several.
    [The command](#the-command-on-the-server) makes the tables, adds folders and projects, and
    makes grants. Nobody signs in yet, so no grant is looked at.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
-   slower version for many random folders and grants.
+   slower version for many random folders and grants. _Done:_ see
+   [where this is checked](#7-where-this-is-checked). The server does not ask them yet.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
    connections. The configuration is tested with a real Nginx and oauth2-proxy, and a stand-in for
    the login server. From here on, there is a [shared mode](#shared-mode), which refuses to run where

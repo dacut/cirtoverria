@@ -45,6 +45,7 @@ use {
 };
 
 pub use {
+    cva_access::ItemKind,
     memory::MemoryCatalog,
     name::{MAX_NAME_BYTES, name_key},
 };
@@ -88,16 +89,6 @@ impl Display for ItemId {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
-}
-
-/// What an [`Item`] is.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum ItemKind {
-    /// Something that items are in.
-    Folder,
-
-    /// A design. For permissions, there is nothing inside it.
-    Project,
 }
 
 /// A folder or a project.
