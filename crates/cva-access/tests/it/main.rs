@@ -367,6 +367,10 @@ fn a_role_is_for_everything() {
     let viewer = grant(Principal::User(user(3)), true, Some(Bundle::Viewer), &[]);
     assert!(!access(&acting, &private).can_change(&viewer));
     assert!(acting.can(SystemAction::GrantAdmin) && !plain.can(SystemAction::GrantAdmin));
+    // A policy allows the actions for the server that it names, and no others.
+    let sees = Policy { actions: Actions::NONE, system: vec![SystemAction::SeeUsers] };
+    let seeing = plain.clone().in_role(sees);
+    assert!(seeing.can(SystemAction::SeeUsers) && !seeing.can(SystemAction::GrantAdmin));
 
     // A role that allows more gives that everywhere, with what it includes.
     let more = Policy {

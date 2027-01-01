@@ -802,10 +802,10 @@ what it did, and Admins of the item can see that.
 Folders and projects are named by their IDs, or by names from the top, as in `/Boards/Amplifier`.
 
 - **It refuses grants that nobody of that kind can have.** Everyone can list folders and view
-  projects, and no more. Whoever has signed in can also create and delete in folders, and be
-  Editor. A bundle, and what is for projects, cannot be for this folder only, and a project has
-  no actions for folders. The other [rules](#rules-for-changing-grants) are not for it: it is how to get back in
-  when they were broken.
+  projects, and no more. Whoever has signed in can also create in folders, delete empty ones, and
+  be Editor. A bundle, and what is for projects, cannot be for this folder only, and a project
+  has no actions for folders. The other [rules](#rules-for-changing-grants) are not for it: it is
+  how to get back in when they were broken.
 - **Grants from before there were actions are kept.** The first version of the tables had a
   permission `admin` for folders, and a role Admin for projects. They are read as every action
   for folders, and every action for projects, which is what they meant.
@@ -1161,10 +1161,10 @@ root, or has something in a project, they allow nothing, whatever the grants are
 Somebody who asks is the principals that they are: the user, the groups in the token, and the
 built-in groups that the server uses. If they have assumed the role
 [SystemAdministrators](#systemadministrators), its policy comes with them. The tests have the
-examples of this document. They also
-compare the rules with a much simpler and slower version, which copies the grants down to each item
-as Windows does, for some thousand random trees of folders, grants, and people. Nothing calls the
-rules yet but the [command on the server](#the-command-on-the-server), for the grants that it makes.
+examples of this document. They also compare the rules with a much simpler and slower version,
+which copies the grants down to each item as Windows does, for some thousand random trees of
+folders, grants, and people. Nothing calls the rules yet but the
+[command on the server](#the-command-on-the-server), for the grants that it makes.
 
 In the server, `Projects::open` only accepts a value that the check returns. Then forgetting the
 check is an error at compile time, not a hole.

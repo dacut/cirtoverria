@@ -42,8 +42,9 @@ Commands:
       there, and adds it to the record of changes.
         --everyone          For everybody, signed in or not. They can list folders and view
                             projects at most.
-        --signed-in         For everybody who has signed in. They can list, create, and delete
-                            in folders, and view, comment on, and edit projects at most.
+        --signed-in         For everybody who has signed in. They can list and create in
+                            folders, delete empty ones, and view, comment on, and edit projects
+                            at most.
         --group ID          For those who the login server says are in this group, and
         --issuer URL        the login server, as its tokens name it (iss).
         --allow NAME,...    What they can do: a bundle, single actions, or both, with commas

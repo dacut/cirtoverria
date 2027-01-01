@@ -250,6 +250,8 @@ async fn tables_of_version_1_are_brought_up_to_date(catalog: &PostgresCatalog) {
     let changes = sqlx::query(catalog.sql.text(changes)).bind(Uuid::from_u128(1)).bind(ROOT.0);
     changes.bind(creator.to_string()).execute(&catalog.pool).await.unwrap();
 
+    // The server may have stopped halfway the last time. What it did then is not in the way.
+    catalog.alone("ALTER TABLE @.grants ADD COLUMN project smallint").await.unwrap();
     catalog.update_tables().await.unwrap();
     catalog.check().await.unwrap();
     let everything = Grant { bundle: None, actions: Actions::ALL, ..admin(user(7)) };

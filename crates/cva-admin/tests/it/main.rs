@@ -315,6 +315,7 @@ async fn grants_are_made_and_recorded() {
     let (folder, group, below) = (line(&boards.id.to_string()), line("\"hw\""), line("Archive/"));
     assert!(top < signed_in && signed_in < folder && folder < group && group < below, "{listed}");
     assert!(listed.lines().nth(signed_in).unwrap().contains("this folder only"), "{listed}");
+    assert!(listed.lines().nth(signed_in).unwrap().contains("folder:List"), "{listed}");
     assert!(listed.lines().nth(group).unwrap().contains("Admin"), "{listed}");
     let indent =
         |line: usize| listed.lines().nth(line).unwrap().chars().take_while(|c| *c == ' ').count();

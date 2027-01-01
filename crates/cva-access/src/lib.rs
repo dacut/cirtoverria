@@ -200,8 +200,8 @@ pub enum GrantError {
     NotForThisFolderOnly,
 
     /// It allows more than whoever it is for can have: everyone can list folders and view
-    /// projects, and whoever has signed in can also create and delete in folders, and comment on
-    /// and edit projects.
+    /// projects, and whoever has signed in can also create in folders, delete empty ones, and
+    /// comment on and edit projects.
     TooMuch,
 }
 
@@ -219,7 +219,7 @@ impl Display for GrantError {
             }
             Self::TooMuch => {
                 "everyone can list folders and view projects at most, and whoever has signed in \
-                 can also create and delete in folders, and comment on and edit projects"
+                 can also create in folders, delete empty ones, and comment on and edit projects"
             }
         })
     }

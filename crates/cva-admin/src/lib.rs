@@ -146,8 +146,8 @@ fn checked_grant(item: &Item, arguments: &GrantArguments) -> Result<Grant, Strin
             "everyone can list folders and view projects at most".to_owned()
         }
         (GrantError::TooMuch, Principal::AuthenticatedUsers) => {
-            "whoever has signed in can list, create, and delete in folders, and view, comment \
-             on, and edit projects at most"
+            "whoever has signed in can list and create in folders, delete empty ones, and view, \
+             comment on, and edit projects at most"
                 .to_owned()
         }
         (error, _) => error.to_string(),
