@@ -1,7 +1,7 @@
 //! The command line.
 
 use {
-    cva_access::{FolderPermission, FolderPermissions, Principal, Role},
+    cva_access::{Action, Actions, Bundle, Principal},
     cva_catalog_postgres::DEFAULT_SCHEMA,
     std::{collections::BTreeMap, path::PathBuf},
 };
@@ -36,20 +36,32 @@ Commands:
       copied to the directory that the server is started with (--storage). It is called NAME, or
       what its project file is called.
 
-  grant ITEM (--everyone | --signed-in | --group ID --issuer URL) [--role ROLE]
-        [--folder PERMISSION,...] [--this-folder-only] [--reason TEXT]
+  grant ITEM (--everyone | --signed-in | --group ID --issuer URL) --allow NAME,...
+        [--this-folder-only] [--reason TEXT]
       Makes a grant on a folder or project, in place of the one that the same people may have
       there, and adds it to the record of changes.
-        --everyone          For everybody, signed in or not. They can be viewers at most.
-        --signed-in         For everybody who has signed in.
+        --everyone          For everybody, signed in or not. They can list folders and view
+                            projects at most.
+        --signed-in         For everybody who has signed in. They can list and create in
+                            folders, delete empty ones, and view, comment on, and edit projects
+                            at most.
         --group ID          For those who the login server says are in this group, and
         --issuer URL        the login server, as its tokens name it (iss).
-        --role ROLE         viewer, commenter, editor, or admin, for the project or for the
-                            projects in the folder and below.
-        --folder ...        What they can do with the folder: any of list, create-project,
-                            create-folder, delete, and admin, with commas between them.
-        --this-folder-only  The grant is not for the folders below.
+        --allow NAME,...    What they can do: a bundle, single actions, or both, with commas
+                            between them. On a folder, what is for projects is for those in it
+                            and below.
+        --this-folder-only  The grant is not for what is below the folder. It can only have
+                            single actions for folders, and no bundle.
         --reason TEXT       Why, for the record.
+
+Bundles: Viewer (project:View), Commenter (also project:Comment), Editor (also project:Edit), and
+Admin (every action, for folders and projects).
+
+Actions for folders: folder:List, folder:CreateProject, folder:CreateFolder, folder:Delete,
+folder:Rename, folder:Move, and folder:ChangeGrants.
+
+Actions for projects: project:View, project:Comment, project:Edit, project:DeleteComments,
+project:DiscardChanges, project:Move, and project:ChangeGrants.
 
 ITEM and FOLDER are IDs, or names from the top with a / before each, such as /Boards/Amplifier.
 A / alone is the folder that all others are in.
@@ -119,13 +131,13 @@ pub struct GrantArguments {
     /// Who it is for.
     pub principal: Principal,
 
-    /// The role for projects.
-    pub role: Option<Role>,
+    /// The bundle of actions that it allows, if any.
+    pub bundle: Option<Bundle>,
 
-    /// What they can do with the folder.
-    pub folder: FolderPermissions,
+    /// The actions that it allows one by one.
+    pub actions: Actions,
 
-    /// Whether it is not for the folders below.
+    /// Whether it is not for what is below the folder.
     pub this_folder_only: bool,
 
     /// Why.
@@ -133,7 +145,7 @@ pub struct GrantArguments {
 }
 
 /// The options that take a value.
-const WITH_VALUE: [&str; 10] = [
+const WITH_VALUE: [&str; 9] = [
     "--catalog",
     "--schema",
     "--in",
@@ -141,8 +153,7 @@ const WITH_VALUE: [&str; 10] = [
     "--name",
     "--group",
     "--issuer",
-    "--role",
-    "--folder",
+    "--allow",
     "--reason",
 ];
 
@@ -204,35 +215,21 @@ impl Words {
     }
 }
 
-fn role(name: &str) -> Result<Role, String> {
-    Ok(match name {
-        "viewer" => Role::Viewer,
-        "commenter" => Role::Commenter,
-        "editor" => Role::Editor,
-        "admin" => Role::Admin,
-        _ => {
-            return Err(format!("{name:?} is not a role: use viewer, commenter, editor, or admin"));
-        }
-    })
-}
-
-fn folder_permissions(names: &str) -> Result<FolderPermissions, String> {
-    let permission = |name: &str| {
-        Ok(match name {
-            "list" => FolderPermission::List,
-            "create-project" => FolderPermission::CreateProject,
-            "create-folder" => FolderPermission::CreateSubfolder,
-            "delete" => FolderPermission::Delete,
-            "admin" => FolderPermission::Admin,
-            _ => {
-                return Err(format!(
-                    "{name:?} is not something to do with a folder: use list, create-project, \
-                     create-folder, delete, or admin"
-                ));
+/// The bundle and the actions that `--allow` names.
+fn allowed(names: &str) -> Result<(Option<Bundle>, Actions), String> {
+    let (mut bundle, mut actions) = (None, Actions::NONE);
+    for name in names.split(',') {
+        if let Ok(action) = name.parse::<Action>() {
+            actions = actions.with(action);
+        } else if let Ok(named) = name.parse::<Bundle>() {
+            if bundle.replace(named).is_some() {
+                return Err("one bundle is enough: each has all that those before it have".into());
             }
-        })
-    };
-    names.split(',').map(permission).collect()
+        } else {
+            return Err(format!("{name:?} is neither a bundle nor an action: --help lists them"));
+        }
+    }
+    Ok((bundle, actions))
 }
 
 fn principal(words: &mut Words) -> Result<Principal, String> {
@@ -272,17 +269,19 @@ pub fn arguments(words: impl Iterator<Item = String>) -> Result<Option<Arguments
             name: words.take("--name"),
             parent: words.take("--in").unwrap_or_else(top),
         },
-        "grant" => Command::Grant(GrantArguments {
-            item: words.next("the folder or project")?,
-            principal: principal(&mut words)?,
-            role: words.take("--role").as_deref().map(role).transpose()?,
-            folder: match words.take("--folder") {
-                Some(names) => folder_permissions(&names)?,
-                None => FolderPermissions::NONE,
-            },
-            this_folder_only: words.has("--this-folder-only"),
-            reason: words.take("--reason"),
-        }),
+        "grant" => {
+            let (item, principal) = (words.next("the folder or project")?, principal(&mut words)?);
+            let allow = words.take("--allow");
+            let (bundle, actions) = allow.as_deref().map(allowed).transpose()?.unwrap_or_default();
+            Command::Grant(GrantArguments {
+                item,
+                principal,
+                bundle,
+                actions,
+                this_folder_only: words.has("--this-folder-only"),
+                reason: words.take("--reason"),
+            })
+        }
         other => return Err(format!("unknown command: {other}")),
     };
     words.end(&name)?;
@@ -329,10 +328,8 @@ mod tests {
             "g",
             "--issuer",
             "https://i",
-            "--role",
-            "editor",
-            "--folder",
-            "list,create-project,create-folder,delete,admin",
+            "--allow",
+            "folder:List,editor,PROJECT:MOVE",
             "--this-folder-only",
             "--reason",
             "r",
@@ -340,15 +337,15 @@ mod tests {
         let expected = GrantArguments {
             item: "/".into(),
             principal: Principal::Group { issuer: "https://i".into(), id: "g".into() },
-            role: Some(Role::Editor),
-            folder: FolderPermission::ALL.into_iter().collect(),
+            bundle: Some(Bundle::Editor),
+            actions: [Action::FolderList, Action::ProjectMove].into_iter().collect(),
             this_folder_only: true,
             reason: Some("r".into()),
         };
         assert_eq!(granted, Command::Grant(expected));
         let Command::Grant(everyone) = command(&["grant", "/a", "--everyone"]) else { panic!() };
-        assert_eq!((everyone.principal, everyone.role), (Principal::Everyone, None));
-        assert!(everyone.folder.is_empty() && !everyone.this_folder_only);
+        assert_eq!((everyone.principal, everyone.bundle), (Principal::Everyone, None));
+        assert!(everyone.actions.is_empty() && !everyone.this_folder_only);
 
         assert!(read(&["grant", "--help"]).unwrap().is_none());
         for bad in [
@@ -366,8 +363,11 @@ mod tests {
             &["grant", "/", "--everyone", "--signed-in"],
             &["grant", "/", "--group", "g"],
             &["grant", "/", "--issuer", "i"],
-            &["grant", "/", "--everyone", "--role", "owner"],
-            &["grant", "/", "--everyone", "--folder", "list,"],
+            &["grant", "/", "--everyone", "--allow", "owner"],
+            &["grant", "/", "--everyone", "--allow", "folder:List,"],
+            &["grant", "/", "--everyone", "--allow", "list"],
+            &["grant", "/", "--everyone", "--allow", "viewer,editor"],
+            &["grant", "/", "--everyone", "--role", "viewer"],
         ] {
             assert!(read(bad).is_err(), "{bad:?}");
         }

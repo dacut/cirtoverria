@@ -30,7 +30,7 @@ use {
         BEGIN, Failure, PostgresCatalog,
         ops::{self, Op},
     },
-    cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role, UserId},
+    cva_access::{Action, Actions, Bundle, Grant, Principal, UserId},
     cva_catalog::{
         Actor, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId, ItemKind,
         MAX_DEPTH, MemoryCatalog, NewItem, Result,
@@ -120,6 +120,7 @@ macro_rules! on_each_database {
 
 on_each_database!(
     tables_are_made_once,
+    tables_of_version_1_are_brought_up_to_date,
     items_have_names_and_places,
     the_trash_gives_up_names,
     moves_keep_the_folders_a_tree,
@@ -199,8 +200,7 @@ fn group(issuer: &str, id: &str) -> Principal {
 }
 
 fn admin(principal: Principal) -> Grant {
-    let folder = FolderPermissions::NONE.with(FolderPermission::Admin);
-    Grant { principal, below: true, folder, role: Some(Role::Admin) }
+    Grant::admin(principal)
 }
 
 async fn tables_are_made_once(catalog: &PostgresCatalog) {
@@ -224,6 +224,53 @@ async fn tables_are_made_once(catalog: &PostgresCatalog) {
         .unwrap();
 
     assert!(PostgresCatalog::connect("postgres://localhost/none", "Not A Schema").is_err());
+}
+
+/// Version 1 had permissions for folders and a role for projects, each with one called admin. What
+/// it wrote still means the same after the tables are brought up to date, and new grants can be
+/// made next to it.
+async fn tables_of_version_1_are_brought_up_to_date(catalog: &PostgresCatalog) {
+    for table in ["grants", "changes", "items", "versions"] {
+        catalog.alone(&format!("DROP TABLE @.{table}")).await.unwrap();
+    }
+    catalog.update_tables_to(1).await.unwrap();
+    assert!(catalog.check().await.unwrap_err().message.contains("cva-admin tables"));
+    // A grant as its creator got it, and one for a group: the permissions `list` and
+    // `createProject`, and the role Editor.
+    let grants = "INSERT INTO @.grants
+            (item, principal_kind, issuer, principal, below, folder, role)
+        VALUES ($1, 0, '', $2, true, 16, 4),
+            ($1, 1, 'https://login.example', 'hardware', false, 3, 3)";
+    let creator = Uuid::from_u128(7);
+    let grants = sqlx::query(catalog.sql.text(grants)).bind(ROOT.0).bind(creator.to_string());
+    grants.execute(&catalog.pool).await.unwrap();
+    let changes = "INSERT INTO @.changes (id, item, at, actor_kind, what, principal_kind, issuer,
+            principal, below, folder, role)
+        VALUES ($1, $2, now(), 1, 0, 0, '', $3, true, 16, 4)";
+    let changes = sqlx::query(catalog.sql.text(changes)).bind(Uuid::from_u128(1)).bind(ROOT.0);
+    changes.bind(creator.to_string()).execute(&catalog.pool).await.unwrap();
+
+    // The server may have stopped halfway the last time. What it did then is not in the way.
+    catalog.alone("ALTER TABLE @.grants ADD COLUMN project smallint").await.unwrap();
+    catalog.update_tables().await.unwrap();
+    catalog.check().await.unwrap();
+    let everything = Grant { bundle: None, actions: Actions::ALL, ..admin(user(7)) };
+    let hardware = Grant {
+        principal: group("https://login.example", "hardware"),
+        below: false,
+        bundle: Some(Bundle::Editor),
+        actions: [Action::FolderList, Action::FolderCreateProject].into_iter().collect(),
+    };
+    let mut on_root = catalog.path(ROOT).await.unwrap().remove(0).grants;
+    on_root.sort_by_key(|grant| grant.principal.clone());
+    assert_eq!(on_root, [everything.clone(), hardware]);
+    let record = catalog.changes(ROOT).await.unwrap();
+    assert_eq!(record.len(), 1);
+    assert_eq!(record[0].what, Changed::Granted(everything));
+
+    let new = Grant { actions: Actions::NONE.with(Action::ProjectMove), ..admin(user(8)) };
+    catalog.grant(ROOT, &new, &change(2)).await.unwrap();
+    assert!(catalog.path(ROOT).await.unwrap()[0].grants.contains(&new));
 }
 
 async fn items_have_names_and_places(catalog: &dyn Catalog) {
@@ -377,20 +424,20 @@ async fn grants_are_kept_and_recorded(catalog: &dyn Catalog) {
     project(catalog, 2, id(1), "design").await.unwrap();
     let hardware = group("https://login.example", "hardware");
     let elsewhere = group("https://other.example", "hardware");
-    let list = FolderPermissions::NONE.with(FolderPermission::List);
-    let here = Grant { principal: hardware.clone(), below: false, folder: list, role: None };
-    let all = [FolderPermission::CreateProject, FolderPermission::CreateSubfolder];
+    let list = Actions::NONE.with(Action::FolderList);
+    let here = Grant { principal: hardware.clone(), below: false, bundle: None, actions: list };
+    let some = [Action::FolderCreateProject, Action::FolderChangeGrants, Action::ProjectMove];
     let below = Grant {
         principal: hardware.clone(),
         below: true,
-        folder: all.into_iter().collect(),
-        role: Some(Role::Editor),
+        bundle: Some(Bundle::Editor),
+        actions: some.into_iter().collect(),
     };
     let viewer = Grant {
         principal: Principal::Everyone,
         below: true,
-        folder: list,
-        role: Some(Role::Viewer),
+        bundle: Some(Bundle::Viewer),
+        actions: list,
     };
 
     catalog.grant(ROOT, &here, &change(1)).await.unwrap();
@@ -415,8 +462,13 @@ async fn grants_are_kept_and_recorded(catalog: &dyn Catalog) {
     assert_eq!(on(1), [admin(user(7)), here.clone(), below.clone()]);
     assert_eq!(on(2), std::slice::from_ref(&here));
 
-    // A grant takes the place of the one for the same principal and the same reach.
-    let more = Grant { role: Some(Role::Commenter), ..viewer.clone() };
+    // A grant takes the place of the one for the same principal and the same reach, with all
+    // that it has: the bundle, and the actions for folders and for projects.
+    let more = Grant {
+        bundle: Some(Bundle::Commenter),
+        actions: [Action::FolderCreateFolder, Action::ProjectMove].into_iter().collect(),
+        ..viewer.clone()
+    };
     catalog.grant(id(2), &more, &change(8)).await.unwrap();
     let on_project = &catalog.path(id(2)).await.unwrap()[0].grants;
     assert!(on_project.contains(&more) && !on_project.contains(&viewer) && on_project.len() == 3);

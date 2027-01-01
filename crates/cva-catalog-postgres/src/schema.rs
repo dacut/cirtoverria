@@ -1,7 +1,7 @@
 //! The tables, and how they are made.
 
 /// The version of the tables that this crate works with.
-pub(crate) const VERSION: i32 = 1;
+pub(crate) const VERSION: i32 = 2;
 
 /// The table that says which versions the tables have been brought to.
 pub(crate) const VERSIONS: &str =
@@ -16,7 +16,9 @@ pub(crate) const VERSIONS: &str =
 ///
 /// Indexes are part of their tables here. One that is added later needs `CREATE INDEX ASYNC` in
 /// Aurora DSQL, which PostgreSQL does not have, and is then built in the background.
-pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [&[
+pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [VERSION_1, VERSION_2];
+
+const VERSION_1: &[&str] = &[
     // Folders and projects. `name_key` is what names are compared by, and is `NULL` in the trash,
     // so that the name is free for another item: `NULL`s are not equal to each other. Changes that
     // must not both be made each add to `writes` in the same row.
@@ -59,7 +61,15 @@ pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [&[
         role smallint,
         CONSTRAINT changes_item UNIQUE (item, at, id)
     )",
-]];
+];
+
+/// What a grant allows one by one: `folder` has the actions for folders, and `project` has those
+/// for projects. `role` has the bundle. Rows of version 1 have no value in `project`, and are read
+/// as what they meant then.
+const VERSION_2: &[&str] = &[
+    "ALTER TABLE @.grants ADD COLUMN IF NOT EXISTS project smallint",
+    "ALTER TABLE @.changes ADD COLUMN IF NOT EXISTS project smallint",
+];
 
 /// Makes the root, if there is none.
 pub(crate) const ROOT: &str =

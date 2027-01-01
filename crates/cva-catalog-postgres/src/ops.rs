@@ -17,8 +17,8 @@ use {
     crate::{
         Failure, Sql,
         columns::{
-            self, GRANT, ITEM, actor_columns, changed_columns, folder_number, item, kind_number,
-            principal_columns, role_number,
+            self, GRANT, ITEM, actions_number, actor_columns, bundle_number, changed_columns, item,
+            kind_number, principal_columns,
         },
         schema,
     },
@@ -338,13 +338,16 @@ async fn grant(
         return Err(not_found(id));
     }
     let insert = sql.text(
-        "INSERT INTO @.grants (item, principal_kind, issuer, principal, below, folder, role)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "INSERT INTO @.grants
+            (item, principal_kind, issuer, principal, below, folder, role, project)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         ON CONFLICT (item, principal_kind, issuer, principal, below)
-        DO UPDATE SET folder = EXCLUDED.folder, role = EXCLUDED.role",
+        DO UPDATE SET folder = EXCLUDED.folder, role = EXCLUDED.role, project = EXCLUDED.project",
     );
     let insert = sqlx::query(insert).bind(id.0).bind(kind).bind(issuer).bind(&*principal);
-    let insert = insert.bind(new.below).bind(folder_number(new.folder)).bind(role_number(new.role));
+    let insert = insert.bind(new.below).bind(actions_number(new.actions, ItemKind::Folder));
+    let insert = insert.bind(bundle_number(new.bundle));
+    let insert = insert.bind(actions_number(new.actions, ItemKind::Project));
     insert.execute(&mut *connection).await?;
     record(connection, sql, id, change, &Changed::Granted(new.clone())).await
 }
@@ -390,8 +393,8 @@ async fn record(
     let principal = about.map(|grant| principal_columns(&grant.principal)).transpose()?;
     let insert = sql.text(
         "INSERT INTO @.changes (id, item, at, actor_kind, actor, reason, what, principal_kind,
-            issuer, principal, below, folder, role)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+            issuer, principal, below, folder, role, project)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     );
     let insert = sqlx::query(insert).bind(change.id).bind(item.0);
     let insert = insert.bind(OffsetDateTime::from(change.at)).bind(actor_kind).bind(actor);
@@ -400,8 +403,9 @@ async fn record(
     let insert = insert.bind(principal.as_ref().map(|(_, issuer, _)| *issuer));
     let insert = insert.bind(principal.as_ref().map(|(.., id)| &**id));
     let insert = insert.bind(about.map(|grant| grant.below));
-    let insert = insert.bind(about.map(|grant| folder_number(grant.folder)));
-    let insert = insert.bind(about.and_then(|grant| role_number(grant.role)));
+    let insert = insert.bind(about.map(|grant| actions_number(grant.actions, ItemKind::Folder)));
+    let insert = insert.bind(about.and_then(|grant| bundle_number(grant.bundle)));
+    let insert = insert.bind(about.map(|grant| actions_number(grant.actions, ItemKind::Project)));
     insert.execute(connection).await?;
     Ok(())
 }

@@ -14,7 +14,7 @@ mod arguments;
 mod import;
 
 use {
-    cva_access::{FolderPermission, Grant, GrantError, Principal, Role},
+    cva_access::{Action, Bundle, Grant, GrantError, Principal},
     cva_catalog::{
         Actor, Catalog, CatalogError, Change, Item, ItemId, ItemKind, MAX_DEPTH, NewItem, name_key,
     },
@@ -121,27 +121,33 @@ async fn path_of(catalog: &dyn Catalog, id: ItemId) -> String {
 
 /// The grant that the command line asks for, if it is one that can be on `item`.
 fn checked_grant(item: &Item, arguments: &GrantArguments) -> Result<Grant, String> {
-    let GrantArguments { principal, role, folder, this_folder_only, .. } = arguments;
+    let GrantArguments { principal, bundle, actions, this_folder_only, .. } = arguments;
     let grant = Grant {
         principal: principal.clone(),
         below: !this_folder_only,
-        folder: *folder,
-        role: *role,
+        bundle: *bundle,
+        actions: *actions,
     };
     // The rules say why not. This says it with the words of the command line.
     let refused = |error: GrantError| match (error, principal) {
-        (GrantError::Nothing, _) => {
-            "a grant has to give something: use --role, --folder, or both".to_owned()
-        }
+        (GrantError::Nothing, _) => "a grant has to allow something: use --allow".to_owned(),
         (GrantError::NotAFolder, _) => {
-            format!("{:?} is a project: --folder and --this-folder-only are for folders", item.name)
+            format!(
+                "{:?} is a project: actions for folders and --this-folder-only are for folders",
+                item.name
+            )
+        }
+        (GrantError::NotForThisFolderOnly, _) => {
+            "with --this-folder-only, --allow can only have single actions for folders: a bundle, \
+             and what is for projects, is for what is in the folder and below"
+                .to_owned()
         }
         (GrantError::TooMuch, Principal::Everyone) => {
-            "everyone can be a viewer and list a folder at most".to_owned()
+            "everyone can list folders and view projects at most".to_owned()
         }
         (GrantError::TooMuch, Principal::AuthenticatedUsers) => {
-            "whoever has signed in can be an editor at most, and cannot have the folder \
-             permission admin"
+            "whoever has signed in can list and create in folders, delete empty ones, and view, \
+             comment on, and edit projects at most"
                 .to_owned()
         }
         (error, _) => error.to_string(),
@@ -158,28 +164,10 @@ fn described(grant: &Grant) -> String {
         Principal::AuthenticatedUsers => "whoever has signed in".to_owned(),
         Principal::Everyone => "everyone".to_owned(),
     };
-    let role = grant.role.map(|role| match role {
-        Role::Viewer => "viewer",
-        Role::Commenter => "commenter",
-        Role::Editor => "editor",
-        Role::Admin => "admin",
-    });
-    let permissions = grant.folder.iter().map(|permission| match permission {
-        FolderPermission::List => "list",
-        FolderPermission::CreateProject => "create-project",
-        FolderPermission::CreateSubfolder => "create-folder",
-        FolderPermission::Delete => "delete",
-        FolderPermission::Admin => "admin",
-    });
-    let permissions: Vec<&str> = permissions.collect();
-    let mut what: Vec<String> = role.map(|role| format!("role {role}")).into_iter().collect();
-    if !permissions.is_empty() {
-        what.push(format!("folder {}", permissions.join(",")));
-    }
-    if !grant.below {
-        what.push("this folder only".to_owned());
-    }
-    format!("{who}: {}", what.join("; "))
+    let mut what: Vec<&str> = grant.bundle.map(Bundle::name).into_iter().collect();
+    what.extend(grant.actions.iter().map(Action::name));
+    let reach = if grant.below { "" } else { "; this folder only" };
+    format!("{who}: {}{reach}", what.join(", "))
 }
 
 /// Everything in the catalog that is not in the trash, with the grants on it: each item on a line

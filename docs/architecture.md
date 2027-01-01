@@ -190,12 +190,13 @@ to other storage locations, which keeps their credentials out of the browser.
 
 [permissions.md](permissions.md) has the plan. In short:
 
-- **Projects are in folders.** Users and groups get roles on either: Viewer, Commenter, Editor, or
-  Admin. A grant on a folder applies to everything below it, or to this folder only. An item can
-  stop inheriting. There are no denials.
+- **Projects are in folders.** Users and groups get grants on either. A grant allows actions with
+  names such as `project:Edit`, one by one or as a bundle: Viewer, Commenter, Editor, or Admin. A
+  grant on a folder applies to everything below it, or to this folder only. An item can stop
+  inheriting. There are no denials.
 - **Everyone and AuthenticatedUsers are built-in groups.** Everyone includes people who have not
-  signed in, if the server allows that. A claim in the token marks Administrators, who have to sign
-  in again before they can act as such.
+  signed in, if the server allows that. A claim in the token says who can assume the role
+  SystemAdministrators, for which they have to sign in again.
 - **A proxy signs users in** with OpenID Connect, and adds a signed token to their requests. It is
   oauth2-proxy at first, but others will do. The server has no passwords and no sessions. It checks
   the token.

@@ -5,7 +5,13 @@
 //! that are written out from `docs/permissions.md`. What somebody can do below a folder is asked
 //! of made-up items in it.
 
-use cva_access::{FolderPermission, Grant, ItemKind, Principal, Role, UserId, Who};
+use {
+    cva_access::{
+        Action::{self, *},
+        Actions, Bundle, Grant, ItemKind, Principal, UserId, Who,
+    },
+    uuid::Uuid,
+};
 
 /// A folder or a project in a tree. An item comes after the folder that it is in.
 pub struct Item {
@@ -16,32 +22,38 @@ pub struct Item {
     pub grants: Vec<Grant>,
 }
 
-/// Something that somebody can do with a project or with a folder.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Can {
-    View,
-    Comment,
-    Edit,
-    Admin,
-    List,
-    CreateProject,
-    CreateSubfolder,
-    Delete,
-    FolderAdmin,
+/// Somebody who asks, and what the role that they have assumed allows everywhere.
+#[derive(Clone, Copy)]
+pub struct Asker<'a> {
+    pub who: &'a Who,
+    pub role: Actions,
 }
 
-impl Can {
-    pub const ALL: [Self; 9] = [
-        Self::View,
-        Self::Comment,
-        Self::Edit,
-        Self::Admin,
-        Self::List,
-        Self::CreateProject,
-        Self::CreateSubfolder,
-        Self::Delete,
-        Self::FolderAdmin,
-    ];
+const FOR_FOLDERS: [Action; 7] = [
+    FolderList,
+    FolderCreateProject,
+    FolderCreateFolder,
+    FolderDelete,
+    FolderRename,
+    FolderMove,
+    FolderChangeGrants,
+];
+
+const FOR_PROJECTS: [Action; 7] = [
+    ProjectView,
+    ProjectComment,
+    ProjectEdit,
+    ProjectDeleteComments,
+    ProjectDiscardChanges,
+    ProjectMove,
+    ProjectChangeGrants,
+];
+
+fn actions_for(kind: ItemKind) -> [Action; 7] {
+    match kind {
+        ItemKind::Folder => FOR_FOLDERS,
+        ItemKind::Project => FOR_PROJECTS,
+    }
 }
 
 /// The grants that count for each item: its own, and a copy of those that it inherits.
@@ -62,100 +74,112 @@ pub fn for_below(list: &[Grant]) -> Vec<Grant> {
     list.iter().filter(|grant| grant.below).cloned().collect()
 }
 
+/// Whether a grant in the list of an item of a kind names an action, one by one or in its bundle,
+/// and whoever it is for can have it.
+fn has(grant: &Grant, kind: ItemKind, action: Action) -> bool {
+    let in_bundle = match grant.bundle {
+        None => false,
+        // A grant for this folder only gives nothing of a bundle.
+        Some(_) if kind == ItemKind::Folder && !grant.below => false,
+        Some(Bundle::Viewer) => action == ProjectView,
+        Some(Bundle::Commenter) => matches!(action, ProjectView | ProjectComment),
+        Some(Bundle::Editor) => matches!(action, ProjectView | ProjectComment | ProjectEdit),
+        Some(Bundle::Admin) => true,
+    };
+    let can_have = match grant.principal {
+        Principal::Everyone => matches!(action, FolderList | ProjectView),
+        Principal::AuthenticatedUsers => matches!(
+            action,
+            FolderList
+                | FolderCreateProject
+                | FolderCreateFolder
+                | FolderDelete
+                | ProjectView
+                | ProjectComment
+                | ProjectEdit
+        ),
+        Principal::User(_) | Principal::Group { .. } => true,
+    };
+    can_have && (in_bundle || grant.actions.contains(action))
+}
+
 /// Whether a grant in the list of an item lets whoever it is for do something with the item.
-fn gives(grant: &Grant, kind: ItemKind, can: Can) -> bool {
-    let everyone = grant.principal == Principal::Everyone;
-    let signed_in = grant.principal == Principal::AuthenticatedUsers;
-    match kind {
-        ItemKind::Project => {
-            // View, comment, edit, admin.
-            let allows = match grant.role {
-                None => [false, false, false, false],
-                Some(Role::Viewer) => [true, false, false, false],
-                Some(Role::Commenter) => [true, true, false, false],
-                Some(Role::Editor) => [true, true, true, false],
-                Some(Role::Admin) => [true, true, true, true],
-            };
-            match can {
-                Can::View => allows[0],
-                Can::Comment => allows[1] && !everyone,
-                Can::Edit => allows[2] && !everyone,
-                Can::Admin => allows[3] && !everyone && !signed_in,
-                _ => false,
-            }
+fn gives(grant: &Grant, kind: ItemKind, action: Action) -> bool {
+    if !actions_for(kind).contains(&action) {
+        return false;
+    }
+    match action {
+        // Whoever can do something with a project can see it.
+        ProjectView => FOR_PROJECTS.into_iter().any(|other| has(grant, kind, other)),
+        // And whoever can do something with a folder can list it, unless that is only to remove
+        // it.
+        FolderList => {
+            FOR_FOLDERS.into_iter().any(|other| other != FolderDelete && has(grant, kind, other))
         }
-        ItemKind::Folder => {
-            let has = |permission: FolderPermission| {
-                let can_have = match permission {
-                    FolderPermission::List => true,
-                    FolderPermission::Admin => !everyone && !signed_in,
-                    _ => !everyone,
-                };
-                can_have && grant.folder.contains(permission)
-            };
-            let admin = has(FolderPermission::Admin);
-            let creates =
-                has(FolderPermission::CreateProject) || has(FolderPermission::CreateSubfolder);
-            match can {
-                Can::List => has(FolderPermission::List) || creates || admin,
-                Can::CreateProject => has(FolderPermission::CreateProject) || admin,
-                Can::CreateSubfolder => has(FolderPermission::CreateSubfolder) || admin,
-                Can::Delete => has(FolderPermission::Delete) || admin,
-                Can::FolderAdmin => admin,
-                _ => false,
-            }
-        }
+        _ => has(grant, kind, action),
     }
 }
 
 /// Whether somebody can do something with an item of a kind that has this list.
-pub fn can(list: &[Grant], kind: ItemKind, who: &Who, can: Can) -> bool {
-    list.iter().any(|grant| who.is(&grant.principal) && gives(grant, kind, can))
+pub fn can(list: &[Grant], kind: ItemKind, asker: Asker<'_>, action: Action) -> bool {
+    // What a role allows is like a grant on every item.
+    let by_role = Grant {
+        principal: Principal::User(UserId(Uuid::nil())),
+        below: true,
+        bundle: None,
+        actions: asker.role,
+    };
+    gives(&by_role, kind, action)
+        || list.iter().any(|grant| asker.who.is(&grant.principal) && gives(grant, kind, action))
 }
 
-/// Whether somebody is an Admin of an item.
-pub fn is_admin(list: &[Grant], kind: ItemKind, who: &Who) -> bool {
+fn can_all(list: &[Grant], kind: ItemKind, asker: Asker<'_>) -> bool {
+    actions_for(kind).into_iter().all(|action| can(list, kind, asker, action))
+}
+
+/// Whether somebody is an Admin of an item: they can do everything with it, and with a new
+/// folder and a new project in it, if those inherit.
+pub fn is_admin(list: &[Grant], kind: ItemKind, asker: Asker<'_>) -> bool {
+    let below = for_below(list);
+    can_all(list, kind, asker)
+        && (kind == ItemKind::Project
+            || (can_all(&below, ItemKind::Folder, asker)
+                && can_all(&below, ItemKind::Project, asker)))
+}
+
+fn change_grants(kind: ItemKind) -> Action {
     match kind {
-        ItemKind::Folder => can(list, kind, who, Can::FolderAdmin),
-        ItemKind::Project => can(list, kind, who, Can::Admin),
+        ItemKind::Folder => FolderChangeGrants,
+        ItemKind::Project => ProjectChangeGrants,
     }
 }
 
-/// Whether somebody would be an Admin of a new folder in the folder with this list, and of a new
-/// project in it, if those inherit.
-fn is_admin_below(list: &[Grant], who: &Who) -> (bool, bool) {
-    let below = for_below(list);
-    (
-        can(&below, ItemKind::Folder, who, Can::FolderAdmin),
-        can(&below, ItemKind::Project, who, Can::Admin),
-    )
-}
-
-/// Whether somebody can make a grant on an item, or take it away: they have to be an Admin of the
-/// item, and of whatever in it the grant gives something for.
-pub fn can_change(list: &[Grant], kind: ItemKind, who: &Who, grant: &Grant) -> bool {
-    if !is_admin(list, kind, who) {
+/// Whether somebody can make a grant on an item, or take it away: they have to be able to change
+/// grants on the item, and to do whatever it gives, wherever it gives it, and to change grants
+/// there.
+pub fn can_change(list: &[Grant], kind: ItemKind, asker: Asker<'_>, grant: &Grant) -> bool {
+    let has_what_it_gives = |list: &[Grant], kind: ItemKind| {
+        let given: Vec<Action> =
+            actions_for(kind).into_iter().filter(|action| gives(grant, kind, *action)).collect();
+        given.is_empty()
+            || (can(list, kind, asker, change_grants(kind))
+                && given.into_iter().all(|action| can(list, kind, asker, action)))
+    };
+    if !can(list, kind, asker, change_grants(kind)) || !has_what_it_gives(list, kind) {
         return false;
     }
     if kind == ItemKind::Project || !grant.below {
         return true;
     }
-    let (of_folders, of_projects) = is_admin_below(list, who);
-    (grant.folder.is_empty() || of_folders) && (grant.role.is_none() || of_projects)
+    let below = for_below(list);
+    has_what_it_gives(&below, ItemKind::Folder) && has_what_it_gives(&below, ItemKind::Project)
 }
 
-/// Whether somebody is an Admin of an item and of whatever inherits from it.
-pub fn is_admin_of_all(list: &[Grant], kind: ItemKind, who: &Who) -> bool {
-    match kind {
-        ItemKind::Project => is_admin(list, kind, who),
-        ItemKind::Folder => is_admin_below(list, who) == (true, true),
-    }
-}
-
-/// Whether an item has an Admin who is somebody: `who` without the built-in groups, or one of the
-/// users who have signed in.
-pub fn has_admin(list: &[Grant], kind: ItemKind, who: &Who, signed_in: &[UserId]) -> bool {
+/// Whether an item has an Admin who is somebody: whoever makes the change, as they are in no role
+/// and in no built-in group, or one of the users who have signed in, by the grants for them
+/// alone.
+pub fn has_admin(list: &[Grant], kind: ItemKind, named: &Who, signed_in: &[UserId]) -> bool {
     let alone = |id: &UserId| Who::user(*id, "", [], crate::NO_GROUPS);
-    let is_one = |who: &Who| is_admin_of_all(list, kind, who);
-    is_one(who) || signed_in.iter().any(|id| is_one(&alone(id)))
+    let is_one = |who: &Who| is_admin(list, kind, Asker { who, role: Actions::NONE });
+    is_one(named) || signed_in.iter().any(|id| is_one(&alone(id)))
 }

@@ -6,7 +6,7 @@
 
 use {
     crate::Failure,
-    cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role, UserId},
+    cva_access::{Action, Actions, Bundle, Grant, Principal, UserId},
     cva_catalog::{
         Actor, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId, ItemKind, Recorded,
         check_principal,
@@ -19,8 +19,9 @@ use {
 /// The columns of an item, in the order in which [`item`] reads them from `first` on.
 pub(crate) const ITEM: &str = "id, kind, parent, name, name_key IS NULL, inherits";
 
-/// The columns of a grant, in the order in which [`grant`] reads them.
-pub(crate) const GRANT: &str = "principal_kind, issuer, principal, below, folder, role";
+/// The columns of a grant, in the order in which [`grant`] reads them. `folder` and `project`
+/// have the actions that it allows one by one, and `role` has its bundle.
+pub(crate) const GRANT: &str = "principal_kind, issuer, principal, below, folder, role, project";
 
 pub(crate) fn damaged(what: impl Into<String>) -> Failure {
     let message =
@@ -78,60 +79,93 @@ fn principal(kind: i16, issuer: String, id: String) -> Result<Principal, Failure
     })
 }
 
-const fn permission_bit(permission: FolderPermission) -> i16 {
-    match permission {
-        FolderPermission::List => 1,
-        FolderPermission::CreateProject => 2,
-        FolderPermission::CreateSubfolder => 4,
-        FolderPermission::Delete => 8,
-        FolderPermission::Admin => 16,
+/// What version 1 wrote in `folder` for its permission `admin`: everything for folders. No
+/// action has this bit.
+const FOLDER_ADMIN_OF_VERSION_1: i16 = 16;
+
+/// What version 1 wrote in `role` for its role Admin: everything for projects, and nothing for
+/// folders. No bundle has this number.
+const ROLE_ADMIN_OF_VERSION_1: i16 = 4;
+
+/// The bit of an action, in `folder` or in `project`.
+const fn action_bit(action: Action) -> i16 {
+    match action {
+        Action::FolderList | Action::ProjectView => 1,
+        Action::FolderCreateProject | Action::ProjectComment => 2,
+        Action::FolderCreateFolder | Action::ProjectEdit => 4,
+        Action::FolderDelete | Action::ProjectDeleteComments => 8,
+        Action::ProjectDiscardChanges => 16,
+        Action::FolderRename | Action::ProjectMove => 32,
+        Action::FolderMove | Action::ProjectChangeGrants => 64,
+        Action::FolderChangeGrants => 128,
     }
 }
 
-pub(crate) fn folder_number(permissions: FolderPermissions) -> i16 {
-    permissions.iter().map(permission_bit).sum()
+/// The actions for items of a kind among `actions`, as the number in `folder` or in `project`.
+pub(crate) fn actions_number(actions: Actions, kind: ItemKind) -> i16 {
+    actions.only(Actions::of(kind)).iter().map(action_bit).sum()
 }
 
-fn folder(number: i16) -> Result<FolderPermissions, Failure> {
-    let known = FolderPermission::ALL.into_iter();
-    let permissions: FolderPermissions =
-        known.filter(|permission| number & permission_bit(*permission) != 0).collect();
-    if folder_number(permissions) == number {
-        Ok(permissions)
+fn actions(number: i16, kind: ItemKind) -> Result<Actions, Failure> {
+    let is_of_version_1 = kind == ItemKind::Folder && number & FOLDER_ADMIN_OF_VERSION_1 != 0;
+    let (rest, all) = if is_of_version_1 {
+        (number & !FOLDER_ADMIN_OF_VERSION_1, Actions::FOLDER)
     } else {
-        Err(damaged(format!("the permissions {number} for a folder")))
+        (number, Actions::NONE)
+    };
+    let known = Actions::of(kind).iter();
+    let actions: Actions = known.filter(|action| rest & action_bit(*action) != 0).collect();
+    if actions_number(actions, kind) == rest {
+        Ok(actions.and(all))
+    } else {
+        Err(damaged(format!("the actions {number} for a {}", kind_name(kind))))
     }
 }
 
-pub(crate) fn role_number(role: Option<Role>) -> Option<i16> {
-    role.map(|role| match role {
-        Role::Viewer => 1,
-        Role::Commenter => 2,
-        Role::Editor => 3,
-        Role::Admin => 4,
+const fn kind_name(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Folder => "folder",
+        ItemKind::Project => "project",
+    }
+}
+
+pub(crate) fn bundle_number(bundle: Option<Bundle>) -> Option<i16> {
+    bundle.map(|bundle| match bundle {
+        Bundle::Viewer => 1,
+        Bundle::Commenter => 2,
+        Bundle::Editor => 3,
+        Bundle::Admin => 5,
     })
 }
 
-fn role(number: Option<i16>) -> Result<Option<Role>, Failure> {
-    Ok(Some(match number {
-        None => return Ok(None),
-        Some(1) => Role::Viewer,
-        Some(2) => Role::Commenter,
-        Some(3) => Role::Editor,
-        Some(4) => Role::Admin,
-        Some(other) => return Err(damaged(format!("the role {other}"))),
-    }))
+/// The bundle with a number, and the actions that the number stood for in version 1 instead.
+fn bundle(number: Option<i16>) -> Result<(Option<Bundle>, Actions), Failure> {
+    let bundle = match number {
+        None => return Ok((None, Actions::NONE)),
+        Some(1) => Bundle::Viewer,
+        Some(2) => Bundle::Commenter,
+        Some(3) => Bundle::Editor,
+        Some(ROLE_ADMIN_OF_VERSION_1) => return Ok((None, Actions::PROJECT)),
+        Some(5) => Bundle::Admin,
+        Some(other) => return Err(damaged(format!("the bundle {other}"))),
+    };
+    Ok((Some(bundle), Actions::NONE))
 }
 
 /// Reads a grant from the columns of [`GRANT`], which start at `first`. Gives `None` if they are
 /// all `NULL`, as they are for an item without grants in an outer join.
 pub(crate) fn grant(row: &PgRow, first: usize) -> Result<Option<Grant>, Failure> {
     let Some(kind) = row.try_get::<Option<i16>, _>(first)? else { return Ok(None) };
+    let (bundle, of_version_1) = bundle(row.try_get(first + 5)?)?;
+    let folder = actions(row.try_get(first + 4)?, ItemKind::Folder)?;
+    // Rows of version 1 have nothing here.
+    let project = row.try_get::<Option<i16>, _>(first + 6)?.unwrap_or(0);
+    let project = actions(project, ItemKind::Project)?;
     Ok(Some(Grant {
         principal: principal(kind, row.try_get(first + 1)?, row.try_get(first + 2)?)?,
         below: row.try_get(first + 3)?,
-        folder: folder(row.try_get(first + 4)?)?,
-        role: role(row.try_get(first + 5)?)?,
+        bundle,
+        actions: folder.and(project).and(of_version_1),
     }))
 }
 
@@ -154,7 +188,7 @@ pub(crate) const fn actor_columns(actor: Actor) -> (i16, Option<Uuid>) {
 
 /// The columns of a change, in the order in which [`recorded`] reads them.
 pub(crate) const RECORDED: &str = "id, item, at, actor_kind, actor, reason, what, principal_kind, \
-    issuer, principal, below, folder, role";
+    issuer, principal, below, folder, role, project";
 
 pub(crate) fn recorded(row: &PgRow) -> Result<Recorded, Failure> {
     let by = match (row.try_get::<i16, _>(3)?, row.try_get::<Option<Uuid>, _>(4)?) {
@@ -180,16 +214,72 @@ mod tests {
 
     #[test]
     fn numbers_that_are_not_known_are_refused() {
-        let all: FolderPermissions = FolderPermission::ALL.into_iter().collect();
-        assert_eq!(folder(folder_number(all)).ok(), Some(all));
-        assert_eq!(folder(0).ok(), Some(FolderPermissions::NONE));
-        assert!(folder(32).is_err() && folder(-1).is_err() && folder(1 | 64).is_err());
-        assert!(role(Some(0)).is_err() && role(Some(5)).is_err());
-        for known in [None, Some(Role::Viewer), Some(Role::Admin)] {
-            assert_eq!(role(role_number(known)).ok(), Some(known));
+        for kind in [ItemKind::Folder, ItemKind::Project] {
+            let all = Actions::of(kind);
+            assert_eq!(actions(actions_number(all, kind), kind).ok(), Some(all));
+            assert_eq!(actions(0, kind).ok(), Some(Actions::NONE));
+            assert!(actions(256, kind).is_err() && actions(-1, kind).is_err());
+            // Each action has a bit of its own.
+            let bits = all.iter().map(action_bit).fold(0, |bits, bit| bits | bit);
+            assert_eq!(bits.count_ones() as usize, all.iter().count());
+        }
+        assert!(
+            actions(128, ItemKind::Project).is_err() && actions(1 | 512, ItemKind::Folder).is_err()
+        );
+        assert!(bundle(Some(0)).is_err() && bundle(Some(6)).is_err());
+        for known in [None, Some(Bundle::Viewer), Some(Bundle::Editor), Some(Bundle::Admin)] {
+            assert_eq!(bundle(bundle_number(known)).ok(), Some((known, Actions::NONE)));
         }
         assert!(principal(4, String::new(), String::new()).is_err());
         assert!(principal(0, String::new(), "not a UUID".into()).is_err());
+    }
+
+    /// The numbers are in tables that stay, so an action keeps its bit and a bundle its number,
+    /// whatever is added or put in another order.
+    #[test]
+    fn numbers_stay_what_they_are() {
+        let in_tables = [
+            (Action::FolderList, 1),
+            (Action::FolderCreateProject, 2),
+            (Action::FolderCreateFolder, 4),
+            (Action::FolderDelete, 8),
+            (Action::FolderRename, 32),
+            (Action::FolderMove, 64),
+            (Action::FolderChangeGrants, 128),
+            (Action::ProjectView, 1),
+            (Action::ProjectComment, 2),
+            (Action::ProjectEdit, 4),
+            (Action::ProjectDeleteComments, 8),
+            (Action::ProjectDiscardChanges, 16),
+            (Action::ProjectMove, 32),
+            (Action::ProjectChangeGrants, 64),
+        ];
+        assert_eq!(in_tables.len(), Action::ALL.len());
+        for (action, number) in in_tables {
+            let alone = Actions::NONE.with(action);
+            assert_eq!(actions_number(alone, action.kind()), number, "{action}");
+        }
+        let bundles =
+            [(Bundle::Viewer, 1), (Bundle::Commenter, 2), (Bundle::Editor, 3), (Bundle::Admin, 5)];
+        assert_eq!(bundles.len(), Bundle::ALL.len());
+        for (known, number) in bundles {
+            assert_eq!(bundle_number(Some(known)), Some(number), "{known:?}");
+        }
+    }
+
+    /// Version 1 had a permission `admin` for folders and a role Admin for projects, which were
+    /// everything for the one and for the other. Rows from then still mean that.
+    #[test]
+    fn numbers_of_version_1_mean_what_they_did() {
+        let list_and_admin = actions(1 | FOLDER_ADMIN_OF_VERSION_1, ItemKind::Folder).ok();
+        assert_eq!(list_and_admin, Some(Actions::FOLDER));
+        assert_eq!(bundle(Some(ROLE_ADMIN_OF_VERSION_1)).ok(), Some((None, Actions::PROJECT)));
+        // Nothing that is written now can be taken for them.
+        let written = actions_number(Actions::ALL, ItemKind::Folder);
+        assert_eq!(written & FOLDER_ADMIN_OF_VERSION_1, 0);
+        assert!(
+            Bundle::ALL.iter().all(|b| bundle_number(Some(*b)) != Some(ROLE_ADMIN_OF_VERSION_1))
+        );
     }
 
     #[test]

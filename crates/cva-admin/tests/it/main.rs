@@ -6,7 +6,7 @@ use {
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     },
-    cva_access::{FolderPermission, FolderPermissions, Grant, Principal, Role},
+    cva_access::{Action, Actions, Bundle, Grant, Principal},
     cva_admin::{Command, GrantArguments, NOT_CHECKED, import, run},
     cva_catalog::{Actor, Catalog as _, Changed, Item, ItemId, ItemKind, MemoryCatalog},
     cva_protocol::{ProjectEntry, ProjectInfo},
@@ -166,8 +166,8 @@ fn grant(item: &str, principal: Principal) -> GrantArguments {
     GrantArguments {
         item: item.to_owned(),
         principal,
-        role: None,
-        folder: FolderPermissions::NONE,
+        bundle: None,
+        actions: Actions::NONE,
         this_folder_only: false,
         reason: None,
     }
@@ -192,20 +192,24 @@ async fn grants_are_made_and_recorded() {
     let import = Command::Import { source, storage, name: None, parent: "/Boards".to_owned() };
     run(&catalog, &import).await.unwrap();
     let (boards, amp) = (item(&catalog, "Boards").await, item(&catalog, "Boards/amp").await);
-    let list = FolderPermissions::NONE.with(FolderPermission::List);
+    let list = Actions::NONE.with(Action::FolderList);
     let hardware = Principal::Group { issuer: "https://login.example".into(), id: "hw".into() };
 
     // The usual first grant: whoever has signed in sees what is at the top, and no more.
     let first = GrantArguments {
-        folder: list,
+        actions: list,
         this_folder_only: true,
         reason: Some("so that people find their folders".into()),
         ..grant("/", Principal::AuthenticatedUsers)
     };
     let said = run(&catalog, &Command::Grant(first)).await.unwrap();
     assert!(said.contains(NOT_CHECKED), "{said}");
-    let expected =
-        Grant { principal: Principal::AuthenticatedUsers, below: false, folder: list, role: None };
+    let expected = Grant {
+        principal: Principal::AuthenticatedUsers,
+        below: false,
+        bundle: None,
+        actions: list,
+    };
     assert_eq!(grants_on(&catalog, ItemId::ROOT).await, std::slice::from_ref(&expected));
     let record = catalog.changes(ItemId::ROOT).await.unwrap();
     assert_eq!(record.len(), 1);
@@ -216,70 +220,78 @@ async fn grants_are_made_and_recorded() {
 
     // By ID or by names, for a folder and what is below it, or for a project.
     let editors = GrantArguments {
-        role: Some(Role::Editor),
-        folder: list.with(FolderPermission::CreateProject),
+        bundle: Some(Bundle::Editor),
+        actions: list.with(Action::FolderCreateProject),
         ..grant(&boards.id.to_string(), hardware.clone())
     };
     run(&catalog, &Command::Grant(editors)).await.unwrap();
-    let viewers =
-        GrantArguments { role: Some(Role::Viewer), ..grant("/boards/AMP", Principal::Everyone) };
+    let viewers = GrantArguments {
+        bundle: Some(Bundle::Viewer),
+        ..grant("/boards/AMP", Principal::Everyone)
+    };
     run(&catalog, &Command::Grant(viewers)).await.unwrap();
     let on_boards = grants_on(&catalog, boards.id).await;
     assert_eq!(on_boards.len(), 1);
-    assert!(on_boards[0].below && on_boards[0].role == Some(Role::Editor));
+    assert!(on_boards[0].below && on_boards[0].bundle == Some(Bundle::Editor));
     let on_amp = grants_on(&catalog, amp.id).await;
     assert_eq!(
-        (on_amp.len(), on_amp[0].role, &on_amp[0].principal),
-        (1, Some(Role::Viewer), &Principal::Everyone)
+        (on_amp.len(), on_amp[0].bundle, &on_amp[0].principal),
+        (1, Some(Bundle::Viewer), &Principal::Everyone)
     );
 
     // Another grant for the same people takes the place of the first.
-    let admins = GrantArguments { role: Some(Role::Admin), ..grant("/Boards", hardware.clone()) };
+    let admins =
+        GrantArguments { bundle: Some(Bundle::Admin), ..grant("/Boards", hardware.clone()) };
     run(&catalog, &Command::Grant(admins)).await.unwrap();
     let on_boards = grants_on(&catalog, boards.id).await;
-    assert_eq!((on_boards.len(), on_boards[0].role), (1, Some(Role::Admin)));
-    assert!(on_boards[0].folder.is_empty());
+    assert_eq!((on_boards.len(), on_boards[0].bundle), (1, Some(Bundle::Admin)));
+    assert!(on_boards[0].actions.is_empty());
 
     let refused = [
         // It gives nothing.
         grant("/Boards", hardware.clone()),
         // Everyone can only look.
-        GrantArguments { role: Some(Role::Commenter), ..grant("/Boards", Principal::Everyone) },
+        GrantArguments { bundle: Some(Bundle::Commenter), ..grant("/Boards", Principal::Everyone) },
         GrantArguments {
-            folder: list.with(FolderPermission::CreateProject),
+            actions: list.with(Action::FolderCreateProject),
             ..grant("/Boards", Principal::Everyone)
         },
-        // Whoever has signed in can be any stranger with an account, and so is no admin.
+        // Whoever has signed in can be any stranger with an account, and so is no Admin.
         GrantArguments {
-            role: Some(Role::Admin),
+            bundle: Some(Bundle::Admin),
             ..grant("/Boards", Principal::AuthenticatedUsers)
         },
         GrantArguments {
-            folder: list.with(FolderPermission::Admin),
+            actions: list.with(Action::FolderChangeGrants),
             ..grant("/Boards", Principal::AuthenticatedUsers)
         },
-        // A role is for what is below.
+        // What is for projects is for what is below, and so is a bundle.
         GrantArguments {
-            role: Some(Role::Viewer),
+            bundle: Some(Bundle::Viewer),
+            this_folder_only: true,
+            ..grant("/Boards", hardware.clone())
+        },
+        GrantArguments {
+            bundle: Some(Bundle::Admin),
             this_folder_only: true,
             ..grant("/Boards", hardware.clone())
         },
         // A project is not a folder.
         GrantArguments {
-            folder: list,
-            role: Some(Role::Viewer),
+            actions: list,
+            bundle: Some(Bundle::Viewer),
             ..grant("/Boards/amp", hardware.clone())
         },
         GrantArguments {
-            role: Some(Role::Viewer),
+            bundle: Some(Bundle::Viewer),
             this_folder_only: true,
             ..grant("/Boards/amp", hardware.clone())
         },
         // Nothing is there, or nobody is meant.
-        GrantArguments { role: Some(Role::Viewer), ..grant("/Boards/none", hardware.clone()) },
-        GrantArguments { role: Some(Role::Viewer), ..grant("Boards", hardware.clone()) },
+        GrantArguments { bundle: Some(Bundle::Viewer), ..grant("/Boards/none", hardware.clone()) },
+        GrantArguments { bundle: Some(Bundle::Viewer), ..grant("Boards", hardware.clone()) },
         GrantArguments {
-            role: Some(Role::Viewer),
+            bundle: Some(Bundle::Viewer),
             ..grant("/Boards", Principal::Group { issuer: String::new(), id: "hw".into() })
         },
     ];
@@ -303,14 +315,15 @@ async fn grants_are_made_and_recorded() {
     let (folder, group, below) = (line(&boards.id.to_string()), line("\"hw\""), line("Archive/"));
     assert!(top < signed_in && signed_in < folder && folder < group && group < below, "{listed}");
     assert!(listed.lines().nth(signed_in).unwrap().contains("this folder only"), "{listed}");
-    assert!(listed.lines().nth(group).unwrap().contains("admin"), "{listed}");
+    assert!(listed.lines().nth(signed_in).unwrap().contains("folder:List"), "{listed}");
+    assert!(listed.lines().nth(group).unwrap().contains("Admin"), "{listed}");
     let indent =
         |line: usize| listed.lines().nth(line).unwrap().chars().take_while(|c| *c == ' ').count();
     assert!(indent(top) < indent(folder) && indent(folder) < indent(below), "{listed}");
     // What is in the trash is not shown, and is only found by its ID.
     assert!(!listed.contains(&amp.id.to_string()), "{listed}");
     let again =
-        GrantArguments { role: Some(Role::Editor), ..grant("/Boards/amp", hardware.clone()) };
+        GrantArguments { bundle: Some(Bundle::Editor), ..grant("/Boards/amp", hardware.clone()) };
     assert!(run(&catalog, &Command::Grant(again.clone())).await.is_err());
     let by_id = GrantArguments { item: amp.id.to_string(), ..again };
     run(&catalog, &Command::Grant(by_id)).await.unwrap();
