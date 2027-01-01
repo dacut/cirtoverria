@@ -31,8 +31,9 @@ pub enum Action {
     /// more](crate::Access::is_admin).
     FolderMove,
 
-    /// `folder:ChangeGrants`: make grants on it and take them away, and switch whether it
-    /// inherits. [Which grants](crate::Access::can_change) is another question.
+    /// `folder:ChangeGrants`: make grants on it and take them away.
+    /// [Which grants](crate::Access::can_change) is another question, and switching whether it
+    /// inherits [takes more](crate::Access::is_admin).
     FolderChangeGrants,
 
     /// `project:View`: see the project, with changes that are not saved and earlier versions, and
@@ -56,8 +57,9 @@ pub enum Action {
     /// more](crate::Access::is_admin).
     ProjectMove,
 
-    /// `project:ChangeGrants`: make grants on it and take them away, and switch whether it
-    /// inherits. [Which grants](crate::Access::can_change) is another question.
+    /// `project:ChangeGrants`: make grants on it and take them away.
+    /// [Which grants](crate::Access::can_change) is another question, and switching whether it
+    /// inherits [takes more](crate::Access::is_admin).
     ProjectChangeGrants,
 }
 

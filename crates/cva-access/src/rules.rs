@@ -74,16 +74,22 @@ impl Access {
     /// grants for this folder only. Otherwise, whoever looks after the root could give themselves
     /// everything.
     ///
-    /// Whether it is a grant that can be made at all is another question ([`Grant::check`]).
+    /// What their [role](Who::in_role) allows counts as theirs here too, while they have it. A
+    /// grant that they make with it stays.
+    ///
+    /// A new grant takes the place of the one that the same principal has there with the same
+    /// reach, which takes that one away: see [`Self::can_replace`]. Whether it is a grant that can
+    /// be made at all is another question ([`Grant::check`]).
     pub fn can_change(&self, grant: &Grant) -> bool {
         if !self.can(Action::change_grants(self.kind)) {
             return false;
         }
-        let gives = grant.gives();
+        let gives = grant.gives(self.kind);
         match self.kind {
-            // A project has nothing below it, so what its grants say about that means nothing.
-            ItemKind::Project => self.here.has_all(gives.only(Actions::PROJECT)),
-            ItemKind::Folder if !grant.below => self.here.has_all(gives.only(Actions::FOLDER)),
+            // A project has nothing below it, and a grant for this folder only gives nothing
+            // there.
+            ItemKind::Project => self.here.has_all(gives),
+            ItemKind::Folder if !grant.below => self.here.has_all(gives),
             ItemKind::Folder => {
                 let folders = gives.only(Actions::FOLDER).is_empty()
                     || self.below.contains(Action::FolderChangeGrants);
@@ -93,14 +99,21 @@ impl Access {
             }
         }
     }
+
+    /// Whether they can make `new` on the item in the place of `old`, which the same principal
+    /// has there with the same reach. That takes `old` away, so they have to be able to change
+    /// both. Otherwise, whoever can only give little could make an Admin a Viewer.
+    pub fn can_replace(&self, old: &Grant, new: &Grant) -> bool {
+        self.can_change(old) && self.can_change(new)
+    }
 }
 
 /// What `who` can do with the first item of `way`.
 ///
 /// Actions add up: they have whatever any grant gives them, as a user or through any group. The
 /// grants on the item count, whatever they say about what is below. As long as an item inherits,
-/// those on the folder that it is in count as well, if they are for what is below. What a grant
-/// for this folder only has for projects gives nothing, as a folder itself has nothing to edit.
+/// those on the folder that it is in count as well, if they are for what is below. A grant for
+/// this folder only gives the actions for folders that it names one by one, and nothing else.
 ///
 /// What their [role](Who::in_role) allows with every folder and project comes on top, whether
 /// the item inherits or not.
@@ -117,10 +130,11 @@ pub fn access(who: &Who, way: &[Step<'_>]) -> Access {
     let mut here_only = Actions::NONE;
     for (above, step) in way.iter().enumerate() {
         for grant in step.grants.iter().filter(|grant| who.is(&grant.principal)) {
-            if grant.below {
-                given = given.and(grant.gives());
+            // A grant on a project is for it, whatever it says about what is below.
+            if grant.below || step.kind == ItemKind::Project {
+                given = given.and(grant.gives(step.kind));
             } else if above == 0 {
-                here_only = here_only.and(grant.gives());
+                here_only = here_only.and(grant.gives(step.kind));
             }
         }
         if !step.inherits {
@@ -128,10 +142,7 @@ pub fn access(who: &Who, way: &[Step<'_>]) -> Access {
         }
     }
     match item.kind {
-        ItemKind::Project => {
-            // A grant on a project is for it, whatever it says about what is below.
-            access.here = given.and(here_only).only(Actions::PROJECT).with_included();
-        }
+        ItemKind::Project => access.here = given.only(Actions::PROJECT).with_included(),
         ItemKind::Folder => {
             access.here = given.and(here_only).only(Actions::FOLDER).with_included();
             access.below = given.with_included();
@@ -154,10 +165,10 @@ fn is_whole(way: &[Step<'_>]) -> bool {
 /// Whether the first item of `way` has an [Admin](Access::is_admin) who is somebody.
 ///
 /// Everything but the root has to have one, so that somebody can always change its grants. This
-/// is asked of the way as it would be after a change: without a grant, with an item that no
-/// longer inherits, or in another folder. A change that would leave no Admin is refused. Only the
-/// item that is changed has to be asked about, as an Admin of it is one of whatever inherits from
-/// it too.
+/// is asked of the way as it would be after a change: without a grant, with a smaller grant in
+/// its place, with an item that no longer inherits, or in another folder. A change that would
+/// leave no Admin is refused. Only the item that is changed has to be asked about, as an Admin of
+/// it is one of whatever inherits from it too.
 ///
 /// The root needs none itself. So if the answer for it is no after a grant on it is taken away,
 /// the change can still be made if each item in the root that inherits has an Admin then. That is
@@ -168,13 +179,15 @@ fn is_whole(way: &[Step<'_>]) -> bool {
 ///
 /// The Admin has to be somebody. A grant for a user who never signed in, or for a group with a
 /// mistake in its name, may be for nobody at all. So it has to be `who`, who makes the change, as
-/// the user and through the groups that they are in, or another user for whom `has_signed_in`
-/// says yes. That should say no for a user who is blocked or disabled, too. Groups that `who` is
-/// not in do not count, as nobody knows who is in them. Neither do the built-in groups for
-/// anybody but `who`, and nobody has everything through those alone. And the
-/// [role](Who::in_role) of `who` does not count, as they only have it for a while.
+/// the user and through the groups of the login server that they are in, or another user for
+/// whom `has_signed_in` says yes. That should say no for a user who is blocked or disabled, too.
+/// Groups that `who` is not in do not count, as nobody knows who is in them.
+///
+/// What somebody has through the built-in groups does not count, for `who` either: a switch in
+/// the configuration turns those off. And the [role](Who::in_role) of `who` does not count, as
+/// they only have it for a while.
 pub fn has_admin(who: &Who, way: &[Step<'_>], has_signed_in: impl Fn(UserId) -> bool) -> bool {
-    if access(&who.without_role(), way).is_admin() {
+    if access(&who.named(), way).is_admin() {
         return true;
     }
     // Users with a grant anywhere on the way. Whether it counts for the item is for `access`.

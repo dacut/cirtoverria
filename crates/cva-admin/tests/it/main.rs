@@ -265,9 +265,14 @@ async fn grants_are_made_and_recorded() {
             actions: list.with(Action::FolderChangeGrants),
             ..grant("/Boards", Principal::AuthenticatedUsers)
         },
-        // What is for projects is for what is below.
+        // What is for projects is for what is below, and so is a bundle.
         GrantArguments {
             bundle: Some(Bundle::Viewer),
+            this_folder_only: true,
+            ..grant("/Boards", hardware.clone())
+        },
+        GrantArguments {
+            bundle: Some(Bundle::Admin),
             this_folder_only: true,
             ..grant("/Boards", hardware.clone())
         },

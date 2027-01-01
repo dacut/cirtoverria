@@ -74,11 +74,13 @@ pub fn for_below(list: &[Grant]) -> Vec<Grant> {
     list.iter().filter(|grant| grant.below).cloned().collect()
 }
 
-/// Whether a grant names an action, one by one or in its bundle, and whoever it is for can have
-/// it.
-fn has(grant: &Grant, action: Action) -> bool {
+/// Whether a grant in the list of an item of a kind names an action, one by one or in its bundle,
+/// and whoever it is for can have it.
+fn has(grant: &Grant, kind: ItemKind, action: Action) -> bool {
     let in_bundle = match grant.bundle {
         None => false,
+        // A grant for this folder only gives nothing of a bundle.
+        Some(_) if kind == ItemKind::Folder && !grant.below => false,
         Some(Bundle::Viewer) => action == ProjectView,
         Some(Bundle::Commenter) => matches!(action, ProjectView | ProjectComment),
         Some(Bundle::Editor) => matches!(action, ProjectView | ProjectComment | ProjectEdit),
@@ -108,13 +110,13 @@ fn gives(grant: &Grant, kind: ItemKind, action: Action) -> bool {
     }
     match action {
         // Whoever can do something with a project can see it.
-        ProjectView => FOR_PROJECTS.into_iter().any(|other| has(grant, other)),
+        ProjectView => FOR_PROJECTS.into_iter().any(|other| has(grant, kind, other)),
         // And whoever can do something with a folder can list it, unless that is only to remove
         // it.
         FolderList => {
-            FOR_FOLDERS.into_iter().any(|other| other != FolderDelete && has(grant, other))
+            FOR_FOLDERS.into_iter().any(|other| other != FolderDelete && has(grant, kind, other))
         }
-        _ => has(grant, action),
+        _ => has(grant, kind, action),
     }
 }
 
@@ -173,10 +175,11 @@ pub fn can_change(list: &[Grant], kind: ItemKind, asker: Asker<'_>, grant: &Gran
     has_what_it_gives(&below, ItemKind::Folder) && has_what_it_gives(&below, ItemKind::Project)
 }
 
-/// Whether an item has an Admin who is somebody: `who` as they are when they are in no role, or
-/// one of the users who have signed in, by the grants for them alone.
-pub fn has_admin(list: &[Grant], kind: ItemKind, who: &Who, signed_in: &[UserId]) -> bool {
+/// Whether an item has an Admin who is somebody: whoever makes the change, as they are in no role
+/// and in no built-in group, or one of the users who have signed in, by the grants for them
+/// alone.
+pub fn has_admin(list: &[Grant], kind: ItemKind, named: &Who, signed_in: &[UserId]) -> bool {
     let alone = |id: &UserId| Who::user(*id, "", [], crate::NO_GROUPS);
     let is_one = |who: &Who| is_admin(list, kind, Asker { who, role: Actions::NONE });
-    is_one(who) || signed_in.iter().any(|id| is_one(&alone(id)))
+    is_one(named) || signed_in.iter().any(|id| is_one(&alone(id)))
 }

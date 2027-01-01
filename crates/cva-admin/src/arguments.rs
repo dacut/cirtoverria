@@ -42,13 +42,15 @@ Commands:
       there, and adds it to the record of changes.
         --everyone          For everybody, signed in or not. They can list folders and view
                             projects at most.
-        --signed-in         For everybody who has signed in.
+        --signed-in         For everybody who has signed in. They can list, create, and delete
+                            in folders, and view, comment on, and edit projects at most.
         --group ID          For those who the login server says are in this group, and
         --issuer URL        the login server, as its tokens name it (iss).
         --allow NAME,...    What they can do: a bundle, single actions, or both, with commas
                             between them. On a folder, what is for projects is for those in it
                             and below.
-        --this-folder-only  The grant is not for what is below the folder.
+        --this-folder-only  The grant is not for what is below the folder. It can only have
+                            single actions for folders, and no bundle.
         --reason TEXT       Why, for the record.
 
 Bundles: Viewer (project:View), Commenter (also project:Comment), Editor (also project:Edit), and

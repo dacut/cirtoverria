@@ -234,6 +234,39 @@ mod tests {
         assert!(principal(0, String::new(), "not a UUID".into()).is_err());
     }
 
+    /// The numbers are in tables that stay, so an action keeps its bit and a bundle its number,
+    /// whatever is added or put in another order.
+    #[test]
+    fn numbers_stay_what_they_are() {
+        let in_tables = [
+            (Action::FolderList, 1),
+            (Action::FolderCreateProject, 2),
+            (Action::FolderCreateFolder, 4),
+            (Action::FolderDelete, 8),
+            (Action::FolderRename, 32),
+            (Action::FolderMove, 64),
+            (Action::FolderChangeGrants, 128),
+            (Action::ProjectView, 1),
+            (Action::ProjectComment, 2),
+            (Action::ProjectEdit, 4),
+            (Action::ProjectDeleteComments, 8),
+            (Action::ProjectDiscardChanges, 16),
+            (Action::ProjectMove, 32),
+            (Action::ProjectChangeGrants, 64),
+        ];
+        assert_eq!(in_tables.len(), Action::ALL.len());
+        for (action, number) in in_tables {
+            let alone = Actions::NONE.with(action);
+            assert_eq!(actions_number(alone, action.kind()), number, "{action}");
+        }
+        let bundles =
+            [(Bundle::Viewer, 1), (Bundle::Commenter, 2), (Bundle::Editor, 3), (Bundle::Admin, 5)];
+        assert_eq!(bundles.len(), Bundle::ALL.len());
+        for (known, number) in bundles {
+            assert_eq!(bundle_number(Some(known)), Some(number), "{known:?}");
+        }
+    }
+
     /// Version 1 had a permission `admin` for folders and a role Admin for projects, which were
     /// everything for the one and for the other. Rows from then still mean that.
     #[test]

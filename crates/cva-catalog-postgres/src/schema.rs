@@ -16,12 +16,13 @@ pub(crate) const VERSIONS: &str =
 ///
 /// Indexes are part of their tables here. One that is added later needs `CREATE INDEX ASYNC` in
 /// Aurora DSQL, which PostgreSQL does not have, and is then built in the background.
-pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [
-    &[
-        // Folders and projects. `name_key` is what names are compared by, and is `NULL` in the trash,
-        // so that the name is free for another item: `NULL`s are not equal to each other. Changes that
-        // must not both be made each add to `writes` in the same row.
-        "CREATE TABLE IF NOT EXISTS @.items (
+pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [VERSION_1, VERSION_2];
+
+const VERSION_1: &[&str] = &[
+    // Folders and projects. `name_key` is what names are compared by, and is `NULL` in the trash,
+    // so that the name is free for another item: `NULL`s are not equal to each other. Changes that
+    // must not both be made each add to `writes` in the same row.
+    "CREATE TABLE IF NOT EXISTS @.items (
         id uuid PRIMARY KEY,
         kind smallint NOT NULL,
         parent uuid REFERENCES @.items,
@@ -31,8 +32,8 @@ pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [
         writes bigint NOT NULL,
         CONSTRAINT items_name UNIQUE (parent, name_key)
     )",
-        // The second key finds what is shared with somebody.
-        "CREATE TABLE IF NOT EXISTS @.grants (
+    // The second key finds what is shared with somebody.
+    "CREATE TABLE IF NOT EXISTS @.grants (
         item uuid NOT NULL REFERENCES @.items,
         principal_kind smallint NOT NULL,
         issuer text NOT NULL,
@@ -43,8 +44,8 @@ pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [
         PRIMARY KEY (item, principal_kind, issuer, principal, below),
         CONSTRAINT grants_principal UNIQUE (principal_kind, issuer, principal, item, below)
     )",
-        // The record of changes. It does not refer to the items, as it outlasts them.
-        "CREATE TABLE IF NOT EXISTS @.changes (
+    // The record of changes. It does not refer to the items, as it outlasts them.
+    "CREATE TABLE IF NOT EXISTS @.changes (
         id uuid PRIMARY KEY,
         item uuid NOT NULL,
         at timestamptz NOT NULL,
@@ -60,14 +61,14 @@ pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [
         role smallint,
         CONSTRAINT changes_item UNIQUE (item, at, id)
     )",
-    ],
-    &[
-        // What a grant allows one by one: `folder` has the actions for folders, and this has those
-        // for projects. `role` has the bundle. Rows of version 1 have no value here, and are read as
-        // what they meant then.
-        "ALTER TABLE @.grants ADD COLUMN IF NOT EXISTS project smallint",
-        "ALTER TABLE @.changes ADD COLUMN IF NOT EXISTS project smallint",
-    ],
+];
+
+/// What a grant allows one by one: `folder` has the actions for folders, and `project` has those
+/// for projects. `role` has the bundle. Rows of version 1 have no value in `project`, and are read
+/// as what they meant then.
+const VERSION_2: &[&str] = &[
+    "ALTER TABLE @.grants ADD COLUMN IF NOT EXISTS project smallint",
+    "ALTER TABLE @.changes ADD COLUMN IF NOT EXISTS project smallint",
 ];
 
 /// Makes the root, if there is none.

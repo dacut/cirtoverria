@@ -32,7 +32,7 @@ are built. Nobody signs in yet, and the server looks at no grant.
   them.
 - **There are two built-in groups,** Everyone and AuthenticatedUsers. Everyone includes people who
   have not signed in. A PCB house can show its designs that way.
-- **Everyone can view at most,** or has nothing.
+- **Everyone can list folders and view projects at most,** or has nothing.
 - **Whoever can view a project can view all of it:** changes that are not saved, earlier versions,
   and the files, which they can download. There are no options for less. See
   [what View includes](#what-view-includes).
@@ -466,7 +466,7 @@ schematic, a board, or a directory in a project. So:
 | `project:DeleteComments` | Deleting anybody's comments | | | | yes |
 | `project:DiscardChanges` | Discarding changes that others made and that are not saved | | | | yes |
 | `project:Move` | Moving the project to another folder. If it inherits, that [takes more](#inheritance) | | | | yes |
-| `project:ChangeGrants` | Changing the grants on the project, and whether it inherits. Which grants [depends](#rules-for-changing-grants) | | | | yes |
+| `project:ChangeGrants` | Changing the grants on the project. Which grants [depends](#rules-for-changing-grants), and switching whether it inherits [takes more](#inheritance) | | | | yes |
 
 The last four columns are the **bundles**.
 
@@ -507,7 +507,7 @@ The page says this when somebody shares a project, above all with Everyone.
 | `folder:Delete` | Removing the folder if it is empty |
 | `folder:Rename` | Giving it another name |
 | `folder:Move` | Moving it to another folder. If it inherits, that [takes more](#inheritance) |
-| `folder:ChangeGrants` | Changing the grants on the folder, and whether it inherits. Which grants [depends](#rules-for-changing-grants) |
+| `folder:ChangeGrants` | Changing the grants on the folder. Which grants [depends](#rules-for-changing-grants), and switching whether it inherits [takes more](#inheritance) |
 
 A grant on a folder can have actions for folders, actions for projects, and a bundle: "the group
 Hardware can create projects in this folder and below, and is Editor of everything in it" is
@@ -547,17 +547,17 @@ be moved or deleted.
 - **Inherited access is worked out when it is needed.** Windows copies it to every item instead, so
   a change at the top has to be written to everything below.
 - **What is for projects always applies below,** since a folder itself has nothing to edit. If a
-  group should have `folder:List` here only, but be Editor further down, those are two grants. A
-  grant for this folder only is refused if it has an action for projects, or a bundle that only
-  has those. If one is there all the same, they give nothing. Admin can be for this folder only:
-  it then gives every action for folders, for that folder.
+  group should have `folder:List` here only, but be Editor further down, those are two grants.
+- **A grant for this folder only names actions for folders one by one.** It is refused if it has
+  an action for projects, or a bundle. A bundle is for what is in the folder too, and whoever has
+  the bundle Admin is an Admin. If one of them is there all the same, it gives nothing.
 - **A project has nothing below it.** So a grant on one cannot be for "this folder only", and what
   it says about that means nothing. It cannot name actions for folders either.
 
 **Switching inheritance off is not a denial.** It stops grants, and never takes away one that is on
 the item itself. This matters because group membership is unreliable here. A denial for a group
 fails open when the group is missing from a token, while a missing grant fails closed. So private
-projects in shared folders are possible, and there are still no negative permissions.
+projects in shared folders are possible, and there are still no denials.
 
 What follows from it:
 
@@ -605,15 +605,25 @@ change grants there:
 - **Somebody with the actions for folders, but none for projects, can share the folders and not
   the projects.** The names of what they have say so.
 - **Taking a grant away needs the same as making it.**
-- **Only [SystemAdministrators](#systemadministrators) can give what they do not have,** and only
-  the bundle Admin.
+- **A new grant takes the place of the old one** that the same people have there, with the same
+  reach. That takes the old one away, so it needs what both need. Otherwise, whoever can only make
+  Viewers could make an Admin a Viewer.
+- **What a role allows counts as theirs, while they have it.** A grant that they make with it
+  stays when the role ends. So a [policy](#systemadministrators) should leave out what those who
+  have the role should not hand out, and the usual one has nothing that a grant could give but
+  `folder:List`, without `folder:ChangeGrants`.
+- **Two actions give what somebody does not have,** and both are for
+  [SystemAdministrators](#systemadministrators): `system:GrantAdmin` makes an Admin, and
+  `system:BlockUsers` enables a user again, with the grants that were removed from them if that
+  is asked for.
 
 **2. Everything has an Admin.** Apart from the root, each folder and project has at least one:
 somebody who can do everything with it and with whatever inherits from it, by grants on it or
-inherited ones that apply to everything below. A change that would leave none is refused, whether
-it removes a grant, moves something, or switches inheritance off. It is enough to check the item
-that is changed, as whatever inherits from it then has one too. Somebody who has everything for
-this folder only does not count. Neither does somebody who is short of a single action.
+inherited ones that apply to everything below. A change that would leave none is refused, whether it
+removes a grant, puts a smaller one in its place, moves something, or switches inheritance off. It
+is enough to check the item that is changed, as whatever inherits from it then has one too. Somebody
+who has everything for this folder only does not count. Neither does somebody who is short of a
+single action.
 
 The root needs no Admin, but what is in it and inherits can have its only one from there. So when a
 grant on the root is taken away and the root is left without an Admin, each item in it that
@@ -622,7 +632,9 @@ only gives nothing to what is in a folder, so taking it away needs no check, her
 
 The Admin that counts has to be somebody:
 
-- **Whoever makes the change counts,** with all their groups together.
+- **Whoever makes the change counts,** with the groups of the login server that they are in.
+  What they have as one of Everyone or AuthenticatedUsers does not count: a switch in the
+  configuration turns those groups off, and the item would then have nobody.
 - **Another user counts** if they have signed in before, by the grants that are for them as a
   user. Nobody knows which groups they are in now.
 - **A group alone does not count,** and neither does an invitation. A group with a typing error in
@@ -665,7 +677,7 @@ Unless the configuration says otherwise, the policy is:
 | `folder:List` | Seeing the names of all folders and projects |
 | `system:SeeGrants` | Seeing who has which grants on them |
 | `system:SeeUsers` | Seeing the users, when they last signed in, and what they have grants for, as in the report about [inactive users](#inactive-users) |
-| `system:BlockUsers` | Blocking a user and letting them in again, and enabling one who was disabled |
+| `system:BlockUsers` | Blocking a user and letting them in again, and enabling one who was disabled, with or without the grants that were removed then |
 | `system:GrantAdmin` | Making somebody an Admin of an item, or of the root. That can be themselves, but it does not have to be. If somebody has left, their team gets the project, and the SystemAdministrator never sees it |
 
 The actions that start with `system:` are for the server as a whole. No grant can have them.
@@ -791,8 +803,8 @@ Folders and projects are named by their IDs, or by names from the top, as in `/B
 
 - **It refuses grants that nobody of that kind can have.** Everyone can list folders and view
   projects, and no more. Whoever has signed in can also create and delete in folders, and be
-  Editor. What is for projects cannot be for this folder only, and a project has no actions for
-  folders. The other [rules](#rules-for-changing-grants) are not for it: it is how to get back in
+  Editor. A bundle, and what is for projects, cannot be for this folder only, and a project has
+  no actions for folders. The other [rules](#rules-for-changing-grants) are not for it: it is how to get back in
   when they were broken.
 - **Grants from before there were actions are kept.** The first version of the tables had a
   permission `admin` for folders, and a role Admin for projects. They are read as every action
@@ -1126,18 +1138,21 @@ What is not done yet, besides what the later parts are for:
 - **The server keeps no log.** It does not pass on what the catalog said went wrong, so nobody can
   see it, not even whoever runs the server.
 - **Aurora DSQL was not tried again** with the command and the server. Both only use what the
-  [trial](#which-database) covered, and were tried with PostgreSQL 17.
+  [trial](#which-database) covered, and were tried with PostgreSQL 17. Neither was the update of
+  the tables to version 2, which adds a column to two tables with `ADD COLUMN IF NOT EXISTS`. The
+  documentation of Aurora DSQL lists that as supported.
 
 ## 7. Where this is checked
 
 The rules are in a crate of their own, `cva-access`, which only computes: from grants, principals,
-and folders to permissions. It has no network, no database, and no clock, and can be tested
+and folders to actions. It has no network, no database, and no clock, and can be tested
 thoroughly.
 
 | Rule | Asks |
 | --- | --- |
 | `access` | What somebody can do with an item, from the grants on it and on the folders that it is in, and from the policy of a role that they have assumed. The answer also says which grants they can change ([rule 1](#rules-for-changing-grants)), and whether they are an Admin |
-| `Grant::check` | Whether a grant can be made at all: not one for a [built-in group](#built-in-groups) with too much, and nothing for projects that is for this folder only |
+| `Grant::check` | Whether a grant can be made at all: not one for a [built-in group](#built-in-groups) with too much, and no bundle and nothing for projects that is for this folder only |
+| `Access::can_replace` | Whether somebody can put a grant in the place of the one that the same people have ([rule 1](#rules-for-changing-grants)) |
 | `has_admin` | Whether an item still has an Admin after a change ([rule 2](#rules-for-changing-grants)) |
 
 The rules get an item with the folders that it is in, up to the root. If that does not end at the
@@ -1421,14 +1436,14 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | The same group has different names in different places | The issuer is part of a group |
 | Everybody in the world may be able to sign in | They are let in, but see nothing without a grant. AuthenticatedUsers can be turned off |
 | View included the whole history, and nothing was said about downloading | View includes both, [on purpose](#what-view-includes), and the page says so |
-| Discarding destroys the changes of others, which are in no history | Stored first. Until then, needs Admin |
+| Discarding destroys the changes of others, which are in no history | Stored first. Until then, needs `project:DiscardChanges` |
 | Access that is taken away, while a connection is open | At once for grants. Connections have to be renewed for the rest |
 | Creating without List still tells which names are taken | Creating includes `folder:List` |
 | Nobody may be left to administer something | The last Admin cannot be removed. If they are gone, a SystemAdministrator |
 | Those who administer the server would have all their power all the time | SystemAdministrators is a role that they assume, after signing in again, for one tab and 15 minutes |
 | The request to sign in again can be removed from the address | The token has to say that they did |
 | The last Admin may be an invitation or a group that nobody is in | They do not count as the last Admin |
-| An Admin of the root could give themselves everything | Nobody can give more than they have |
+| Whoever looks after the root could give themselves everything | Nobody can give more than they have |
 | A session that ends looks like somebody who never signed in | A connection belongs to one user until it closes |
 | Strangers can use up the server | Limits of their own |
 | Users cannot be listed, so grants to those who have left stay forever | Whoever has not signed in for X days is disabled, and their grants are removed |
@@ -1439,8 +1454,8 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | Going to a login page loses unsent work | Another window |
 | The wrong account is sent to the login server forever | 404 for "no access" once somebody is signed in, with the name of the account |
 | Projects that can be opened but not found | Shared with me |
-| Nobody can delete the comments of somebody who is gone | Admins can |
-| Moving changes who has access | Needs Admin, and the right to create in the destination |
+| Nobody can delete the comments of somebody who is gone | Whoever has `project:DeleteComments` can |
+| Moving changes who has access | If the item inherits, it takes an Admin, and the action to create in the destination |
 | Deleted projects in deleted folders | Tombstones |
 | "Preserved" cannot mean forever | A command on the server can erase |
 | The permission `admin` for folders and the role Admin for projects had the same name, and somebody could have one without the other | Actions with names that say what they are for, and one bundle Admin that has them all |

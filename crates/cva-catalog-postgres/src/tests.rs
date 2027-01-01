@@ -237,8 +237,10 @@ async fn tables_of_version_1_are_brought_up_to_date(catalog: &PostgresCatalog) {
     assert!(catalog.check().await.unwrap_err().message.contains("cva-admin tables"));
     // A grant as its creator got it, and one for a group: the permissions `list` and
     // `createProject`, and the role Editor.
-    let grants = "INSERT INTO @.grants (item, principal_kind, issuer, principal, below, folder, role)
-        VALUES ($1, 0, '', $2, true, 16, 4), ($1, 1, 'https://login.example', 'hardware', false, 3, 3)";
+    let grants = "INSERT INTO @.grants
+            (item, principal_kind, issuer, principal, below, folder, role)
+        VALUES ($1, 0, '', $2, true, 16, 4),
+            ($1, 1, 'https://login.example', 'hardware', false, 3, 3)";
     let creator = Uuid::from_u128(7);
     let grants = sqlx::query(catalog.sql.text(grants)).bind(ROOT.0).bind(creator.to_string());
     grants.execute(&catalog.pool).await.unwrap();
@@ -458,8 +460,13 @@ async fn grants_are_kept_and_recorded(catalog: &dyn Catalog) {
     assert_eq!(on(1), [admin(user(7)), here.clone(), below.clone()]);
     assert_eq!(on(2), std::slice::from_ref(&here));
 
-    // A grant takes the place of the one for the same principal and the same reach.
-    let more = Grant { bundle: Some(Bundle::Commenter), ..viewer.clone() };
+    // A grant takes the place of the one for the same principal and the same reach, with all
+    // that it has: the bundle, and the actions for folders and for projects.
+    let more = Grant {
+        bundle: Some(Bundle::Commenter),
+        actions: [Action::FolderCreateFolder, Action::ProjectMove].into_iter().collect(),
+        ..viewer.clone()
+    };
     catalog.grant(id(2), &more, &change(8)).await.unwrap();
     let on_project = &catalog.path(id(2)).await.unwrap()[0].grants;
     assert!(on_project.contains(&more) && !on_project.contains(&viewer) && on_project.len() == 3);

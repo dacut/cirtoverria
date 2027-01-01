@@ -108,8 +108,11 @@ impl Principal {
 /// What somebody is allowed, on a folder or a project.
 ///
 /// On a folder, the actions for folders are for it, and for the folders below it unless the
-/// grant is for this folder only. Those for projects are for the projects below it. On a project,
-/// only those for projects count.
+/// grant is for this folder only. Those for projects are for the projects below it, and so is a
+/// bundle: a grant for this folder only has neither. On a project, only those for projects count.
+///
+/// A grant takes the place of the one that the same principal has on the item with the same
+/// [`below`](Self::below).
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Grant {
     /// Who it is for.
@@ -139,10 +142,20 @@ impl Grant {
         self.bundle.map_or(Actions::NONE, Bundle::actions).and(self.actions)
     }
 
-    /// What it gives after all: no more than whoever it is for [can have](Principal::most).
-    /// Grants are refused that name more, but the rules do not rely on that.
-    pub(crate) fn gives(&self) -> Actions {
-        self.allows().only(self.principal.most())
+    /// What it gives after all when it is on an item of this kind, to the item and to what is
+    /// below it.
+    ///
+    /// That is no more than whoever it is for [can have](Principal::most). On a folder, a grant
+    /// for this folder only gives the actions for folders that it names one by one, and nothing of
+    /// a bundle. On a project, it gives what is for projects. Grants are refused that name more,
+    /// but the rules do not rely on that.
+    pub(crate) fn gives(&self, on: ItemKind) -> Actions {
+        let named = match on {
+            ItemKind::Project => self.allows().only(Actions::PROJECT),
+            ItemKind::Folder if self.below => self.allows(),
+            ItemKind::Folder => self.actions.only(Actions::FOLDER),
+        };
+        named.only(self.principal.most())
     }
 
     /// Fails if this is not a grant that can be made on a folder or on a project.
@@ -152,22 +165,20 @@ impl Grant {
         if self.allows().is_empty() {
             return Err(GrantError::Nothing);
         }
-        // A bundle has actions for projects, but not each has some for folders.
-        let for_projects_only = |bundle: Bundle| bundle.actions().only(Actions::FOLDER).is_empty();
         match on {
             ItemKind::Project if !self.below || !self.actions.only(Actions::FOLDER).is_empty() => {
                 return Err(GrantError::NotAFolder);
             }
             ItemKind::Folder
                 if !self.below
-                    && (!self.actions.only(Actions::PROJECT).is_empty()
-                        || self.bundle.is_some_and(for_projects_only)) =>
+                    && (self.bundle.is_some()
+                        || !self.actions.only(Actions::PROJECT).is_empty()) =>
             {
-                return Err(GrantError::NothingForThisFolder);
+                return Err(GrantError::NotForThisFolderOnly);
             }
             ItemKind::Project | ItemKind::Folder => {}
         }
-        if self.gives() != self.allows() {
+        if !self.principal.most().has_all(self.allows()) {
             return Err(GrantError::TooMuch);
         }
         Ok(())
@@ -183,9 +194,10 @@ pub enum GrantError {
     /// It is on a project, and has actions for folders one by one, or is for this folder only.
     NotAFolder,
 
-    /// It is for this folder only, and has something that is only for projects. Those are in the
-    /// folder and below, as a folder itself has nothing to edit.
-    NothingForThisFolder,
+    /// It is for this folder only, and has an action for projects or a bundle. Projects are in the
+    /// folder and below, as a folder itself has nothing to edit. And a bundle is for those, or for
+    /// everything: whoever has Admin is an Admin.
+    NotForThisFolderOnly,
 
     /// It allows more than whoever it is for can have: everyone can list folders and view
     /// projects, and whoever has signed in can also create and delete in folders, and comment on
@@ -201,9 +213,9 @@ impl Display for GrantError {
                 "a project has no actions for folders, and nothing below it that a grant could \
                  leave out"
             }
-            Self::NothingForThisFolder => {
-                "what is for projects is for those in the folder and below, so it cannot be for \
-                 this folder only: make two grants"
+            Self::NotForThisFolderOnly => {
+                "a grant for this folder only can only name actions for folders: a bundle, and \
+                 what is for projects, is for what is in the folder and below"
             }
             Self::TooMuch => {
                 "everyone can list folders and view projects at most, and whoever has signed in \

@@ -137,6 +137,11 @@ fn checked_grant(item: &Item, arguments: &GrantArguments) -> Result<Grant, Strin
                 item.name
             )
         }
+        (GrantError::NotForThisFolderOnly, _) => {
+            "with --this-folder-only, --allow can only have single actions for folders: a bundle, \
+             and what is for projects, is for what is in the folder and below"
+                .to_owned()
+        }
         (GrantError::TooMuch, Principal::Everyone) => {
             "everyone can list folders and view projects at most".to_owned()
         }

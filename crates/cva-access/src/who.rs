@@ -30,11 +30,12 @@ pub enum SystemAction {
     /// `system:SeeUsers`: see the users, when they last signed in, and what they have grants for.
     SeeUsers,
 
-    /// `system:BlockUsers`: block a user and let them in again, and enable one who was disabled.
+    /// `system:BlockUsers`: block a user and let them in again, and enable one who was disabled,
+    /// with or without the grants that were removed then.
     BlockUsers,
 
-    /// `system:GrantAdmin`: give somebody the bundle Admin on any folder or project. This is the
-    /// one way to give what one does not have.
+    /// `system:GrantAdmin`: give somebody the bundle Admin on any folder or project, without
+    /// having it.
     GrantAdmin,
 }
 
@@ -123,10 +124,13 @@ impl Who {
         Self { role: policy, ..self }
     }
 
-    /// The same, in no role.
-    #[must_use]
-    pub fn without_role(&self) -> Self {
-        Self::of(self.principals.clone())
+    /// The same as the user and the groups of the login server alone: in no role, and not as one
+    /// of a built-in group.
+    pub(crate) fn named(&self) -> Self {
+        let is_named = |principal: &&Principal| {
+            matches!(principal, Principal::User(_) | Principal::Group { .. })
+        };
+        Self::of(self.principals.iter().filter(is_named).cloned().collect())
     }
 
     /// The principals that they are.
