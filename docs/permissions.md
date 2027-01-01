@@ -1138,9 +1138,11 @@ What is not done yet, besides what the later parts are for:
 - **The server keeps no log.** It does not pass on what the catalog said went wrong, so nobody can
   see it, not even whoever runs the server.
 - **Aurora DSQL was not tried again** with the command and the server. Both only use what the
-  [trial](#which-database) covered, and were tried with PostgreSQL 17. Neither was the update of
-  the tables to version 2, which adds a column to two tables with `ADD COLUMN IF NOT EXISTS`. The
-  documentation of Aurora DSQL lists that as supported.
+  [trial](#which-database) covered, and were tried with PostgreSQL 17.
+- **The update of the tables to version 2 was tried with Aurora DSQL,** in January 2027, with a
+  cluster in `us-west-2` and the tests of `cva-catalog-postgres`. It adds a column to two tables
+  with `ADD COLUMN IF NOT EXISTS`, and does no harm there either when a statement is carried out
+  a second time.
 
 ## 7. Where this is checked
 
