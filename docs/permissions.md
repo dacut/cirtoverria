@@ -21,7 +21,11 @@ are built. Nobody signs in yet, and the server looks at no grant.
 
 - **Grants on a folder apply to everything below it,** unless the grant is for this folder only, or
   an item below does not inherit. Both are switches, as in Windows. See [Inheritance](#inheritance).
-- **There are only grants.** Nothing denies a permission to somebody.
+- **There are only grants.** Nothing denies an action to somebody, and whoever has no grant for
+  something cannot do it. [How close to IAM](#how-close-to-iam) says when that may change.
+- **What somebody can do is an action with a name,** such as `project:Edit`, as in AWS IAM. A
+  grant allows single actions, or a bundle of them: Viewer, Commenter, Editor, or Admin. See
+  [what somebody can do](#5-what-somebody-can-do).
 - **Sharing with an email address** makes an invitation. It is tied to the identity of whoever first
   signs in with that address.
 - **Everybody who can sign in is let in.** They see nothing until somebody shares something with
@@ -33,9 +37,9 @@ are built. Nobody signs in yet, and the server looks at no grant.
   and the files, which they can download. There are no options for less. See
   [what View includes](#what-view-includes).
 - **Editors can delete a project,** and restore it.
-- **There is a group Administrators,** as in Windows. A claim in the token marks its members. Being
-  in it gives nothing by itself: they have to sign in again to act as one, and what they do can be
-  seen.
+- **There is a role SystemAdministrators.** A claim in the token says who can assume it. That
+  gives nothing by itself: they have to sign in again to assume it, for a short time, and what
+  they do can be seen. What it allows is a policy that whoever runs the server can change.
 - **A proxy signs users in** with OpenID Connect. SAML is left out for now. Nginx is in front of it
   on every shared server.
 - **When a session ends, the page stays open,** and signing in again happens in another window.
@@ -117,7 +121,7 @@ for this, and needs no database. But our server should not depend on it. Any pro
 4. ends a session after a [fixed time](#how-long-a-session-lasts),
 5. brings users back to the whole address that they wanted, and
 6. can send a user to sign in again who already is signed in. Only
-   [Administrators](#administrators) need this.
+   [SystemAdministrators](#systemadministrators) need this.
 
 The configuration of our server then has the name of the header, the issuer, the audience, and where
 the keys are.
@@ -131,8 +135,8 @@ the keys are.
 | [AWS load balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/listener-authenticate-users.html) | Its own, in its own format | If there is one anyway. It costs more than the rest of a small server |
 
 Only oauth2-proxy was tried. The others are from their documentation. With those that make their own
-token, it has to be checked whether it says when the user last signed in, or nobody can act as an
-Administrator.
+token, it has to be checked whether it says when the user last signed in, or nobody can assume the
+role SystemAdministrators.
 
 Open-source Nginx cannot do this alone. Its module for OpenID Connect (OIDC) only comes with the
 commercial version. It can _ask_ oauth2-proxy about each request (`auth_request`) instead of sending
@@ -264,7 +268,7 @@ time.
 | Longest time | Set here, and always kept | Only if the login server has one, as Keycloak does |
 | Somebody is deleted, or leaves a group | Noticed at the next sign-in, so after 8 hours at most | Noticed when the token is renewed, often within an hour |
 
-- **An Administrator can block somebody at once,** so waiting 8 hours is not the only way.
+- **A SystemAdministrator can block somebody at once,** so waiting 8 hours is not the only way.
 - **Our server checks the limit too,** as only it can close open WebSockets. Without renewing, the
   token is always the one from signing in, so the time in it (`iat`) is when the session began.
 - **The token expires before the session,** for Google after about an hour. In a test, oauth2-proxy
@@ -314,7 +318,8 @@ AuthenticatedUsers then means the whole world too. So:
 | Everyone | Built in. All of the above, and whoever has none |
 
 The type is part of the principal, so that a group cannot be named after a user.
-[Administrators](#administrators) are not in this list, as nothing can be shared with them.
+[SystemAdministrators](#systemadministrators) is not in this list. It is a role and not a
+principal, so nothing can be shared with it.
 
 A user is the pair of `iss` and `sub` in the token. The OIDC standard says that no other claims
 identify a user reliably. For Microsoft Entra, it is `tid` and `oid`: there, `sub` differs between
@@ -378,8 +383,8 @@ This was tried with oauth2-proxy and a stand-in for the login server:
   used where the name of a group can have a comma, as in LDAP. Groups in Google are addresses, and
   those in Entra are IDs, which have none.
 
-Everything else treats these groups like those in a token, Administrators too. So we do not need
-groups of our own.
+Everything else treats these groups like those in a token, also to tell who can assume the role
+SystemAdministrators. So we do not need groups of our own.
 
 ### Who can use the server
 
@@ -398,7 +403,7 @@ message that says why.
   everybody.
 - **People are in the database.** There is no separate list of who is allowed, as the invitations
   are that list already. A second one would have to be kept in step with it.
-- **An Administrator can block a user,** which is kept in the database as well. Somebody from
+- **A SystemAdministrator can block a user,** which is kept in the database as well. Somebody from
   outside keeps their Google account when a project ends, so nobody else turns it off. This is not a
   denial in a grant: it is for the whole server, and for one user by their ID, which is in every
   token. It takes effect at once.
@@ -411,12 +416,13 @@ message that says why.
 | --- | --- | --- |
 | Who | Anybody who can reach the server | Anybody who can sign in |
 | In the configuration | Off by default | On by default |
-| Most that it can have | `list`, and Viewer | Any folder permission but `admin`, and Editor |
+| Most that it can have | `folder:List` and `project:View` | `folder:List`, `folder:CreateProject`, `folder:CreateFolder`, `folder:Delete`, and the bundle Editor |
 
 - **When a group is off, its grants do nothing.** So one switch closes a server to the public.
 - **Everyone cannot comment or edit.** There would be no name for the history, nobody to undo for,
   and nobody to stop. If a PCB house wants comments from its customers, they sign in.
-- **Neither can be Admin.** Otherwise, a stranger could take a project from its owner.
+- **Neither can change grants, move or rename a folder, or be Admin.** Otherwise, a stranger
+  could take a project from its owner.
 - **A grant that gives them more is refused.** If one is there all the same, it only gives what
   they can have.
 - **They do not appear in "shared with me".** That list would have everything that anybody made
@@ -428,6 +434,17 @@ message that says why.
 
 ## 5. What somebody can do
 
+What somebody can do is an **action**. Its name starts with what it is done with: `folder:List`,
+`project:Edit`. A **grant** on a folder or a project allows actions to a
+[principal](#principals). It names them one by one, or names a **bundle**, which is a set of
+actions with a name of its own, or both.
+
+Somebody can do something if a grant that counts for them allows it. Otherwise, they cannot.
+Which grants count is what [inheritance](#inheritance) is about.
+
+The words are those of AWS IAM, which many people who run servers know.
+[How close to IAM](#how-close-to-iam) has what is the same and what is not.
+
 ### Projects
 
 **For permissions, a project is what a file is in Windows,** and never a folder. It has files and
@@ -438,27 +455,34 @@ schematic, a board, or a directory in a project. So:
   should not show them in the same way.
 - Whoever can see a project can see all of it, and whoever can edit it can edit all of it.
 - Nothing in a project can point to a file in another one. It works the same wherever it is moved.
-- Moving a schematic to another project is copying what is in it. It needs `view` here, and `edit`
-  there.
+- Moving a schematic to another project is copying what is in it. It needs `project:View` here,
+  and `project:Edit` there.
 
-| Permission | Viewer | Commenter | Editor | Admin | Allows |
+| Action | Allows | Viewer | Commenter | Editor | Admin |
 | --- | --- | --- | --- | --- | --- |
-| `view` | yes | yes | yes | yes | Seeing the project, with changes that are not saved and earlier versions, and downloading or exporting it |
-| `comment` | | yes | yes | yes | Adding highlights and comments, and deleting one's own |
-| `edit` | | | yes | yes | Changing, saving, renaming, deleting, and restoring the project |
-| `admin` | | | | yes | Changing grants, moving the project, and deleting anybody's comments |
+| `project:View` | Seeing the project, with changes that are not saved and earlier versions, and downloading or exporting it | yes | yes | yes | yes |
+| `project:Comment` | Adding highlights and comments, and deleting one's own | | yes | yes | yes |
+| `project:Edit` | Changing, saving, renaming, deleting, and restoring the project | | | yes | yes |
+| `project:DeleteComments` | Deleting anybody's comments | | | | yes |
+| `project:DiscardChanges` | Discarding changes that others made and that are not saved | | | | yes |
+| `project:Move` | Moving the project to another folder. If it inherits, that [takes more](#inheritance) | | | | yes |
+| `project:ChangeGrants` | Changing the grants on the project, and whether it inherits. Which grants [depends](#rules-for-changing-grants) | | | | yes |
 
-- **Each role includes those before it.** An Admin who cannot edit would be no safeguard, as they
-  could grant it to themselves.
-- **A grant has a role, not a list of permissions.** When a later version adds a permission, it only
-  has to be added to a role, and not to all grants.
-- **There is no `save` without `edit`.** Everybody sees a change once it is made, saving writes
+The last four columns are the **bundles**.
+
+- **Each bundle has all that the one before it has,** and Admin has every action.
+- **A grant has the name of a bundle, not a copy of what is in it.** When a later version adds an
+  action, it only has to be added to a bundle, and not to all grants.
+- **Every action for projects includes `project:View`.** Nobody changes what they cannot see.
+- **There is no action for saving alone.** Everybody sees a change once it is made, saving writes
   everybody's changes, and those who may only edit could never finish anything.
 - **Highlights** here are those that are saved with comments. Live ones, which others see but nobody
-  saves, need `comment` as well.
-- **Losing `edit` undoes nothing.** The user's unsaved changes stay in the live document, since
-  others may have built on them.
-- **Editors can delete,** as a deleted project [can be restored](#deleting).
+  saves, need `project:Comment` as well.
+- **Losing `project:Edit` undoes nothing.** The user's unsaved changes stay in the live document,
+  since others may have built on them.
+- **`project:Edit` includes deleting,** as a deleted project [can be restored](#deleting).
+- **`project:DiscardChanges` is only in Admin until there are versions.** Discarding then stores
+  the changes first, and Editor gets the action.
 
 #### What View includes
 
@@ -475,20 +499,31 @@ The page says this when somebody shares a project, above all with Everyone.
 
 ### Folders
 
-| Permission | Allows |
+| Action | Allows |
 | --- | --- |
-| `list` | Seeing the names of what is in the folder |
-| `createProject` | Creating projects in it |
-| `createSubfolder` | Creating folders in it |
-| `delete` | Removing the folder if it is empty |
-| `admin` | All of the above, renaming, moving, and changing grants. Moving a folder that inherits, and changing grants for what is below, [take more](#rules-for-admins) |
+| `folder:List` | Seeing the names of what is in the folder |
+| `folder:CreateProject` | Creating projects in it |
+| `folder:CreateFolder` | Creating folders in it |
+| `folder:Delete` | Removing the folder if it is empty |
+| `folder:Rename` | Giving it another name |
+| `folder:Move` | Moving it to another folder. If it inherits, that [takes more](#inheritance) |
+| `folder:ChangeGrants` | Changing the grants on the folder, and whether it inherits. Which grants [depends](#rules-for-changing-grants) |
 
-A grant on a folder has any of these, a role for projects, or both: "the group Hardware can create
-projects in this folder and below, and is Editor of everything in it". Everything but `delete`
-includes `list`, since a name that is taken would otherwise tell that something is there.
+A grant on a folder can have actions for folders, actions for projects, and a bundle: "the group
+Hardware can create projects in this folder and below, and is Editor of everything in it" is
+`folder:CreateProject` and Editor. The actions for folders are for the folder, and for those below
+it unless the grant is for this folder only. Those for projects are for the projects in it and
+below.
 
-Whoever creates something gets a grant as its Admin. For a folder, that is `admin` for it and
-everything below, and the role Admin for the projects in it.
+- **Every action for folders but `folder:Delete` includes `folder:List`,** since a name that is
+  taken would otherwise tell that something is there.
+- **Viewer, Commenter, and Editor have no actions for folders.** So an Editor of a folder cannot
+  list it unless the grant also has `folder:List`. Admin has every action for folders too.
+- **Whoever creates something gets a grant with the bundle Admin,** for it and everything below.
+
+**An Admin** of an item is somebody who can do everything with it, and with whatever inherits
+from it. The word means nothing else here. Somebody who can change the grants of a folder, or do
+everything with this folder only, is not its Admin.
 
 ### Inheritance
 
@@ -500,23 +535,24 @@ Windows has two switches for this, and both are useful here:
 | **Applies to everything below,** or to this folder only | On each grant on a folder | Everything below |
 
 With them, **the root is a folder like any other**. A usual first grant on it is "AuthenticatedUsers
-have `list`, this folder only". Then everybody sees what is at the top, and nothing of what
+have `folder:List`, this folder only". Then everybody sees what is at the top, and nothing of what
 is inside. The root only differs in that it has no parent, so it has nothing to inherit, and cannot
 be moved or deleted.
 
-- **Permissions add up.** Somebody has whatever any grant gives them, as a user or through any
+- **Actions add up.** Somebody has whatever any grant gives them, as a user or through any
   group.
 - **To check a request,** take the grants on the item. As long as it inherits, go to its folder, and
   add the grants there that apply to everything below. If anything is missing or broken, such as a
   folder that is not there, the answer is no.
 - **Inherited access is worked out when it is needed.** Windows copies it to every item instead, so
   a change at the top has to be written to everything below.
-- **A role for projects always applies below,** since a folder itself has nothing to edit. If a
-  group should have `list` here only, but a role further down, those are two grants. A grant with a
-  role that is for this folder only is refused, and its role gives nothing if it is there all the
-  same.
+- **What is for projects always applies below,** since a folder itself has nothing to edit. If a
+  group should have `folder:List` here only, but be Editor further down, those are two grants. A
+  grant for this folder only is refused if it has an action for projects, or a bundle that only
+  has those. If one is there all the same, they give nothing. Admin can be for this folder only:
+  it then gives every action for folders, for that folder.
 - **A project has nothing below it.** So a grant on one cannot be for "this folder only", and what
-  it says about that means nothing.
+  it says about that means nothing. It cannot name actions for folders either.
 
 **Switching inheritance off is not a denial.** It stops grants, and never takes away one that is on
 the item itself. This matters because group membership is unreliable here. A denial for a group
@@ -525,14 +561,15 @@ projects in shared folders are possible, and there are still no negative permiss
 
 What follows from it:
 
-- **It needs `admin` on the item,** and for a folder also on everything below it, with the role
-  Admin for the projects there. Switching it, on or off, changes who can do what with all of that,
-  as a grant for everything below does. What counts is what somebody has before the switch, and
-  not what the grants from above would give them after it. The page lists the inherited grants and asks which to
-  keep. Those become grants on the item. Whoever does it always stays Admin, or they would shut
-  themselves out.
-- **It can shut out the Admins of the folder above.** If the only Admin of the item leaves, an
-  [Administrator](#administrators) has to help. To make that rare, the page suggests a second one.
+- **It takes an Admin of the item.** Switching it, on or off, changes who can do what with the
+  item and everything below it, as a grant for everything below does. Whoever has less than
+  everything there would give or take what they do not have. What counts is what somebody has
+  before the switch, and not what the grants from above would give them after it. The page lists
+  the inherited grants and asks which to keep. Those become grants on the item. Whoever does it
+  always stays Admin, or they would shut themselves out.
+- **It can shut out the Admins of the folder above.** If the only Admin of the item leaves, a
+  [SystemAdministrator](#systemadministrators) has to help. To make that rare, the page suggests a
+  second one.
 - **The name can still be seen** by whoever can list the folder. The names of what is in it have to
   be unique, so they could find out anyway. A project whose name is secret has to be in a folder
   that is private.
@@ -541,76 +578,106 @@ What follows from it:
 - **Later grants higher up do not arrive.** When a new colleague gets access to the folder, they do
   not get it to the private project. The page marks such items, and says how many there are when
   somebody shares a folder.
-- **Moving** an item that inherits changes who has access. So for a folder, it needs the same as
-  switching inheritance. The page shows who gains and who loses it first. An item that does not
-  inherit keeps its grants.
+- **Moving** an item takes `folder:Move` or `project:Move`, and the action to create it in the
+  folder that it goes to. If it inherits, moving it also changes who has access. So it then takes
+  an Admin, as switching inheritance does, and the page shows who gains and who loses access
+  first. An item that does not inherit keeps its grants.
 
 **Shared with me** is a list of what somebody has access to but cannot reach by going down from the
 root, because they cannot list a folder on the way.
 
-### Rules for Admins
+### Rules for changing grants
 
-**1. Nobody can give more than they have.** Somebody with `admin` for this folder only can only make
-grants for this folder only. Otherwise, an Admin of the root could give themselves everything below
-it. So the root's Admins decide who can see and create folders at the top, but not what is in them.
-Whoever creates a folder at the top is its first Admin.
+**1. Nobody can give more than they have.** Whoever makes a grant has to be able to change grants
+where it is. They also have to be able to do whatever it gives, wherever it gives it, and to
+change grants there:
 
-In full: to make a grant, somebody has to be an Admin wherever it gives something. That is the item
-itself, the folders below it if the grant has permissions for folders and is for everything below,
-and the projects below it if the grant has a role. An Admin can do everything there, so no more has
-to be compared. Somebody with `admin` for a folder and everything below, but without the role
-Admin, can share the folders and not the projects. Taking a grant away needs the same as making it.
+| The grant is | Whoever makes it needs |
+| --- | --- |
+| On a project | `project:ChangeGrants` on it, and each action that it gives |
+| On a folder, for this folder only | `folder:ChangeGrants` on it, and each action that it gives |
+| On a folder, for everything below | `folder:ChangeGrants` on it. And for everything below it: each action that it gives, with `folder:ChangeGrants` if some are for folders, and `project:ChangeGrants` if some are for projects |
 
-**2. Everything has an Admin.** Apart from the root, each folder and project has at least one, by a
-grant on it or an inherited one that applies to everything below. A change that would leave none is
-refused, whether it removes a grant, moves something, or switches inheritance off. It is enough to
-check the item that is changed, as whatever inherits from it then has one too. For that, the Admin
-of a folder who counts has what its creator got: `admin` for it and everything below, and the role
-Admin. Somebody with `admin` for this folder only is an Admin of it, but does not count here.
+- **Somebody who can do everything with this folder only can only make grants for this folder
+  only.** Otherwise, whoever looks after the root could give themselves everything below it. So
+  they decide who can see and create folders at the top, but not what is in them. Whoever creates
+  a folder at the top is its first Admin.
+- **Somebody with the actions for folders, but none for projects, can share the folders and not
+  the projects.** The names of what they have say so.
+- **Taking a grant away needs the same as making it.**
+- **Only [SystemAdministrators](#systemadministrators) can give what they do not have,** and only
+  the bundle Admin.
+
+**2. Everything has an Admin.** Apart from the root, each folder and project has at least one:
+somebody who can do everything with it and with whatever inherits from it, by grants on it or
+inherited ones that apply to everything below. A change that would leave none is refused, whether
+it removes a grant, moves something, or switches inheritance off. It is enough to check the item
+that is changed, as whatever inherits from it then has one too. Somebody who has everything for
+this folder only does not count. Neither does somebody who is short of a single action.
 
 The root needs no Admin, but what is in it and inherits can have its only one from there. So when a
-grant on the root is taken away and the root is left without such an Admin, each item in it that
+grant on the root is taken away and the root is left without an Admin, each item in it that
 inherits is checked instead. That is only for a grant for everything below. One for this folder
 only gives nothing to what is in a folder, so taking it away needs no check, here or elsewhere.
 
-The Admin that counts has to be a user who has signed in before, or a group that whoever makes the
-change is in. An invitation, or a group with a typing error in its name, may be nobody at all. If it
-is through groups, whoever makes the change is that Admin, with all their groups together.
+The Admin that counts has to be somebody:
+
+- **Whoever makes the change counts,** with all their groups together.
+- **Another user counts** if they have signed in before, by the grants that are for them as a
+  user. Nobody knows which groups they are in now.
+- **A group alone does not count,** and neither does an invitation. A group with a typing error in
+  its name may be nobody at all.
+- **What somebody has through the role SystemAdministrators does not count.** It ends after 15
+  minutes.
 
 **3. An Admin of a folder can be shut out** of something in it that does not inherit, as in Windows.
 They still see its name. When the last Admin of something has left the company, which we cannot
-notice, an Administrator helps.
+notice, a SystemAdministrator helps.
 
-### Administrators
+### SystemAdministrators
 
-**Who is one** is decided at the login server. The configuration of our server names a _claim_,
-which is a statement in the token, and the value that it has to have. For example: the claim
-`groups` contains this ID, or the claim `roles` contains `cirtoverria-administrator`. Nobody can
-join from the page. If nothing is configured, there are no Administrators.
+**SystemAdministrators is a role,** as AWS IAM has them. Nobody has it all the time. Somebody who
+can assume it has what it allows while they do, and no longer.
 
-**Being one gives nothing by itself.** Administrators are ordinary users until they say otherwise,
-as with `sudo`:
+**Who can assume it** is decided at the login server. The configuration of our server names a
+_claim_, which is a statement in the token, and the value that it has to have. For example: the
+claim `groups` contains this ID, or the claim `roles` contains `cirtoverria-system-administrators`.
+Nobody can join from the page. If nothing is configured, nobody can assume the role.
 
-1. They choose "Act as Administrator" on the page and give a reason.
+**Being able to assume it gives nothing by itself.** They are ordinary users until they do, as with
+`sudo`:
+
+1. They choose "Act as SystemAdministrator" on the page and give a reason.
 2. Our server notes the time, for this connection.
 3. A small window opens, and the login server asks them to sign in again, with whatever it demands:
    a passkey, a code, or both.
 4. The page sends the new token. The server checks that it is for the same user, that it has the
    claim, and that **they signed in after step 2**.
-5. They are an Administrator in this one tab, for 15 minutes. The page shows that all the time.
+5. They have the role in this one tab, for 15 minutes. The page shows that all the time.
    Renewing the connection does not make it longer, and other tabs do not have it.
 
-**What an Administrator can do then:**
+**What the role allows is its policy:** a list of actions in the configuration of the server.
+Whoever has the role can do these with every folder and project, whether it inherits or not.
+Unless the configuration says otherwise, the policy is:
 
-- see the names of all folders and projects, and who has access to them,
-- block a user, and let them in again,
-- see the report about [inactive users](#inactive-users), and enable them again, and
-- make somebody an Admin of an item, or of the root. That can be themselves, but it does not have to
-  be. If somebody has left, their team gets the project, and the Administrator never sees it.
+| Action | Allows |
+| --- | --- |
+| `folder:List` | Seeing the names of all folders and projects |
+| `system:SeeGrants` | Seeing who has which grants on them |
+| `system:SeeUsers` | Seeing the users, when they last signed in, and what they have grants for, as in the report about [inactive users](#inactive-users) |
+| `system:BlockUsers` | Blocking a user and letting them in again, and enabling one who was disabled |
+| `system:GrantAdmin` | Making somebody an Admin of an item, or of the root. That can be themselves, but it does not have to be. If somebody has left, their team gets the project, and the SystemAdministrator never sees it |
 
-They cannot open a project that way, or change or erase one. If they make themselves an Admin, that
-is a grant like any other, which stays until somebody removes it. The record of changes has the
-reason, and the item's other Admins are told.
+The actions that start with `system:` are for the server as a whole. No grant can have them.
+
+- **With this policy, they cannot open a project,** or change or erase one. If they make
+  themselves an Admin, that is a grant like any other, which stays until somebody removes it. The
+  record of changes has the reason, and the item's other Admins are told.
+- **Whoever runs the server can allow more, or less.** A company that wants its
+  SystemAdministrators to read every design adds `project:View`. That is then so for every
+  project, and nobody can shut them out by switching inheritance off.
+- **It is the only policy that is for somebody, and not on an item.**
+  [How close to IAM](#how-close-to-iam) says why there are no others.
 
 **With most login servers, we do not have to build passkeys or codes.** OpenID Connect has this
 already. The page asks the login server to check the user again (`prompt=login`, `max_age=0`), and
@@ -642,7 +709,7 @@ What to watch out for:
   change with a new version, so the version has to be fixed.
 
 This protects against a stolen session, a computer that was left open, and mistakes. It does not
-protect against somebody who can sign in as an Administrator, second factor and all, nor against
+protect against somebody who can sign in as one of them, second factor and all, nor against
 whoever manages the login server.
 
 ### Inactive users
@@ -658,14 +725,14 @@ is a reliable one, as a session has a [longest time](#how-long-a-session-lasts):
 server has to sign in again and again. If X is not set, nothing is removed, and the report still
 works.
 
-**The report** is for Administrators, and can be saved as a file for an audit. It has:
+**The report** is for SystemAdministrators, and can be saved as a file for an audit. It has:
 
 - each user, when they last signed in, and what they have grants for,
 - who becomes inactive soon, and where they are the only Admin,
 - who was inactive, what was removed, and when,
-- who was an Administrator when they last signed in, and
+- who could assume the role SystemAdministrators when they last signed in, and
 - grants to groups that no active user was in when they last signed in. These may be out of date
-  too, but we cannot be sure, so an Administrator or an Admin has to decide.
+  too, but we cannot be sure, so a SystemAdministrator or an Admin has to decide.
 
 **When somebody becomes inactive,** the server does this without being asked:
 
@@ -675,25 +742,25 @@ works.
    are told.
 
 If they come back, they can sign in, but only see what Everyone sees, and a message that says why.
-An Administrator can enable them again, with or without the grants that were removed. That has to be
-a decision, and not happen by signing in, or disabling them would mean nothing.
+A SystemAdministrator can enable them again, with or without the grants that were removed. That
+has to be a decision, and not happen by signing in, or disabling them would mean nothing.
 
 What to watch out for:
 
 - **They may be the last Admin of something.** That must not stop the removal, though a person could
-  not do the same ([rule 2](#rules-for-admins)). The item is then without an Admin, is at the top of
-  the report, and stays there until an Administrator names one. The report warns 14 days before, so
-  that it does not come to that.
+  not do the same ([rule 2](#rules-for-changing-grants)). The item is then without an Admin, is at
+  the top of the report, and stays there until a SystemAdministrator names one. The report warns
+  14 days before, so that it does not come to that.
 - **It must not depend on a task that runs every night.** If that fails, nobody notices. So the
   server also looks at the last time when somebody signs in, before it writes the new one. Whoever
   comes back too late is disabled at that moment.
 - **After a long outage, everybody looks inactive,** or with a wrong clock. If more than a quarter
-  of all users would be removed at once, the server disables them, but waits for an Administrator
-  before it removes grants.
+  of all users would be removed at once, the server disables them, but waits for a
+  SystemAdministrator before it removes grants.
 - **The user stays in the database,** without grants. Otherwise, the history of projects would have
   changes by nobody, and the audit would have no proof.
-- **When somebody last signed in is personal.** Only Administrators can see it for everybody, and it
-  is not in any log. Whoever shares with somebody only sees if they are inactive.
+- **When somebody last signed in is personal.** Only SystemAdministrators can see it for
+  everybody, and it is not in any log. Whoever shares with somebody only sees if they are inactive.
 
 Some login servers can tell others when a user is deleted, with a protocol called SCIM. That would
 be faster than waiting X days, and may come later. X would still be needed for the others.
@@ -705,7 +772,7 @@ Some things are too rare, or too dangerous, for the page:
 - erasing something for good,
 - linking users after a change of the login server, and
 - naming an Admin for an item, enabling a user, and the report about inactive users, for servers
-  without Administrators, or where they are all inactive themselves.
+  without SystemAdministrators, or where they are all inactive themselves.
 
 It cannot be reached over the network, and needs access to the database. The record of changes has
 what it did, and Admins of the item can see that.
@@ -718,15 +785,18 @@ what it did, and Admins of the item can see that.
 | `list` | Shows the folders and projects, each with its ID and the grants on it |
 | `folder` | Creates a folder |
 | `import` | Adds the KiCad project in a directory as a new project, and copies its files to the [storage](#the-layout-of-the-storage) |
-| `grant` | Makes a grant on a folder or project, for everyone, for whoever has signed in, or for a group of a login server |
+| `grant` | Makes a grant on a folder or project, for everyone, for whoever has signed in, or for a group of a login server. `--allow` names a bundle, single actions, or both |
 
 Folders and projects are named by their IDs, or by names from the top, as in `/Boards/Amplifier`.
 
-- **It refuses grants that nobody of that kind can have.** Everyone can be a viewer and list a
-  folder, and no more. Whoever has signed in can be an editor at most, and cannot have the folder
-  permission `admin`. A role cannot be for this folder only, and a project has no permissions for
-  folders. The other [rules for Admins](#rules-for-admins) are not for it: it is how to get back
-  in when they were broken.
+- **It refuses grants that nobody of that kind can have.** Everyone can list folders and view
+  projects, and no more. Whoever has signed in can also create and delete in folders, and be
+  Editor. What is for projects cannot be for this folder only, and a project has no actions for
+  folders. The other [rules](#rules-for-changing-grants) are not for it: it is how to get back in
+  when they were broken.
+- **Grants from before there were actions are kept.** The first version of the tables had a
+  permission `admin` for folders, and a role Admin for projects. They are read as every action
+  for folders, and every action for projects, which is what they meant.
 - **The record of changes has its grants, and nothing else so far.** The catalog does not record
   who created, renamed, or moved something yet.
 - **No grants for single users yet.** There are no users before somebody can sign in, so a grant
@@ -747,9 +817,9 @@ owner. We leave this out, as each of its uses is covered:
 
 | What an owner is for in Windows | Here |
 | --- | --- |
-| Nobody can lock everybody out by mistake | Rule 2 |
+| Nobody can lock everybody out by mistake | [Rule 2](#rules-for-changing-grants) |
 | Whoever creates something can control it | They get a grant as its Admin, which can be seen and removed like any other |
-| Administrators can get back in | They can here too, without being an owner |
+| Administrators can get back in | SystemAdministrators can here too, without being an owner |
 
 An owner would not help when people leave, as that is when the owner is gone too. It would also be a
 second way to have access, which is not in the list of grants. The page can still show who created
@@ -767,28 +837,64 @@ notice that. It is in what looks the same and does something else.
 | Everyone, and Authenticated Users | The same | |
 | Inheritance can be switched off for an item, and inherited grants are kept or dropped | The same | The Admins of the folder can be shut out in both |
 | A grant can be for this folder only | The same | |
-| Administrators can take control of anything | The same | They have to sign in again first, and can also give it to somebody else |
+| Administrators can take control of anything | SystemAdministrators can make anybody an Admin of anything | They have to sign in again first, and can also give it to somebody else |
 | A list of who has access, and why | The same | Only for users who have signed in, with the groups that they had then |
 | Full control, Modify, Read | Admin, Editor, Viewer | Commenter has no counterpart |
 | Denials | None | Left out on purpose. Group membership can be missing from a token, and then a denial does nothing |
-| Many special permissions for each item | Four roles, and five permissions for folders | Simpler, and nothing to unlearn |
+| Basic permissions, with many special ones behind them | Four bundles, with fourteen actions behind them | Most people only need the bundles |
 | An owner | None | Whoever creates something is its Admin |
 | Whoever can change permissions can give any | Nobody can give more than they have | Stricter. The page has to say why it refuses |
 
 The words on the page can be the usual ones, such as "inheritance" and "this folder only". But the
 texts have to be our own, as `LIC-01` in [AGENTS.md](../AGENTS.md) demands.
 
+### How close to IAM
+
+The words for what somebody can do are those of AWS Identity and Access Management (IAM). The
+folders and their inheritance are not from there: IAM has no folders, and finds resources by
+patterns in their names.
+
+| IAM | Here | |
+| --- | --- | --- |
+| Actions with names, such as `s3:GetObject` | The same, such as `project:Edit` | |
+| What no policy allows is denied | The same | |
+| What several policies allow adds up | The same | |
+| Managed policies: sets of actions with a name, which can get more actions later | Bundles | Only the four that are built in |
+| A policy on a resource says who can do what with it | A grant on a folder or project | With inheritance |
+| A policy on a user, a group, or a role says what they can do with which resources | Only for the role SystemAdministrators | See below |
+| A role is assumed for a limited time, and what is done in it is recorded | SystemAdministrators | The only role |
+| A statement that denies wins over all that allow | None | See below |
+| Conditions, wildcards in names, and permissions boundaries | None | |
+
+**Why there are no policies on users and groups.** Such a policy is not in a folder, so switching
+inheritance off for an item does not stop it. Then only a denial on the item could keep it
+private. And nobody could tell who can see a project from the grants on it and on its folders. The
+one policy of this kind is that of [SystemAdministrators](#systemadministrators). It is short, it
+is in the configuration, and it only counts while somebody has assumed the role.
+
+**Why there are no denials.** AWS knows who is in a group, so a denial for a group always holds.
+Here, the groups are what the token says, and [a token can lack them](#groups). A denial for a
+group would then not hold for somebody who is in it, and nobody would notice. A grant that is
+missing fails the other way: somebody sees too little, and says so. What a denial is mostly wanted
+for is something private in a shared folder, and switching inheritance off does that.
+
+If something comes up that this cannot do, denials can be added. They would then be for users, and
+for groups that the server knows itself, and for no other groups. As in IAM, a denial would win
+over every grant.
+
 ### Deleting
 
 1. **Deleting a project** moves it to the trash. Everybody who has it open is told, and its unsaved
-   changes are kept. Those with `edit` can restore it. It does not count as being in the folder.
+   changes are kept. Those with `project:Edit` can restore it. It does not count as being in the
+   folder.
 2. **Deleting a folder** leaves a tombstone with its parent and grants. So projects in the trash
    still have the same people who can restore them. If the folder is gone, restoring asks for
    another.
 3. **Erasing** needs the [command on the server](#the-command-on-the-server), removes all versions,
    and cannot be undone. Somebody will upload a confidential file by mistake.
-4. **Discarding** unsaved changes first stores them as a version. Until there are versions, only an
-   Admin can discard changes that are not all their own.
+4. **Discarding** unsaved changes first stores them as a version. Until there are versions,
+   discarding changes that are not all one's own takes `project:DiscardChanges`, which is only in
+   the bundle Admin.
 
 ## 6. The catalog
 
@@ -868,7 +974,7 @@ Starting it only when somebody comes would save the most, but needs those to be 
 | Table | Has |
 | --- | --- |
 | Items | Folders and projects: ID, parent, name, whether it inherits, whether it is in the trash |
-| Grants | Item, principal, whether it applies below, folder permissions, role |
+| Grants | Item, principal, whether it applies below, bundle, single actions |
 | Users and identities | Our own ID and name, when they last signed in, their groups at that time, whether they are blocked or disabled, and the issuers and subjects that belong to them |
 | Invitations | Address, item, the same as in a grant, when it expires |
 | Changes | Who changed which grant or switch, and when |
@@ -896,7 +1002,7 @@ In the first three cases, one of the two was refused once both wrote to the same
   each other.
 - **Expired** invitations are ignored by the server, whether or not they have been removed.
 - **Backups:** turn on point-in-time recovery, which is not in the free tier of DSQL but costs
-  cents. If the catalog is lost, nobody has access until an Administrator gives it, and not
+  cents. If the catalog is lost, nobody has access until a SystemAdministrator gives it, and not
   everybody.
 
 ### What follows for the rest
@@ -921,9 +1027,9 @@ In the first three cases, one of the two was refused once both wrote to the same
   user_ can read the library. That can come later. Until then, there are the project's own and the
   server's.
 
-The record of changes has who changed which grant, who acted as Administrator and why, and what the
-command on the server did. It uses our own IDs for users. Names and addresses stay in the catalog,
-and out of logs, as `SEC-02` in [AGENTS.md](../AGENTS.md) demands.
+The record of changes has who changed which grant, who assumed the role SystemAdministrators and
+why, and what the command on the server did. It uses our own IDs for users. Names and addresses
+stay in the catalog, and out of logs, as `SEC-02` in [AGENTS.md](../AGENTS.md) demands.
 
 **Git on another server** could take the place of S3 for contents later. It has versions, but three
 things are harder: all changes would come from one account of our server, unless users link theirs;
@@ -1030,15 +1136,17 @@ thoroughly.
 
 | Rule | Asks |
 | --- | --- |
-| `access` | What somebody can do with an item, from the grants on it and on the folders that it is in. The answer also says which grants they can change ([rule 1](#rules-for-admins)) |
-| `Grant::check` | Whether a grant can be made at all: not one for a [built-in group](#built-in-groups) with too much, not a role for this folder only |
-| `has_admin` | Whether an item still has an Admin after a change ([rule 2](#rules-for-admins)) |
+| `access` | What somebody can do with an item, from the grants on it and on the folders that it is in, and from the policy of a role that they have assumed. The answer also says which grants they can change ([rule 1](#rules-for-changing-grants)), and whether they are an Admin |
+| `Grant::check` | Whether a grant can be made at all: not one for a [built-in group](#built-in-groups) with too much, and nothing for projects that is for this folder only |
+| `has_admin` | Whether an item still has an Admin after a change ([rule 2](#rules-for-changing-grants)) |
 
 The rules get an item with the folders that it is in, up to the root. If that does not end at the
 root, or has something in a project, they allow nothing, whatever the grants are.
 
 Somebody who asks is the principals that they are: the user, the groups in the token, and the
-built-in groups that the server uses. The tests have the examples of this document. They also
+built-in groups that the server uses. If they have assumed the role
+[SystemAdministrators](#systemadministrators), its policy comes with them. The tests have the
+examples of this document. They also
 compare the rules with a much simpler and slower version, which copies the grants down to each item
 as Windows does, for some thousand random trees of folders, grants, and people. Nothing calls the
 rules yet but the [command on the server](#the-command-on-the-server), for the grants that it makes.
@@ -1050,11 +1158,11 @@ check is an error at compile time, not a hole.
 | --- | --- |
 | The page, `/api/session` | Nothing, if the server uses the group Everyone. Otherwise, being signed in |
 | `/api/projects` | Shows what the user can see. Becomes a listing of one folder, and what is shared with the user |
-| `/api/project`, `/api/scene`, `/api/live` | `view` |
-| `/api/item` | `view`. Today, it only works where projects can be edited |
-| `/api/symbols`, `/api/preview` | `edit` |
-| Commands `edit`, `annotate`, `undo`, `redo`, `save` | `edit` |
-| Command `discard` | `edit`, and `admin` if others have unsaved changes, until there are versions |
+| `/api/project`, `/api/scene`, `/api/live` | `project:View` |
+| `/api/item` | `project:View`. Today, it only works where projects can be edited |
+| `/api/symbols`, `/api/preview` | `project:Edit` |
+| Commands `edit`, `annotate`, `undo`, `redo`, `save` | `project:Edit` |
+| Command `discard` | `project:Edit`, and `project:DiscardChanges` if others have unsaved changes |
 
 - **Check before opening.** Loading a project takes time and memory. Otherwise, somebody without
   access can use up the 64 places for open projects, and can tell from the time whether a project
@@ -1062,7 +1170,7 @@ check is an error at compile time, not a hole.
 - **Check each command when it is carried out,** not only when it arrives or when the connection
   opens.
 - **Tell open connections.** When a grant changes, the server checks them again. It closes those
-  that have lost `view`, and tells the others what they can do now.
+  that have lost `project:View`, and tells the others what they can do now.
 - **401 means "sign in", and nothing else.** It is the answer to somebody who is not signed in, both
   for "no" and for "not there". Whoever is signed in gets 404 for both, with "There is no such
   project, or you do not have access. You are signed in as …". Somebody with the wrong account would
@@ -1073,8 +1181,8 @@ check is an error at compile time, not a hole.
   name all of them, not just whoever saved. So the recovery store has to keep that as well.
 - **Requests that change something** outside of the WebSocket, such as sharing, need a check of
   `Origin`, as the WebSocket has one. So far, all others only read.
-- **Acting as Administrator belongs to a connection,** and is only kept in memory. It ends when the
-  connection closes or the server starts again.
+- **The role SystemAdministrators belongs to a connection,** and is only kept in memory. It ends
+  when the connection closes or the server starts again.
 - **Limits for each user** on connections and open projects, so that one cannot shut out the others.
   Nginx can only count addresses, and a whole company can have the same.
 
@@ -1082,9 +1190,9 @@ The [protocol](protocol.md) changes in ways that old viewers cannot handle, so i
 
 - `project` is an opaque ID instead of a path, and file names are relative to the project.
 - Permissions are those of a project, not of the session, and can change while it is open.
-- There is a request to renew a connection, one to act as Administrator, and messages for "sign in
-  again" and "no longer allowed". Today, the server just drops the connection, and the viewer would
-  try again forever.
+- There is a request to renew a connection, one to assume the role SystemAdministrators, and
+  messages for "sign in again" and "no longer allowed". Today, the server just drops the
+  connection, and the viewer would try again forever.
 
 **Embedding.** A viewer inside another site's page gets no session, as such pages could trick users
 into clicking something. So `cookie-samesite` in oauth2-proxy is `lax`. What is embedded is seen as
@@ -1218,7 +1326,10 @@ Each part is useful on its own and can be a pull request of its own, or several.
    makes grants. Nobody signs in yet, so no grant is looked at.
 3. **`cva-access`,** the rules on their own, with tests that compare them with a much simpler and
    slower version for many random folders and grants. _Done:_ see
-   [where this is checked](#7-where-this-is-checked). The server does not ask them yet.
+   [where this is checked](#7-where-this-is-checked). The server does not ask them yet. The words
+   changed once more after this: permissions and roles became
+   [actions and bundles](#5-what-somebody-can-do), and Administrators became the role
+   [SystemAdministrators](#systemadministrators), with a policy.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
    connections. The configuration is tested with a real Nginx and oauth2-proxy, and a stand-in for
    the login server. From here on, there is a [shared mode](#shared-mode), which refuses to run where
@@ -1226,29 +1337,29 @@ Each part is useful on its own and can be a pull request of its own, or several.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And
-   acting as Administrator. Until then, the command on the server does it.
+   assuming the role SystemAdministrators. Until then, the command on the server does it.
 7. **Inactive users:** the report, disabling, and removing. When somebody last signed in is kept
    from part 4 on, or everybody would look new when this comes.
 
 With **step 7** of the architecture (S3): earlier versions, deleting and restoring, erasing, and safe
-discarding. With **step 9**: `comment`. Until then, the page must not offer them. Editors can delete
-because it can be undone, which needs the trash.
+discarding. With **step 9**: `project:Comment`. Until then, the page must not offer them. Editors
+can delete because it can be undone, which needs the trash.
 
-How to know that it works: for every request and command, a test with each role and without any,
+How to know that it works: for every request and command, a test with each bundle and without any,
 which fails if a new request is not in the table. And tests that take access away while somebody is
 connected.
 
 ## 10. Open questions
 
-Only one is left: how can somebody act as an Administrator with Google, which is to be one of the
-main login servers? This has to be answered before part 6.
+Only one is left: how can somebody assume the role SystemAdministrators with Google, which is to be
+one of the main login servers? This has to be answered before part 6.
 
 ### Google
 
 Signing in with Google works like any other, but some things that the plan relies on are missing,
 going by its documentation. Only the first is open.
 
-**It cannot be asked to check a user again.** So nobody could act as an Administrator. We may need a
+**It cannot be asked to check a user again.** So nobody could assume the role. We may need a
 second factor of our own for this. The possibilities so far:
 
 | | For | Against |
@@ -1256,10 +1367,10 @@ second factor of our own for this. The possibilities so far:
 | Passkeys in our server | Works with every login server. There is a crate, `webauthn-rs`, with a license that we can use | We have to store them, and handle lost ones |
 | Codes from an app in our server | The same, and simpler | Can be phished, and we have to store secrets |
 | Keycloak or similar between Google and us | Nothing to build | One more program to run, with more memory than the rest |
-| No Administrators with Google | Nothing to build | Only the command on the server can help |
+| No SystemAdministrators with Google | Nothing to build | Only the command on the server can help |
 
 Whatever we build must not be set up from an ordinary session. Otherwise, whoever has stolen one
-adds a passkey of their own, and is an Administrator. The first one could need a code from the
+adds a passkey of their own, and can assume the role. The first one could need a code from the
 command on the server.
 
 **Its token does not say which groups a user is in.** oauth2-proxy can ask Google Workspace, and
@@ -1300,7 +1411,7 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | --- | --- |
 | What do grants on a folder mean for what is in it? | They apply to everything below, unless the grant or the item says otherwise |
 | With inheritance everywhere, the top needs rules of its own, and nothing in a shared folder can be private | Two switches, as in Windows. The root is an ordinary folder |
-| Whoever switches inheritance off can shut out everybody, also themselves | They stay Admin. Nothing can lose its last Admin. Administrators can help |
+| Whoever switches inheritance off can shut out everybody, also themselves | They stay Admin. Nothing can lose its last Admin. SystemAdministrators can help |
 | Two folders can be moved into each other at the same time | Every move writes to the same row |
 | Deleting and history need versions, which local disks do not have | They come with S3 |
 | Something can be created in a folder while it is being deleted | Both write to the row of the folder |
@@ -1312,19 +1423,19 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | View included the whole history, and nothing was said about downloading | View includes both, [on purpose](#what-view-includes), and the page says so |
 | Discarding destroys the changes of others, which are in no history | Stored first. Until then, needs Admin |
 | Access that is taken away, while a connection is open | At once for grants. Connections have to be renewed for the rest |
-| Creating without List still tells which names are taken | Creating includes `list` |
-| Nobody may be left to administer something | The last Admin cannot be removed. If they are gone, an Administrator |
-| Administrators have all their power all the time | They have to sign in again, for one tab and 15 minutes |
+| Creating without List still tells which names are taken | Creating includes `folder:List` |
+| Nobody may be left to administer something | The last Admin cannot be removed. If they are gone, a SystemAdministrator |
+| Those who administer the server would have all their power all the time | SystemAdministrators is a role that they assume, after signing in again, for one tab and 15 minutes |
 | The request to sign in again can be removed from the address | The token has to say that they did |
 | The last Admin may be an invitation or a group that nobody is in | They do not count as the last Admin |
 | An Admin of the root could give themselves everything | Nobody can give more than they have |
 | A session that ends looks like somebody who never signed in | A connection belongs to one user until it closes |
 | Strangers can use up the server | Limits of their own |
 | Users cannot be listed, so grants to those who have left stay forever | Whoever has not signed in for X days is disabled, and their grants are removed |
-| Removing them can leave something without an Admin | It is at the top of a report for Administrators |
+| Removing them can leave something without an Admin | It is at the top of a report for SystemAdministrators |
 | A session that is renewed never ends | The proxy does not renew, and our server checks the time as well |
 | Google does not send groups | The proxy does, with a secret |
-| People from outside keep their account when a project ends | An Administrator can block them |
+| People from outside keep their account when a project ends | A SystemAdministrator can block them |
 | Going to a login page loses unsent work | Another window |
 | The wrong account is sent to the login server forever | 404 for "no access" once somebody is signed in, with the name of the account |
 | Projects that can be opened but not found | Shared with me |
@@ -1332,6 +1443,9 @@ CreateSubfolder, Delete, and Admin for folders. This is what was missing, and wh
 | Moving changes who has access | Needs Admin, and the right to create in the destination |
 | Deleted projects in deleted folders | Tombstones |
 | "Preserved" cannot mean forever | A command on the server can erase |
+| The permission `admin` for folders and the role Admin for projects had the same name, and somebody could have one without the other | Actions with names that say what they are for, and one bundle Admin that has them all |
+| Whoever could change grants could give anything of that kind | Each action that a grant gives has to be one that whoever makes it has |
+| What those who administer the server can do was fixed | SystemAdministrators has a policy, which whoever runs the server can change |
 
 Grants to users who were deleted cannot be used, as nobody can sign in as them. They still have to
 be [removed](#inactive-users), or an audit will find them.
@@ -1370,6 +1484,7 @@ be [removed](#inactive-users), or an audit will find them.
   [limits](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/CHAP_quotas.html),
   [transactions](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html),
   [foreign keys](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-foreign-key-constraints.html),
+  [changes to tables](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/alter-table-syntax-support.html),
   and [the crate for `sqlx`](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/SECTION_program-with-dsql-connector-for-rust-sqlx.html).
 - Other prices: [Amazon's price lists](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html),
   and [Cognito](https://aws.amazon.com/cognito/pricing/).
@@ -1382,4 +1497,7 @@ be [removed](#inactive-users), or an audit will find them.
   which switches it off for an item. Also [owners](https://learn.microsoft.com/en-us/windows/win32/secauthz/owner-of-a-new-object),
   and [taking ownership](https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/take-ownership-of-files-or-other-objects).
 - SharePoint: [inheritance of permissions](https://learn.microsoft.com/en-us/sharepoint/what-is-permissions-inheritance).
+- AWS IAM: [how policies are evaluated](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html),
+  [managed policies](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_managed-vs-inline.html),
+  and [roles](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles.html).
 - S3: [conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
