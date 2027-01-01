@@ -242,6 +242,11 @@ impl PostgresCatalog {
     /// Makes the tables of the catalog and its root, or brings the tables of an older version up
     /// to date. To do so again does nothing. Fails if they are of a later version.
     pub async fn update_tables(&self) -> Result<()> {
+        self.update_tables_to(schema::VERSION).await
+    }
+
+    /// Brings the tables to a version that is not later than the one of this crate.
+    async fn update_tables_to(&self, last: i32) -> Result<()> {
         if self.sql.schema != "public" {
             self.alone("CREATE SCHEMA IF NOT EXISTS @").await?;
         }
@@ -250,7 +255,8 @@ impl PostgresCatalog {
         if version > schema::VERSION {
             return Err(self.other_version(version));
         }
-        for (statements, next) in schema::UPDATES.iter().zip(1..).skip(version as usize) {
+        let updates = schema::UPDATES.iter().zip(1..).take(last as usize);
+        for (statements, next) in updates.skip(version as usize) {
             for statement in *statements {
                 self.alone(statement).await?;
             }
@@ -435,7 +441,7 @@ impl PostgresCatalog {
     async fn read_path(&self, id: ItemId) -> std::result::Result<Vec<Node>, Failure> {
         let select = self.sql.text(&format!(
             "{UP} SELECT up.id, up.kind, up.parent, up.name, up.in_trash, up.inherits, up.step,
-                g.principal_kind, g.issuer, g.principal, g.below, g.folder, g.role
+                g.principal_kind, g.issuer, g.principal, g.below, g.folder, g.role, g.project
             FROM up LEFT JOIN @.grants g ON g.item = up.id ORDER BY up.step"
         ));
         let rows = self.fetch_all(sqlx::query(select).bind(id.0).bind(MAX_STEPS)).await?;
