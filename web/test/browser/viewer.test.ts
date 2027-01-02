@@ -527,10 +527,11 @@ test("the page connects again after the server was away", async () => {
   expectNoErrors();
 });
 
-test("a project that is gone is not taken for another where IDs last", async () => {
-  // The servers of these tests have no catalog, so this one gives the project another ID when it
-  // is started again. The page is told that IDs last, as a server with a catalog says. To the
-  // page, the project is then gone, and the one at its path is another.
+/**
+ * Has the page told that a project keeps its ID for good, as a server with a catalog says. The
+ * servers of these tests have none, and give a project another ID when they are started again.
+ */
+async function sayThatIdsLast() {
   await page.route("**/api/session", async (route) => {
     try {
       const response = await route.fetch();
@@ -540,6 +541,12 @@ test("a project that is gone is not taken for another where IDs last", async () 
       await route.abort();
     }
   });
+}
+
+test("a project that is gone is not taken for another where IDs last", async () => {
+  // To the page, the project is gone after the server was started again, and the one at its path
+  // is another.
+  await sayThatIdsLast();
   const lists: string[] = [];
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/projects") lists.push(request.url());
@@ -553,16 +560,32 @@ test("a project that is gone is not taken for another where IDs last", async () 
   await returnServer();
   assert.notEqual(await projectId(), before);
 
-  await page.getByText("The server no longer has this project.").waitFor();
+  const gone = page.getByText("The server has no such project. It may have been deleted.");
+  await gone.waitFor();
   // It asks again, as the project can be back. It does not ask what else is there.
   await page.waitForResponse((response) => /\/api\/project\?/.test(response.url()));
   await page.waitForResponse((response) => /\/api\/project\?/.test(response.url()));
   assert.equal(new URL(page.url()).searchParams.get("project"), before);
   assert.deepEqual(lists, []);
   assert.ok(await page.locator(".connection.live").isHidden());
+  // It is said aloud as something else than a lost connection, and not only shown.
+  assert.match(await page.locator("body").ariaSnapshot(), /status: No such project/);
   // What it shows is still the project from before, whose wire is elsewhere.
   await expectColor(100, 50, RED);
   assert.ok(!isNear(await colorAt(100, 80), RED));
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  expectNoErrors();
+});
+
+test("an address that only says where a project is opens what is there, also where IDs last", async () => {
+  await sayThatIdsLast();
+  await page.goto(`${address}/?${new URLSearchParams({ at: PROJECT })}`);
+  await page.locator(".connection.live").waitFor();
+  await expectColor(100, 50, RED);
+  assert.equal(new URL(page.url()).searchParams.get("project"), await projectId());
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  // The page first asked for a project without an ID, which no server knows.
+  errors = errors.filter((error) => !/status of 404/.test(error));
   expectNoErrors();
 });
 

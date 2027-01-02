@@ -21,7 +21,9 @@
 //! A project is only known by its ID, which says nothing about where it is. If the server does not
 //! know an ID, the status is 404. A server without a catalog only keeps IDs until it stops, so a
 //! viewer can get this for a project that it had open, and then has to start from the list of
-//! projects again. Files of a project are named by their paths from its directory, with `/`
+//! projects again. A server with a catalog keeps them for good, and a viewer that gets this there
+//! must not take the project at the same path for its own. [`SessionInfo::project_ids_last`] says
+//! which it is. Files of a project are named by their paths from its directory, with `/`
 //! between the steps. One that the project shares with others, where a server allows that, can
 //! start with `../`.
 //!

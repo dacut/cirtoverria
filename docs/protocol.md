@@ -161,7 +161,9 @@ status 404, as for any ID that the server does not know. A viewer that had the p
 [looks for it again](#9-losing-the-connection).
 
 Where IDs last, 404 for the ID of a project that a viewer had open says that the project is gone.
-Another project can be where it was by then. A viewer must not go on with that one.
+Another project can be where it was by then. A viewer must not go on with that one. Only 404 for a
+request that names the project says this. For [`/api/session`](#get-apisession), it is from
+something on the way to the server.
 
 A project that is gone keeps its ID for as long as the server knows it, and has it again when it is
 back. To the server, a disk that was unplugged looks the same as a deleted project.
@@ -1194,7 +1196,7 @@ What a viewer has to keep:
 | What | For how long |
 |---|---|
 | `author` | As long as its user can undo |
-| The `id` of the project, and its `path` | As long as the project is open. The `path` is only for [finding it again](#9-losing-the-connection) |
+| The `id` of the project, and its `path` | As long as the project is open. The `path` is only for [finding it again](#9-losing-the-connection), where IDs do not last |
 | Commands without an answer, in order | Until `done` or `rejected` |
 | The description, with its position | Until there is a newer one |
 | Scenes, with their positions | As long as they are useful. Old ones can be brought up to date with `watch` |
@@ -1243,8 +1245,9 @@ Advice:
 ## 13. Writing a server
 
 **Projects.** Give each project an ID that says nothing about where it is and that nobody can
-guess, such as a random UUID, and keep it for as long as you can. Never give the ID of one project
-to another, also not to a new one at the same place. Answer 404 for an ID that you do not know, and
+guess, such as a random UUID, and keep it for as long as you can. Say in
+[`projectIdsLast`](#get-apisession) whether that is for good. Never give the ID of one project to
+another, also not to a new one at the same place. Answer 404 for an ID that you do not know, and
 for anything that is not an ID, such as a path. Name files from the directory of the project in
 `file`, `unsaved`, `conflicts`, `setAside`, and `overwrite`.
 
