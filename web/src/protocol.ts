@@ -1,7 +1,7 @@
 /** What the server and its viewers send each other. See `crates/cva-protocol/src/lib.rs`. */
 
 /** The only version of the protocol that this speaks. */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 export const INSTANCE_HEADER = "cirtoverria-instance";
 export const REVISION_HEADER = "cirtoverria-revision";
@@ -204,7 +204,19 @@ export type ServerMessage =
   | { readonly type: "gone"; readonly drawing: string }
   /** A command was carried out. What it changed in watched drawings came before this. */
   | { readonly type: "done"; readonly id: string; readonly revision: number }
-  | { readonly type: "rejected"; readonly id: string; readonly error: string };
+  | { readonly type: "rejected"; readonly id: string; readonly error: string }
+  /**
+   * Comes first where users sign in. The connection ends unless it is renewed, with
+   * `POST /api/renew?connection=ID`, about every `renewEvery` seconds.
+   */
+  | { readonly type: "connection"; readonly id: string; readonly renewEvery: number }
+  /**
+   * The session of the user ended, or the connection was not renewed in time. The server closes it
+   * after this. Whether the user has to sign in shows in the status of the next request.
+   */
+  | { readonly type: "signInAgain" }
+  /** The user may not use the server any more. The server closes the connection after this. */
+  | { readonly type: "noLongerAllowed"; readonly error: string };
 
 /** A change to the scene of a drawing, which fits it from one revision on, until another. */
 export interface SceneUpdate {

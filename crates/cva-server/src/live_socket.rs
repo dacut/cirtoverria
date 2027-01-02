@@ -7,6 +7,7 @@ use {
         commands::{action, read_id, wanted_symbols},
         error::ApiError,
         open::OpenProject,
+        renewal::{Life, RENEW_EVERY},
         symbols::{Definitions, Symbols},
         task::{Answer, Work},
     },
@@ -15,15 +16,15 @@ use {
             State, WebSocketUpgrade,
             ws::{Message, WebSocket, rejection::WebSocketUpgradeRejection},
         },
-        http::{HeaderMap, StatusCode, header},
+        http::{Extensions, HeaderMap, StatusCode, header},
         response::Response,
     },
     cva_kicad_common::Uuid,
     cva_live::{DrawingChanges, LiveProject, Position},
-    cva_protocol::{ClientMessage, SceneUpdate, ServerMessage, UpdateHeader},
+    cva_protocol::{ClientMessage, SceneUpdate, ServerMessage, UpdateHeader, UserInfo},
     std::{
         collections::{BTreeMap, VecDeque},
-        future::ready,
+        future::{pending, ready},
         ops::Bound,
         sync::Arc,
         time::Duration,
@@ -59,10 +60,14 @@ const MAX_UNANSWERED: u32 = 3;
 /// How long a viewer can take to accept a message.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a viewer can take to close a connection that the server ends with a reason.
+const CLOSING: Duration = Duration::from_secs(5);
+
 pub(crate) async fn live(
     State(server): State<Server>,
     query: Parameters<ProjectQuery>,
     headers: HeaderMap,
+    extensions: Extensions,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
     // Browsers let any page open a WebSocket to anywhere, and say which page it is.
@@ -77,6 +82,8 @@ pub(crate) async fn live(
     };
     let project = server.projects.open(&parameters(query)?.project).await?;
     let path = project.path().to_owned();
+    // Where users sign in, the connection belongs to who opened it, and has to be renewed.
+    let life = extensions.get::<UserInfo>().map(|user| server.renewals.open(user)).transpose()?;
     let max_bytes = if server.can_edit { MAX_COMMAND_BYTES } else { MAX_MESSAGE_BYTES };
     let upgrade = upgrade.max_message_size(max_bytes).max_frame_size(max_bytes);
     Ok(upgrade.on_upgrade(move |socket| async move {
@@ -92,13 +99,13 @@ pub(crate) async fn live(
             unsent: VecDeque::new(),
         };
         // There is nobody left to tell of an error.
-        let _ = Viewer { socket, project, view: View::default(), commands }.run().await;
+        let _ = Viewer { socket, project, view: View::default(), commands, life }.run().await;
     }))
 }
 
 /// Whether a request is from a page of this server, or not from a browser. With HTTPS, a page that
 /// came with HTTP could be from anybody on the way.
-fn is_own_page(headers: &HeaderMap, https: bool) -> bool {
+pub(crate) fn is_own_page(headers: &HeaderMap, https: bool) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else { return true };
     let scheme = if https { "https://" } else { "http://" };
     let origin = origin.to_str().ok().and_then(|origin| origin.strip_prefix(scheme));
@@ -117,6 +124,17 @@ struct Viewer {
     project: OpenProject,
     view: View,
     commands: Commands,
+
+    /// How long the connection lasts, if not for as long as the viewer likes.
+    life: Option<Life>,
+}
+
+/// Waits until a connection has to end, which one without a [`Life`] never has to.
+async fn ended(life: &mut Option<Life>) -> ServerMessage {
+    match life {
+        Some(life) => life.ended().await,
+        None => pending().await,
+    }
 }
 
 /// The commands of a viewer.
@@ -223,6 +241,10 @@ impl Viewer {
         // That the server can still send says nothing: it only means that there is room for more on
         // the way.
         let mut unanswered = 0;
+        if let Some(life) = &self.life {
+            let (id, renew_every) = (life.id().to_owned(), RENEW_EVERY.as_secs());
+            self.send(text(&ServerMessage::Connection { id, renew_every })).await?;
+        }
         loop {
             // One at a time, so that the viewer is listened to in between, and so that a slow one
             // gets what is the latest by then.
@@ -237,6 +259,12 @@ impl Viewer {
             }
             select! {
                 biased;
+                // Before anything else of the viewer is listened to.
+                message = ended(&mut self.life) => {
+                    // Nothing can renew it from here on.
+                    self.life = None;
+                    return self.end(&message).await;
+                }
                 message = self.socket.recv(), if !self.commands.is_full() => {
                     unanswered = 0;
                     match message {
@@ -272,6 +300,19 @@ impl Viewer {
                 }
             }
         }
+    }
+
+    /// Says why the connection ends, and closes it.
+    async fn end(&mut self, reason: &ServerMessage) -> Result<(), Closed> {
+        self.send(text(reason)).await?;
+        self.send(Message::Close(None)).await?;
+        // If the server went away while something of the viewer is unread, such as a sign of life,
+        // the system would tell the viewer that the connection broke, and can drop the reason on
+        // its way there. So this reads until the viewer has closed the connection too, as
+        // RFC 6455 has it in section 7.1.1.
+        let closed = async { while let Some(Ok(_)) = self.socket.recv().await {} };
+        let _ = timeout(CLOSING, closed).await;
+        Ok(())
     }
 
     async fn send(&mut self, message: Message) -> Result<(), Closed> {

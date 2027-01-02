@@ -31,14 +31,16 @@ What is easy to get wrong is marked like this:
 
 ### Which version it describes
 
-Protocol version **4**, as of January 2027. The version is one whole number. There is no
+Protocol version **5**, as of January 2027. The version is one whole number. There is no
 negotiation and no compatibility between versions: a viewer only works with a server whose
 [`protocolVersion`](#get-apisession) is the same as its own.
 
-Version 3 did not say whether the [IDs of projects last](#projects-and-their-files). Version 2
-named a project by the path of its project file, and files by their paths in the server's storage.
-It had no [`restore`](#restore), and nothing was set aside. Version 1 was the same as that, but had
-other names for the two headers of a scene.
+Version 4 had no [connections that have to be renewed](#post-apirenew): no `/api/renew`, and no
+`connection`, `signInAgain`, or `noLongerAllowed` message. Version 3 did not say whether the
+[IDs of projects last](#projects-and-their-files). Version 2 named a project by the path of its
+project file, and files by their paths in the server's storage. It had no [`restore`](#restore),
+and nothing was set aside. Version 1 was the same as that, but had other names for the two headers
+of a scene.
 
 ### What it does not cover
 
@@ -80,6 +82,7 @@ If it is allowed to, it sends commands, and sees their effect in the same way as
 There are two channels:
 
 - **HTTP** `GET` requests for what a viewer needs as a whole: lists, project descriptions, scenes.
+  One `POST` request keeps a connection open, where users sign in.
 - One **WebSocket** per open project, for changes, commands, and their answers.
 
 ```
@@ -230,6 +233,7 @@ members of that, not in an object of their own:
 | [`GET /api/symbols`](#get-apisymbols) | `project`, `search` | Symbols in libraries |
 | [`GET /api/preview`](#get-apipreview) | `project`, `item` | A scene of a new item |
 | [`GET /api/live`](#5-the-websocket) | `project` | A WebSocket |
+| [`POST /api/renew`](#post-apirenew) | `connection` | Nothing. The WebSocket goes on |
 
 ### Parameters
 
@@ -247,7 +251,8 @@ HTTP/1.1 and does not compress anything. A proxy in front of it can do both diff
 
 ### Errors
 
-Any status other than 200 (or 101 for the WebSocket) is an error, and the body says why:
+Any status other than 200 (101 for the WebSocket, and 204 for `/api/renew`) is an error, and the
+body says why:
 
 ```json
 { "error": "there is no such project" }
@@ -261,9 +266,9 @@ JSON.
 |---|---|---|
 | 400 | A parameter is missing, twice there, or malformed. Where users sign in, also if a header that says who is there is there twice | Does not help |
 | 401 | Nobody is signed in, or their session has ended. Only a server where [users sign in](#11-security) says this, and for nothing else | After signing in |
-| 403 | The server may not read a file, the WebSocket is asked for by [another site](#11-security), or the user is blocked on this server | Does not help |
-| 404 | There is no such project, drawing, item, library, symbol, or address, or nothing can be edited here. The server also says this for the ID of a project that it [no longer knows](#projects-and-their-files) | Once the project changes, or with the ID that the project has now |
-| 405 | Not a `GET` (or `HEAD`) request | Does not help |
+| 403 | The server may not read a file, the WebSocket or `/api/renew` is asked for by [another site](#11-security), or the user is blocked on this server | Does not help |
+| 404 | There is no such project, drawing, item, library, symbol, connection, or address, or nothing can be edited here. The server also says this for the ID of a project that it [no longer knows](#projects-and-their-files) | Once the project changes, or with the ID that the project has now |
+| 405 | Not a `GET` (or `HEAD`) request, or for `/api/renew`, not a `POST` request | Does not help |
 | 413 | The project or library is larger than the server allows | Once the files change |
 | 421 | The server does not go by the name in the `Host` header | Does not help |
 | 422 | The project, library, or item was found but makes no sense | Once the files change |
@@ -279,7 +284,7 @@ What the server is, and what the user can do.
 
 ```json
 {
-  "protocolVersion": 4,
+  "protocolVersion": 5,
   "projectIdsLast": false,
   "permissions": ["view", "edit", "save"],
   "user": null
@@ -518,6 +523,35 @@ for any place.
 The status is 400 if `item` is not a new item or an ID is not a UUID, 404 if there is no such
 library or symbol, and 422 if the item is not possible, such as a label without a name.
 
+### `POST /api/renew`
+
+Keeps a WebSocket open on a server where [users sign in](#11-security). What checks there who
+somebody is only sees a WebSocket when it opens, and it can stay open for days. So the server ends
+one unless requests like this show, again and again, that its user still has a session.
+
+```
+POST /api/renew?connection=5c0f6ac6-5e0c-4c8c-9a6b-000000000003
+```
+
+`connection` is the `id` of the [`connection`](#server-messages) message, which is the first on
+such a WebSocket. Send this request every `renewEvery` seconds of that message, for as long as the
+WebSocket is open. It has no body, and neither has the response.
+
+| Status | Meaning | What to do |
+|---|---|---|
+| 204 | The WebSocket goes on | |
+| 401 | The session has ended | Stop, and have the user sign in. The server will end the WebSocket |
+| 403 | The user is blocked, or the request is from [another site](#11-security) | The server ends the WebSocket of somebody who is blocked, with `noLongerAllowed` |
+| 404 | This user has no such WebSocket. It is closed or somebody else's, or nobody signs in on this server | Nothing. If the WebSocket is closed, [connect again](#9-losing-the-connection) |
+
+Any other status, and no answer at all, say nothing about the session. Go on with the next request
+when it is due.
+
+The server ends a WebSocket that was not renewed for some time, and one whose user has to sign in
+again, which is at `sessionEnds` of [`/api/session`](#get-apisession) as it was for the request
+that opened or last renewed it. It sends [`signInAgain`](#server-messages) first. The reference
+server asks for a request every five minutes, and waits 15 for one.
+
 ## 5. The WebSocket
 
 `GET /api/live?project=ID` with the usual headers for a WebSocket (RFC 6455, version 13) follows a
@@ -585,6 +619,9 @@ A viewer can watch several drawings.
 | `gone` | `drawing` | The project has no such drawing, or not any longer. The server no longer follows it for this viewer |
 | `done` | `id`, `revision` | A command was carried out, now or before |
 | `rejected` | `id`, `error` | A command was not carried out. `error` says why, for people |
+| `connection` | `id`, `renewEvery` | Only where users sign in, and then the first message. The WebSocket ends unless [`/api/renew`](#post-apirenew) is requested with this `id`, every `renewEvery` seconds |
+| `signInAgain` | | The WebSocket was not renewed in time, or its user has to sign in again. The server closes it after this |
+| `noLongerAllowed` | `error` | The user may no longer use the server. `error` says why, for people. The server closes the WebSocket after this |
 
 ```json
 [
@@ -592,7 +629,10 @@ A viewer can watch several drawings.
   { "type": "reload", "drawing": "demo/demo.kicad_sch" },
   { "type": "gone", "drawing": "demo/demo.kicad_sch" },
   { "type": "done", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000001", "revision": 8 },
-  { "type": "rejected", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000002", "error": "the item is locked" }
+  { "type": "rejected", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000002", "error": "the item is locked" },
+  { "type": "connection", "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000003", "renewEvery": 300 },
+  { "type": "signInAgain" },
+  { "type": "noLongerAllowed", "error": "you are blocked on this server" }
 ]
 ```
 
@@ -640,9 +680,13 @@ Either side can close the connection at any time. A server closes it if a viewer
 - watches too many drawings at the same time, or
 - does not answer pings, or does not accept what it is sent.
 
+It also closes it after `signInAgain` and `noLongerAllowed`, which say why.
+
 > **Pitfall:** The reference server mostly just drops the connection. It sends no close frame, no
 > code, and no reason, and does not answer a viewer's close frame. Browsers report this as code
-> 1006. Do not wait for a clean end, and do not look for a reason.
+> 1006. Do not wait for a clean end, and do not look for a reason. Only after `signInAgain` and
+> `noLongerAllowed` does it send a close frame, and wait five seconds for the viewer's. Even these
+> two messages can get lost on their way, and then the next request says the same with its status.
 
 ## 6. Following a project
 
@@ -1134,7 +1178,8 @@ Connections are lost, and the viewer then does not know which of its commands ar
 1. Wait. Start with half a second, double it each time up to ten seconds, and vary it by some random
    part, so that not all viewers come back at the same moment.
 2. Request `/api/session`. If the version is another, stop: the page has to be loaded again.
-   Permissions can be others as well.
+   Permissions can be others as well. If the status is 401, stop until the user has signed in. If
+   it is 403, stop and tell the user.
 3. Request `/api/project`, and connect. If the status is 404, what to do depends on
    [`projectIdsLast`](#get-apisession) of step 2:
    - `false`: the server may have been started again, and then knows the project by
@@ -1148,6 +1193,10 @@ Connections are lost, and the viewer then does not know which of its commands ar
 5. Send all commands without an answer again, in the same order, with the same `id` and `author`.
 
 Those that were done before are answered with `done` and not carried out twice.
+
+Do the same after `signInAgain`. Step 2 then shows whether there still is a session: the server
+also says this when the requests that renew the connection did not arrive, and the user can have
+signed in again since. After `noLongerAllowed`, stop and tell the user.
 
 > **Pitfall:** Send `watch` before the commands. Otherwise, `done` can come before the change that
 > it is about, as the server does not know what the viewer is watching.
@@ -1198,6 +1247,9 @@ These are the reference server's, and others can have different ones:
 | Time to send the headers of a request | 30 seconds |
 | Time without anything on a connection | 5 minutes |
 | Time until a project that nobody uses is closed | 60 seconds |
+| How often a WebSocket has to be [renewed](#post-apirenew), where users sign in | Every 5 minutes, which `renewEvery` says |
+| Time that a WebSocket lasts without being renewed | 15 minutes |
+| Time for a viewer to close a WebSocket after `signInAgain` or `noLongerAllowed` | 5 seconds |
 | How often files are looked at for changes by others | Every 0.5 seconds. A change is shown once a file has stayed the same for as long |
 
 ## 11. Security
@@ -1215,13 +1267,18 @@ ended, the status is 401. That is the only meaning of 401, so a viewer can send 
 when it gets one, and must not for any other status: a token that is wrong in another way gets 500,
 as signing in again would not change it. How the proxy signs users in is not part of the protocol.
 
+Such a proxy only sees a WebSocket when it opens. So on that server, a WebSocket belongs to whoever
+opened it, and ends unless their viewer [renews it](#post-apirenew) with ordinary requests, which
+only arrive for as long as the proxy has a session for them. It also ends when they have to sign in
+again, and when the server notices that they are blocked.
+
 A server on somebody's own computer can also be reached by every web page that they visit. So a
 server must check two headers:
 
 - **`Host`**, on all requests. If the name in it, without the port and regardless of case, is not
   one that the server is known by, the status is 421. Otherwise, a page can point its own name to
   the server's address and then read everything (DNS rebinding).
-- **`Origin`**, on the WebSocket. If it is there, it must be `http://` or `https://`, whichever
+- **`Origin`**, on the WebSocket and on `/api/renew`. If it is there, it must be `http://` or `https://`, whichever
   browsers reach the server with, and then exactly what is in `Host`, with the port. Otherwise, the
   status is 403. Browsers let every page open WebSockets to anywhere, but say which page it is.
   Programs that are not browsers do not send this header, and are let in.
@@ -1264,6 +1321,16 @@ done(id):
 
 rejected(id, error):
     take the command from the list, and show the error
+
+connection(id, renewEvery):
+    every renewEvery seconds until the WebSocket closes: POST /api/renew with the id
+        if the status is 401: close the WebSocket, and have the user sign in
+
+signInAgain:
+    close the WebSocket, and go on as if the connection was lost
+
+noLongerAllowed(error):
+    close the WebSocket, show the error, and do not connect again
 
 update(drawing, from, revision, change):
     see the table in "A drawing"
@@ -1342,6 +1409,8 @@ them.
 - A project whose files others changed while it was closed with changes that were not saved. And
   one whose files you saved yourself, but could not take note of.
 - A command that is sent twice, on one connection and on two.
+- Where users sign in: a WebSocket that nothing renews, one that another user tries to renew, and
+  one whose user signs in again before the old session ends.
 - A `save` that is sent twice, with a change by somebody else in between. The second must not
   overwrite that.
 - `watch` with another instance, a revision that is too high, and an ID that does not exist.
@@ -1356,7 +1425,7 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 
 ```
 → GET /api/session
-← 200 {"protocolVersion":4,"projectIdsLast":false,"permissions":["view","edit","save"],"user":null}
+← 200 {"protocolVersion":5,"projectIdsLast":false,"permissions":["view","edit","save"],"user":null}
 
 → GET /api/project?project=8a4b…
 ← 200 {"instance":"a649…","revision":1,"name":"demo","error":null,"problems":[],"unsaved":[],
@@ -1408,7 +1477,7 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
 
 ```json
 {
-  "protocolVersion": 4,
+  "protocolVersion": 5,
   "projectIdsLast": false,
   "permissions": ["view", "edit", "save"],
   "user": null
@@ -1711,6 +1780,18 @@ This is a list for the same reason:
     "type": "rejected",
     "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000002",
     "error": "the item is locked"
+  },
+  {
+    "type": "connection",
+    "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000003",
+    "renewEvery": 300
+  },
+  {
+    "type": "signInAgain"
+  },
+  {
+    "type": "noLongerAllowed",
+    "error": "you are blocked on this server"
   }
 ]
 ```

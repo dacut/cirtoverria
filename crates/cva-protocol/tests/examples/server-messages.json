@@ -21,5 +21,17 @@
     "type": "rejected",
     "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000002",
     "error": "the item is locked"
+  },
+  {
+    "type": "connection",
+    "id": "5c0f6ac6-5e0c-4c8c-9a6b-000000000003",
+    "renewEvery": 300
+  },
+  {
+    "type": "signInAgain"
+  },
+  {
+    "type": "noLongerAllowed",
+    "error": "you are blocked on this server"
   }
 ]

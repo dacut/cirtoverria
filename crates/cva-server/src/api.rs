@@ -7,6 +7,7 @@ use {
         error::ApiError,
         ids::{ProjectIds, file_name},
         item::item_info,
+        live_socket::is_own_page,
         load::{compute, design_options},
         open::OpenProject,
         preview::preview as draw_preview,
@@ -31,6 +32,11 @@ use {
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProjectQuery {
     pub(crate) project: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RenewQuery {
+    connection: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,7 +109,30 @@ pub(crate) async fn not_found() -> ApiError {
 }
 
 pub(crate) async fn method_not_allowed() -> ApiError {
-    ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "this can only be read")
+    ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "this cannot be asked for in that way")
+}
+
+/// Keeps a connection open that follows a project, for the user who sent the request. That it
+/// arrived shows that they still have a session, which the connection does not.
+pub(crate) async fn renew(
+    State(server): State<Server>,
+    query: Parameters<RenewQuery>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Result<StatusCode, ApiError> {
+    // This changes something, so no other site may ask for it with what the browser has.
+    if !is_own_page(&headers, server.https) {
+        let message = "only the server's own pages can use this";
+        return Err(ApiError::new(StatusCode::FORBIDDEN, message));
+    }
+    let connection = parameters(query)?.connection;
+    // Where nobody signs in, no connection has to be renewed, so there is none to name.
+    let user = extensions.get::<UserInfo>();
+    if user.is_some_and(|user| server.renewals.renew(&connection, user)) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "there is no such connection of yours"))
+    }
 }
 
 pub(crate) async fn session(

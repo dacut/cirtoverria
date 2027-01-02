@@ -1,6 +1,13 @@
 /** The page: a list of projects, or one of them. */
 
-import { GONE_PROJECT, ProjectClient, fetchProjects, messageOf, randomId } from "./client.ts";
+import {
+  GONE_PROJECT,
+  ProjectClient,
+  SIGN_IN_AGAIN,
+  fetchProjects,
+  messageOf,
+  randomId,
+} from "./client.ts";
 import { AnnotateDialog, LabelDialog, SymbolChooser } from "./dialogs.ts";
 import { button, element } from "./dom.ts";
 import { Editor } from "./editor.ts";
@@ -272,6 +279,7 @@ class ProjectPage {
         if (id === this.wanted) this.say(problem, () => this.client.retry());
       },
       unknown: (idsLast: boolean) => void this.findAgain(idsLast),
+      ended: (problem: string) => this.onEnded(problem),
     };
     // Where the project is stays the same when the server gives it another ID.
     this.client = new ProjectClient(project, events, authorOf(at ?? project));
@@ -438,15 +446,24 @@ class ProjectPage {
     if (retry) this.message.append(element("button", { onclick: retry }, "Try again"));
   }
 
-  private onConnection(isLive: boolean, problem: string | null) {
+  /**
+   * The page has stopped asking the server. That is said aloud as something else than a lost
+   * connection, which it can follow, and which comes back by itself.
+   */
+  private onEnded(problem: string) {
+    this.onConnection(false, problem, problem === SIGN_IN_AGAIN ? "Not signed in" : "Not allowed");
+  }
+
+  /** `ended` is what to say in place of the state if nothing is tried again. */
+  private onConnection(isLive: boolean, problem: string | null, ended: string | null = null) {
     // That the project is gone is not a connection that comes back by itself, so it is said
     // aloud as something else. Writing the same again would have it said again.
-    const state = problem === GONE_PROJECT ? "No such project" : "Not connected";
+    const state = ended ?? (problem === GONE_PROJECT ? "No such project" : "Not connected");
     const text = isLive ? "Live" : problem ? state : "Connecting";
     if (this.connection.textContent !== text) this.connection.textContent = text;
     this.connection.classList.toggle("live", isLive);
     this.connectionProblem.hidden = problem === null;
-    this.connectionProblem.textContent = problem && `${problem} Trying again.`;
+    this.connectionProblem.textContent = problem && (ended ? problem : `${problem} Trying again.`);
     if (problem && !this.info) this.say("The project is not open.");
   }
 

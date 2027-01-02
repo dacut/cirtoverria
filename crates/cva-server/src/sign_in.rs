@@ -6,7 +6,7 @@
 //! and tells the catalog who has signed in.
 
 use {
-    crate::{error::ApiError, ids::random_uuid, login_keys::LoginKeys},
+    crate::{error::ApiError, ids::random_uuid, login_keys::LoginKeys, renewal::Renewals},
     axum::{
         Json,
         extract::{Request, State},
@@ -174,6 +174,9 @@ pub(crate) struct Gate {
     groups_header: HeaderName,
     keys: LoginKeys,
     catalog: Arc<dyn Catalog>,
+
+    /// The connections that follow projects, which end for somebody who is blocked.
+    renewals: Renewals,
     sessions: Mutex<HashMap<SessionKey, Session>>,
 
     /// One for the sessions that are beginning, by what their keys hash to.
@@ -206,6 +209,7 @@ impl Gate {
     pub(crate) fn new(
         options: SignInOptions,
         catalog: Arc<dyn Catalog>,
+        renewals: Renewals,
     ) -> Result<Self, BadSignIn> {
         let SignInOptions { tokens, keys_url, token_header, secret_header, groups_header, log } =
             options;
@@ -234,6 +238,7 @@ impl Gate {
             groups_header,
             keys: LoginKeys::new(&keys_url, log.clone())?,
             catalog,
+            renewals,
             sessions: Mutex::default(),
             beginnings: [(); BEGINNINGS].map(|()| Turn::new(())),
             said: Mutex::default(),
@@ -334,6 +339,7 @@ impl Gate {
         };
         let session = self.session(identity, now).await?;
         if session.blocked {
+            self.renewals.end_all_of(&session.user.id);
             let user = User(&session.user);
             let message = format!("you are signed in as {user}, who is blocked on this server");
             return Err(failed(StatusCode::FORBIDDEN, message));

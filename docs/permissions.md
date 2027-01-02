@@ -203,6 +203,13 @@ that was open could still edit**. It can stay open for days. So:
    [longest time](#how-long-a-session-lasts), the server says "sign in again" and closes the
    connection.
 
+Without the [secret of the proxy](#groups-from-the-proxy), a token is only good until it expires.
+The connection then ends at that time too, unless a request with a newer token renewed it. So a
+proxy that renews tokens has to do so more than five minutes before they expire, or connections
+end and are made again each time. The page asks the server whether there still is a session before
+it tells anybody to sign in again: the requests may just not have arrived, and somebody can have
+signed in again in another tab.
+
 **It treats a bad token as an error, and not as nobody.** A request without a token is from
 Everyone. One with a token that is not valid means that the configuration is wrong. The server says
 so, and does not send the user to sign in again, which would not help and could go on forever.
@@ -270,12 +277,20 @@ the issuer, the audience, where the keys are, and what the points above can be s
 - **`/api/session` says who is signed in,** whether their groups are known, and when they have to
   sign in again, so that the page can say so. Without the secret of the proxy, that is when the
   token expires, and not when the session ends.
+- **A connection that follows a project has to be renewed,** as
+  [above](#what-is-left-for-our-server). The server tells the page first what to renew it by, and
+  that only counts from the user who opened it, and from a page of the server. It ends a connection
+  that nothing renewed for 15 minutes, and one whose user has to sign in again, and says so before
+  it closes it.
+- **Connections of somebody who is blocked end when the server notices.** It looks when they ask
+  for something, and the page renews a connection every five minutes. It tells the page that they
+  may no longer use the server, and the page stops asking.
 
-Not built yet: [ending connections](#what-is-left-for-our-server). Who sent it is only looked at
-when a request arrives, so a connection that follows a project stays open, and can go on editing,
-after its session has ended or its user was blocked. That is not "at once, for open connections
-too", as [below](#how-long-access-lasts). Also not built is
-[who can use the server](#who-can-use-the-server).
+Not built yet: the server does not look by itself whether somebody with an open connection was
+blocked. Somebody who keeps a connection open without asking for anything has it until nothing
+renewed it for 15 minutes. That is not "at once, for open connections too", as
+[below](#how-long-access-lasts), and comes with [checking permissions](#9-order-of-work). Also not
+built is [who can use the server](#who-can-use-the-server).
 
 ### How it goes
 
@@ -1315,8 +1330,9 @@ The [protocol](protocol.md) changes in ways that old viewers cannot handle, so i
 - `project` is an opaque ID instead of a path, and file names are relative to the project.
 - Permissions are those of a project, not of the session, and can change while it is open.
 - There is a request to renew a connection, one to assume the role SystemAdministrators, and
-  messages for "sign in again" and "no longer allowed". Today, the server just drops the
-  connection, and the viewer would try again forever.
+  messages for "sign in again" and "no longer allowed". _Done in version 5,_ except for the role:
+  before, the server could only drop the connection, and the viewer would have tried again
+  forever.
 
 **Embedding.** A viewer inside another site's page gets no session, as such pages could trick users
 into clicking something. So `cookie-samesite` in oauth2-proxy is `lax`. What is embedded is seen as
@@ -1466,10 +1482,12 @@ Each part is useful on its own and can be a pull request of its own, or several.
    with tests that sign tokens of their own. [Users are in the catalog](#the-tables), and
    [the command](#the-command-on-the-server) shows and blocks them.
    [The server](#what-is-left-for-our-server) has its configuration, fetches the keys, tells who
-   sent each request, keeps them in the catalog, and only runs shared where it should. So far, this
-   is only tested with tokens and a stand-in for the login server that the tests make themselves.
-   Still to do, in this order: renewing and ending connections, the page, which cannot send anybody
-   to sign in yet, and the containers with their test.
+   sent each request, keeps them in the catalog, and only runs shared where it should.
+   [Connections have to be renewed](#what-is-left-for-our-server), and end with their sessions. The
+   page renews them, and stops when somebody has to sign in or may no longer use the server. So
+   far, this is only tested with tokens and a stand-in for the login server that the tests make
+   themselves. Still to do, in this order: the page, which only says that somebody has to sign in
+   and cannot send them there yet, and the containers with their test.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And

@@ -13,10 +13,12 @@
 //! | `GET /api/symbols` | `project`, `search` | A list of [`SymbolInfo`] |
 //! | `GET /api/preview` | `project`, `item` | A scene |
 //! | `GET /api/live` | `project` | A WebSocket |
+//! | `POST /api/renew` | `connection` | Nothing, with the status 204 |
 //!
 //! `project` is a [`ProjectEntry::id`], `drawing` a [`DrawingInfo::id`], and `item` the UUID of
 //! something on a sheet. The [`Position`] of a scene is in the headers [`INSTANCE_HEADER`] and
-//! [`REVISION_HEADER`]. Errors have a status other than 200 and an [`ErrorInfo`].
+//! [`REVISION_HEADER`]. `connection` is the ID of a [`ServerMessage::Connection`]. Errors have
+//! another status than these, and an [`ErrorInfo`].
 //!
 //! A project is only known by its ID, which says nothing about where it is. If the server does not
 //! know an ID, the status is 404. A server without a catalog only keeps IDs until it stops, so a
@@ -86,7 +88,7 @@ use {
 };
 
 /// The version of the protocol. Viewers only work with servers of the same version.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The header with the [instance](Position::instance) of a scene.
 pub const INSTANCE_HEADER: &str = "cirtoverria-instance";
@@ -646,6 +648,30 @@ pub enum ServerMessage {
         /// The ID of the command.
         id: String,
 
+        /// The reason, for people.
+        error: String,
+    },
+
+    /// The first message on a server where users sign in. The connection only lasts if the
+    /// viewer renews it, with a request for `/api/renew` that names it. That request shows that
+    /// the user still has a session, which the connection alone does not.
+    Connection {
+        /// What the connection is renewed by. Whoever knows it can keep it open.
+        id: String,
+
+        /// How many seconds to let pass between two such requests, and before the first. The
+        /// server waits some time longer before it ends the connection.
+        renew_every: u64,
+    },
+
+    /// The session of the user has ended, or the connection was not renewed in time. The server
+    /// closes the connection after this. Whether the user has to sign in shows when the viewer
+    /// next asks for something: the status is 401 then.
+    SignInAgain,
+
+    /// The user may no longer use this. The server closes the connection after this, and the
+    /// viewer must not connect again by itself.
+    NoLongerAllowed {
         /// The reason, for people.
         error: String,
     },

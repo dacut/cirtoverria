@@ -577,6 +577,25 @@ test("a project that is gone is not taken for another where IDs last", async () 
   expectNoErrors();
 });
 
+test("somebody who has to sign in is told so, and not that the page tries again", async () => {
+  await open();
+  await page.locator(".connection.live").waitFor();
+  // The servers of these tests have nobody sign in. So this answers as one that does, once a
+  // session has ended.
+  await page.route("**/api/session", (route) =>
+    route.fulfill({ status: 401, json: { error: "sign in to use this server" } }),
+  );
+  await loseServer();
+  await page.getByText(/^You are not signed in, or your session has ended\./).waitFor();
+  assert.doesNotMatch((await page.locator(".notices").textContent()) ?? "", /Trying again/);
+  // It is said aloud as something else than a lost connection, and not only shown.
+  assert.match(await page.locator("body").ariaSnapshot(), /status: Not signed in/);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await returnServer();
+  errors = errors.filter((error) => !/status of 401/.test(error));
+  expectNoErrors();
+});
+
 test("an address that only says where a project is opens what is there, also where IDs last", async () => {
   await sayThatIdsLast();
   await page.goto(`${address}/?${new URLSearchParams({ at: PROJECT })}`);
