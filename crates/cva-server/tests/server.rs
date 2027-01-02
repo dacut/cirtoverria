@@ -159,6 +159,10 @@ async fn errors() {
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     let error: ErrorInfo = serde_json::from_slice(&body(response).await).unwrap();
     assert!(!error.error.is_empty());
+    // Nothing has to be renewed where nobody signs in, so there is no connection to name.
+    let renew = Request::post("/api/renew?connection=x").header("host", "localhost");
+    let response = server.clone().oneshot(renew.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     // Other names could be those of a page that wants to read the projects.
     for (host, status) in [

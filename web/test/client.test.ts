@@ -5,6 +5,7 @@ import {
   GONE_PROJECT,
   type Network,
   ProjectClient,
+  SIGN_IN_AGAIN,
   UNKNOWN_PROJECT,
   fetchProjects,
   randomId,
@@ -100,12 +101,21 @@ class FakeServer implements Network {
   sceneError: string | null = null;
   /** What it says about which revision a scene is of. */
   position = () => headersOf(INSTANCE, this.revision);
+  /** What it answers to somebody who renews a connection. */
+  renewStatus = 204;
   readonly requests: string[] = [];
+  /** What was asked for with something else than `GET`. */
+  readonly changes: string[] = [];
   readonly sockets: FakeSocket[] = [];
 
-  async fetch(path: string): Promise<Response> {
+  async fetch(path: string, method = "GET"): Promise<Response> {
     this.requests.push(path);
+    if (method !== "GET") this.changes.push(`${method} ${path}`);
     if (this.isDown) throw new TypeError("fetch failed");
+    if (path.startsWith("/api/renew")) {
+      if (this.renewStatus === 204) return new Response(null, { status: 204 });
+      return Response.json({ error: "no" }, { status: this.renewStatus });
+    }
     if (path === "/api/session") {
       if (this.sessionStatus !== 200) {
         return Response.json({ error: "there is nothing here" }, { status: this.sessionStatus });
@@ -188,6 +198,8 @@ interface Seen {
   drawings: [string, Scene | null][];
   connections: [boolean, string | null][];
   problems: string[];
+  /** Why the server is no longer asked, each time that this was said. */
+  ended: string[];
 }
 
 function start(context: TestContext, server: FakeServer) {
@@ -199,6 +211,7 @@ function start(context: TestContext, server: FakeServer) {
     drawings: [],
     connections: [],
     problems: [],
+    ended: [],
   };
   const events = {
     permissions: (permissions: readonly string[]) => assert.deepEqual(permissions, ["view"]),
@@ -211,6 +224,7 @@ function start(context: TestContext, server: FakeServer) {
       seen.unknown++;
       seen.idsLast = idsLast;
     },
+    ended: (problem: string) => void seen.ended.push(problem),
   };
   const client = new ProjectClient(PROJECT, events, "me", server);
   // A test that fails may leave it busy.
@@ -832,6 +846,130 @@ test("commands are answered, and sent again with another connection", async (con
   await settle();
   const closed = "The project was closed.";
   assert.deepEqual(results.slice(2), ["third done", `fourth: ${closed}`, `fifth: ${closed}`]);
+});
+
+test("a connection is renewed where it has to be, for as long as it is open", async (context) => {
+  const server = new FakeServer();
+  start(context, server);
+  await settle();
+  server.socket.open();
+  // Nothing has to be renewed where nobody signs in.
+  context.mock.timers.tick(600_000);
+  await settle();
+  assert.deepEqual(server.changes, []);
+
+  server.socket.tell({ type: "connection", id: "one", renewEvery: 300 });
+  context.mock.timers.tick(299_000);
+  await settle();
+  assert.deepEqual(server.changes, []);
+  const renewal = "POST /api/renew?connection=one";
+  for (const times of [1, 2]) {
+    context.mock.timers.tick(300_000);
+    await settle();
+    assert.deepEqual(server.changes, Array(times).fill(renewal));
+  }
+
+  // That one failed says nothing about the next.
+  for (const status of [404, 503]) {
+    server.renewStatus = status;
+    context.mock.timers.tick(300_000);
+    await settle();
+  }
+  server.isDown = true;
+  context.mock.timers.tick(300_000);
+  await settle();
+  assert.equal(server.changes.length, 5);
+  assert.equal(server.sockets.length, 1);
+  assert.equal(server.socket.readyState, 1);
+
+  server.isDown = false;
+  server.socket.close();
+  context.mock.timers.tick(1_000);
+  await settle();
+  server.socket.open();
+  context.mock.timers.tick(600_000);
+  await settle();
+  // The connection that it was for is gone.
+  assert.equal(server.changes.length, 5);
+});
+
+test("the server is not asked again once somebody has to sign in", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  await settle();
+  server.socket.open();
+  server.socket.tell({ type: "connection", id: "one", renewEvery: 300 });
+  let failure = "";
+  client.run({ type: "undo" }).catch((error: Error) => (failure = error.message));
+
+  // The connection ended, but not the session: what renews it may not have arrived.
+  server.socket.tell({ type: "signInAgain" });
+  assert.equal(server.sockets[0]?.readyState, 3);
+  context.mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.sockets.length, 2);
+  server.socket.open();
+  assert.deepEqual(seen.ended, []);
+  assert.deepEqual(seen.connections.at(-1), [true, null]);
+
+  // This time the session is over too.
+  server.socket.tell({ type: "connection", id: "two", renewEvery: 300 });
+  server.sessionStatus = 401;
+  server.socket.tell({ type: "signInAgain" });
+  context.mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual(seen.ended, [SIGN_IN_AGAIN]);
+  assert.equal(failure, SIGN_IN_AGAIN);
+  const asked = server.requests.length;
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.equal(server.requests.length, asked);
+  assert.equal(server.sockets.length, 2);
+  await assert.rejects(client.run({ type: "undo" }), { message: SIGN_IN_AGAIN });
+});
+
+test("a renewal that is refused for want of a session ends it all", async (context) => {
+  const server = new FakeServer();
+  const { seen } = start(context, server);
+  await settle();
+  server.socket.open();
+  server.socket.tell({ type: "connection", id: "one", renewEvery: 300 });
+  server.renewStatus = 401;
+  context.mock.timers.tick(300_000);
+  await settle();
+  assert.deepEqual(seen.ended, [SIGN_IN_AGAIN]);
+  assert.equal(server.socket.readyState, 3);
+  const asked = server.requests.length;
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.equal(server.requests.length, asked);
+});
+
+test("somebody who may no longer use the server does not go on asking", async (context) => {
+  const server = new FakeServer();
+  const { seen } = start(context, server);
+  await settle();
+  server.socket.open();
+  server.socket.tell({ type: "noLongerAllowed", error: "you are blocked" });
+  assert.deepEqual(seen.ended, ["you are blocked"]);
+  assert.equal(server.socket.readyState, 3);
+  const asked = server.requests.length;
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.equal(server.requests.length, asked);
+  assert.equal(server.sockets.length, 1);
+});
+
+test("nor does somebody who is refused from the start", async (context) => {
+  const server = new FakeServer();
+  server.sessionStatus = 403;
+  const { seen } = start(context, server);
+  await settle();
+  assert.deepEqual(seen.ended, ["there is nothing here"]);
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.deepEqual(server.requests, ["/api/session"]);
+  assert.equal(server.sockets.length, 0);
 });
 
 test("details of items are there, or not", async (context) => {

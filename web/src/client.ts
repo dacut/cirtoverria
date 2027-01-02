@@ -43,6 +43,13 @@ export const UNKNOWN_PROJECT =
 /** What to say if it has none, and its IDs last. */
 export const GONE_PROJECT = "The server has no such project. It may have been deleted.";
 
+/**
+ * What to say if the server does not know who is asking. The page cannot send anybody to sign in
+ * yet.
+ */
+export const SIGN_IN_AGAIN =
+  "You are not signed in, or your session has ended. Sign in, and then load this page again.";
+
 /** How many drawings to keep, so that they are shown at once when the user goes back. */
 const KEPT_DRAWINGS = 8;
 
@@ -59,12 +66,13 @@ export class ServerError extends Error {
 
 /** The parts of the browser that this needs, which tests replace. */
 export interface Network {
-  fetch(path: string): Promise<Response>;
+  /** With `GET`, unless `method` says otherwise. */
+  fetch(path: string, method?: string): Promise<Response>;
   connect(path: string): WebSocket;
 }
 
 const BROWSER: Network = {
-  fetch: (path) => fetch(path),
+  fetch: (path, method = "GET") => fetch(path, { method }),
   connect(path) {
     const url = new URL(path, location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -72,9 +80,14 @@ const BROWSER: Network = {
   },
 };
 
-async function request(network: Network, path: string, parameters: Record<string, string> = {}) {
+async function request(
+  network: Network,
+  path: string,
+  parameters: Record<string, string> = {},
+  method?: string,
+) {
   const query = new URLSearchParams(parameters).toString();
-  const response = await network.fetch(query ? `${path}?${query}` : path);
+  const response = await network.fetch(query ? `${path}?${query}` : path, method);
   if (response.ok) return response;
   const info = (await response.json().catch(() => null)) as ErrorInfo | null;
   throw new ServerError(response.status, info?.error ?? `The server answered ${response.status}.`);
@@ -156,6 +169,12 @@ export interface ProjectEvents {
    * the ID is gone then, and whatever is where it was is another one.
    */
   unknown(idsLast: boolean): void;
+
+  /**
+   * The server is not asked any more, as it would refuse until the user does something: they have
+   * to sign in, or may no longer use it. Nothing comes after this.
+   */
+  ended(problem: string): void;
 }
 
 /** A command without an answer. */
@@ -197,7 +216,11 @@ export class ProjectClient {
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private signs: ReturnType<typeof setInterval> | undefined;
+  /** Renews the connection, where it ends otherwise. */
+  private renewals: ReturnType<typeof setInterval> | undefined;
   private isClosed = false;
+  /** Why, once it is. */
+  private whyClosed = "The project was closed.";
 
   /** Counts requests for drawings, as only the answer to the last one is of interest. */
   private request = 0;
@@ -264,7 +287,7 @@ export class ProjectClient {
     const id = randomId();
     const message = { type: "command", id, author: this.author, command } as const;
     return new Promise((resolve, reject) => {
-      if (this.isClosed) return reject(new Error("The project was closed."));
+      if (this.isClosed) return reject(new Error(this.whyClosed));
       this.pending.set(id, { message, resolve, reject });
       this.send(message);
     });
@@ -312,12 +335,21 @@ export class ProjectClient {
 
   close() {
     this.isClosed = true;
-    for (const { reject } of this.pending.values()) reject(new Error("The project was closed."));
+    for (const { reject } of this.pending.values()) reject(new Error(this.whyClosed));
     this.pending.clear();
     this.request++;
     clearTimeout(this.timer);
     clearInterval(this.signs);
+    clearInterval(this.renewals);
     this.socket?.close();
+  }
+
+  /** Stops for good, as the server would refuse until the user does something about it. */
+  private end(problem: string) {
+    if (this.isClosed) return;
+    this.whyClosed = problem;
+    this.close();
+    this.events.ended(problem);
   }
 
   private async connect() {
@@ -333,6 +365,10 @@ export class ProjectClient {
       this.showInfo(info);
     } catch (error) {
       if (isOutdated()) return;
+      // To ask again changes nothing about who is asking, or what they may do.
+      const status = error instanceof ServerError ? error.status : 0;
+      if (status === 401) return this.end(SIGN_IN_AGAIN);
+      if (status === 403) return this.end(messageOf(error));
       // A server without a catalog only knows the ID until it stops. The project can also be gone
       // for now, and then the ID is good again once it is back, so the server is asked again.
       // Only the answer about the project says this: 404 for the session is from something on
@@ -372,6 +408,7 @@ export class ProjectClient {
       this.refused = -1;
       this.useless = 0;
       clearInterval(this.signs);
+      clearInterval(this.renewals);
       this.connectLater("The connection to the server was lost.");
     };
   }
@@ -425,6 +462,32 @@ export class ProjectClient {
         this.pending.get(message.id)?.reject(new Error(message.error));
         this.pending.delete(message.id);
         return;
+      case "connection":
+        clearInterval(this.renewals);
+        this.renewals = setInterval(() => void this.renew(message.id), message.renewEvery * 1000);
+        return;
+      case "signInAgain":
+        // Whether that is so shows when the server is asked again. It also says this when what
+        // renews the connection did not arrive, and there can be another session by now.
+        this.socket?.close();
+        return;
+      case "noLongerAllowed":
+        this.end(message.error);
+        return;
+    }
+  }
+
+  /**
+   * Shows the server that there still is a session, which a connection does not: what is on the
+   * way to the server only looks at who somebody is when it opens.
+   */
+  private async renew(connection: string) {
+    try {
+      await request(this.network, "/api/renew", { connection }, "POST");
+    } catch (error) {
+      // Anything else than this can be over the next time, and the server closes a connection
+      // that it no longer knows.
+      if (error instanceof ServerError && error.status === 401) this.end(SIGN_IN_AGAIN);
     }
   }
 

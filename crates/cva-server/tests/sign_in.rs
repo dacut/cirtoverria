@@ -18,9 +18,10 @@ use {
     base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
     cva_catalog::{Catalog as _, ItemId, ItemKind, MemoryCatalog, NewItem, User},
     cva_identity::{GroupsFrom, Options, ProxySecret},
-    cva_protocol::{ErrorInfo, ProjectEntry, SessionInfo},
+    cva_protocol::{ErrorInfo, ProjectEntry, ServerMessage, SessionInfo},
     cva_server::{BadSignIn, Log, ServerOptions, SignInOptions, router_with_sign_in, tells_case},
     cva_storage::{MemoryStorage, project_directory},
+    futures_util::{SinkExt as _, StreamExt as _},
     jsonwebtoken::{Algorithm, EncodingKey, crypto::sign, jwk::Jwk},
     serde_json::{Value, json},
     std::{
@@ -33,7 +34,10 @@ use {
         time::{Duration, SystemTime},
     },
     tokio::{net::TcpListener, time},
-    tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest as _},
+    tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest as _},
+    },
     tower::ServiceExt as _,
     uuid::Uuid,
 };
@@ -194,7 +198,17 @@ impl Shared {
         token: Option<&str>,
         headers: &[(&str, &str)],
     ) -> Response<Body> {
-        let mut request = Request::get(path).header("host", "localhost");
+        self.ask_with("GET", path, token, headers).await
+    }
+
+    async fn ask_with(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Response<Body> {
+        let mut request = Request::builder().method(method).uri(path).header("host", "localhost");
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
@@ -216,6 +230,12 @@ impl Shared {
         let response = self.ask("/api/session", Some(token), headers).await;
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&body(response).await).unwrap()
+    }
+
+    /// The status of the answer to a page that renews the connection that the server calls this.
+    async fn renew(&self, token: Option<&str>, connection: &str, headers: &[(&str, &str)]) -> u16 {
+        let path = format!("/api/renew?connection={connection}");
+        self.ask_with("POST", &path, token, headers).await.status().as_u16()
     }
 
     async fn users(&self) -> Vec<User> {
@@ -520,6 +540,171 @@ async fn somebody_who_is_blocked_is_refused() {
     shared.catalog.set_blocked(id, None).await.unwrap();
     wait().await;
     assert_eq!(shared.status(Some(&token), &[]).await.0, 200);
+}
+
+/// A token for a session that began a minute ago, and that is good for as long as the session.
+fn token_of(login: &Signer, subject: &str) -> String {
+    login.token(&claims(subject, 60, json!({ "exp": now() + 8 * HOUR })))
+}
+
+/// Follows the project as a page of whoever has this token. Gives the connection, what the server
+/// calls it, and how often it wants it renewed.
+async fn follow(address: &str, token: &str) -> (Socket, String, Duration) {
+    let mut request =
+        format!("ws://{address}/api/live?project={DEMO}").into_client_request().unwrap();
+    request.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let ServerMessage::Connection { id, renew_every } = receive_message(&mut socket).await else {
+        panic!("the first message says how to renew the connection");
+    };
+    assert!(matches!(receive_message(&mut socket).await, ServerMessage::Project(_)));
+    // The server also looks at once whether the page is there.
+    assert_eq!(next(&mut socket).await, None);
+    (socket, id, Duration::from_secs(renew_every))
+}
+
+/// Lets this much time pass for the server, but not for the clock that it checks tokens with.
+async fn pass(duration: Duration) {
+    time::pause();
+    time::advance(duration).await;
+    time::resume();
+}
+
+/// What the server says next on a connection. `None` if that is only that it looks whether the
+/// page is still there, which it does when some time has passed. The page answers that.
+async fn next(socket: &mut Socket) -> Option<ServerMessage> {
+    let message = time::timeout(LONG, socket.next()).await.expect("a message in time");
+    match message.unwrap().unwrap() {
+        Message::Ping(_) => {
+            socket.flush().await.unwrap();
+            None
+        }
+        Message::Text(text) => Some(serde_json::from_str(&text).unwrap()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A connection lasts for as long as its page shows that there still is a session, with requests
+/// of the user that it belongs to. What is on the way to the server only looks at who somebody is
+/// when a connection opens.
+#[tokio::test]
+async fn a_connection_ends_unless_it_is_renewed() {
+    let login = Signer::new("a");
+    let keys = KeyServer::start(&[&login]).await;
+    let shared = Shared::new(&keys.url, |_| {});
+    shared.add_project().await;
+    let address = listen(shared.router.clone()).await;
+    let (ada, grace) = (token_of(&login, "ada"), token_of(&login, "grace"));
+
+    let (mut socket, connection, every) = follow(&address, &ada).await;
+    let renewed = 6;
+    for _ in 0..renewed {
+        pass(every).await;
+        assert_eq!(next(&mut socket).await, None);
+        assert_eq!(shared.renew(Some(&ada), &connection, &[]).await, 204);
+    }
+
+    // Only a request of its user counts, from a page of the server, that can change something.
+    let (other, hers, _) = follow(&address, &grace).await;
+    assert_eq!(shared.renew(Some(&grace), &hers, &[]).await, 204);
+    assert_eq!(shared.renew(Some(&grace), &connection, &[]).await, 404);
+    assert_eq!(shared.renew(Some(&ada), &hers, &[]).await, 404);
+    assert_eq!(shared.renew(Some(&ada), "none", &[]).await, 404);
+    assert_eq!(shared.renew(None, &connection, &[]).await, 401);
+    let elsewhere = [("origin", "https://other.example")];
+    assert_eq!(shared.renew(Some(&ada), &connection, &elsewhere).await, 403);
+    let path = format!("/api/renew?connection={connection}");
+    assert_eq!(shared.ask(&path, Some(&ada), &[]).await.status(), 405);
+    assert_eq!(shared.ask_with("POST", "/api/renew", Some(&ada), &[]).await.status(), 400);
+
+    // Nobody renews it any more. A request or two can get lost, but then the connection ends
+    // sooner than it lasted above, and the server says why first.
+    let mut lost = 0;
+    let last = loop {
+        pass(every).await;
+        match next(&mut socket).await {
+            None => lost += 1,
+            Some(message) => break message,
+        }
+        assert!(lost < renewed, "it only lasted this long when it was renewed");
+    };
+    assert!(lost >= 2, "{lost}");
+    assert_eq!(last, ServerMessage::SignInAgain);
+    // Nothing can renew it from then on.
+    assert_eq!(shared.renew(Some(&ada), &connection, &[]).await, 404);
+    assert!(matches!(receive(&mut socket).await, Message::Close(_)));
+
+    // Nor one that its page closed, once the server has noticed.
+    drop(other);
+    let forgotten = async {
+        while shared.renew(Some(&grace), &hers, &[]).await != 404 {
+            time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    time::timeout(LONG, forgotten).await.expect("no such connection after it closed");
+}
+
+/// A connection ends when the session of its user does, also when it would not have to be
+/// renewed yet. A request with a newer token shows that there is a newer session.
+#[tokio::test]
+async fn a_connection_ends_with_its_session() {
+    let login = Signer::new("a");
+    let keys = KeyServer::start(&[&login]).await;
+    let shared = Shared::new(&keys.url, |_| {});
+    shared.add_project().await;
+    let address = listen(shared.router.clone()).await;
+
+    // The session ends after the page would renew a connection for the first time, and before
+    // the second. A connection lasts longer than that when nothing renews it, as the test above
+    // shows.
+    let (_, _, every) = follow(&address, &token_of(&login, "ada")).await;
+    let left = every.as_secs() * 3 / 2;
+    let old = login.token(&claims("ada", 8 * HOUR - left, json!({ "exp": now() + HOUR })));
+    let (mut renewed, connection, _) = follow(&address, &old).await;
+    let (mut other, ..) = follow(&address, &old).await;
+    // She signed in again since, which only one of the pages shows the server.
+    assert_eq!(shared.renew(Some(&token_of(&login, "ada")), &connection, &[]).await, 204);
+
+    pass(every).await;
+    assert_eq!(next(&mut renewed).await, None);
+    assert_eq!(next(&mut other).await, None);
+    pass(every).await;
+    assert_eq!(next(&mut renewed).await, None);
+    assert_eq!(next(&mut other).await, Some(ServerMessage::SignInAgain));
+    assert!(matches!(receive(&mut other).await, Message::Close(_)));
+}
+
+/// Somebody who is blocked loses the connections that they have, once the server notices, and
+/// nobody else does.
+#[tokio::test]
+async fn connections_of_somebody_who_is_blocked_end() {
+    let login = Signer::new("a");
+    let keys = KeyServer::start(&[&login]).await;
+    let shared = Shared::new(&keys.url, |_| {});
+    shared.add_project().await;
+    let address = listen(shared.router.clone()).await;
+    let (ada, grace) = (token_of(&login, "ada"), token_of(&login, "grace"));
+    let (mut first, connection, every) = follow(&address, &ada).await;
+    let (mut second, ..) = follow(&address, &ada).await;
+    let (mut other, hers, _) = follow(&address, &grace).await;
+
+    let users = shared.users().await;
+    let id = users.iter().find(|user| user.identities[0].subject == "ada").unwrap().id;
+    shared.catalog.set_blocked(id, Some(SystemTime::now())).await.unwrap();
+    // The server does not ask the catalog about somebody each time.
+    pass(Duration::from_secs(10)).await;
+    assert_eq!(shared.renew(Some(&ada), &connection, &[]).await, 403);
+    for socket in [&mut first, &mut second] {
+        let ServerMessage::NoLongerAllowed { error } = receive_message(socket).await else {
+            panic!("the server says why the connection ends");
+        };
+        assert!(!error.is_empty());
+        assert!(matches!(receive(socket).await, Message::Close(_)));
+    }
+
+    assert_eq!(shared.renew(Some(&grace), &hers, &[]).await, 204);
+    pass(every).await;
+    assert_eq!(next(&mut other).await, None);
 }
 
 /// Groups from the proxy are only believed with its secret. Without, nobody said which groups

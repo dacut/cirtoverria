@@ -272,6 +272,7 @@ class ProjectPage {
         if (id === this.wanted) this.say(problem, () => this.client.retry());
       },
       unknown: (idsLast: boolean) => void this.findAgain(idsLast),
+      ended: (problem: string) => this.onConnection(false, problem, false),
     };
     // Where the project is stays the same when the server gives it another ID.
     this.client = new ProjectClient(project, events, authorOf(at ?? project));
@@ -438,7 +439,7 @@ class ProjectPage {
     if (retry) this.message.append(element("button", { onclick: retry }, "Try again"));
   }
 
-  private onConnection(isLive: boolean, problem: string | null) {
+  private onConnection(isLive: boolean, problem: string | null, triesAgain = true) {
     // That the project is gone is not a connection that comes back by itself, so it is said
     // aloud as something else. Writing the same again would have it said again.
     const state = problem === GONE_PROJECT ? "No such project" : "Not connected";
@@ -446,7 +447,8 @@ class ProjectPage {
     if (this.connection.textContent !== text) this.connection.textContent = text;
     this.connection.classList.toggle("live", isLive);
     this.connectionProblem.hidden = problem === null;
-    this.connectionProblem.textContent = problem && `${problem} Trying again.`;
+    this.connectionProblem.textContent =
+      problem && (triesAgain ? `${problem} Trying again.` : problem);
     if (problem && !this.info) this.say("The project is not open.");
   }
 

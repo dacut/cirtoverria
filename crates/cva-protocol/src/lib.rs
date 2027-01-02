@@ -86,7 +86,7 @@ use {
 };
 
 /// The version of the protocol. Viewers only work with servers of the same version.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The header with the [instance](Position::instance) of a scene.
 pub const INSTANCE_HEADER: &str = "cirtoverria-instance";
@@ -646,6 +646,30 @@ pub enum ServerMessage {
         /// The ID of the command.
         id: String,
 
+        /// The reason, for people.
+        error: String,
+    },
+
+    /// The first message on a server where users sign in. The connection only lasts if the
+    /// viewer renews it, with a request for `/api/renew` that names it. That request shows that
+    /// the user still has a session, which the connection alone does not.
+    Connection {
+        /// What the connection is renewed by. Whoever knows it can keep it open.
+        id: String,
+
+        /// How many seconds to let pass between two such requests, and before the first. The
+        /// server waits some time longer before it ends the connection.
+        renew_every: u64,
+    },
+
+    /// The session of the user has ended, or the connection was not renewed in time. The server
+    /// closes the connection after this. The viewer must not connect again by itself: the user
+    /// has to sign in first.
+    SignInAgain,
+
+    /// The user may no longer use this. The server closes the connection after this, and the
+    /// viewer must not connect again by itself.
+    NoLongerAllowed {
         /// The reason, for people.
         error: String,
     },

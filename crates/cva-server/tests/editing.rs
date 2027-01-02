@@ -186,6 +186,8 @@ impl Client {
             ServerMessage::Gone { drawing } => panic!("{drawing} is gone"),
             ServerMessage::Done { id, revision } => (id, Ok(revision)),
             ServerMessage::Rejected { id, error } => (id, Err(error)),
+            // Nobody signs in here.
+            other => panic!("{other:?}"),
         };
         let place = self.unanswered.iter().position(|(sent, _)| *sent == id);
         self.unanswered.remove(place.expect("an answer to something"));

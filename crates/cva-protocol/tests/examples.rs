@@ -172,6 +172,9 @@ fn messages() {
         ServerMessage::Gone { drawing },
         ServerMessage::Done { id: uuid(1), revision: 8 },
         ServerMessage::Rejected { id: uuid(2), error: "the item is locked".to_owned() },
+        ServerMessage::Connection { id: uuid(3), renew_every: 300 },
+        ServerMessage::SignInAgain,
+        ServerMessage::NoLongerAllowed { error: "you are blocked on this server".to_owned() },
     ];
     check(&server.to_vec(), include_str!("examples/server-messages.json"));
 }

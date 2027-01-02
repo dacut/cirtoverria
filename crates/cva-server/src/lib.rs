@@ -36,8 +36,13 @@
 //! **The grants of the catalog are not looked at yet.** Whoever is signed in sees every project,
 //! and can edit them all if anybody can.
 //!
-//! **Who sent it is only looked at when a request arrives.** So a connection that follows a
-//! project stays open, and can go on editing, when its session has ended or its user was blocked.
+//! **A connection that follows a project has to be renewed** there, as the proxy only looks at
+//! who somebody is when it opens. The viewer is told what to renew it by, and does so with an
+//! ordinary request every five minutes, which only arrives if the proxy still has a session for
+//! the user. The server ends a connection that was not renewed for 15 minutes, or whose user has
+//! to sign in again, and says so first. It also ends those of somebody who is blocked, once it
+//! notices: when they next ask for something, as a viewer does with each renewal. It does not
+//! look by itself yet.
 //!
 //! # Editing
 //!
@@ -99,6 +104,7 @@ mod open;
 mod preview;
 mod project_storage;
 mod recovery;
+mod renewal;
 #[cfg(feature = "sign-in")]
 mod shared;
 #[cfg(feature = "sign-in")]
@@ -109,13 +115,13 @@ mod task;
 use {
     crate::{
         connection::serve_connections, ids::ProjectIds, known::Known, listing::Listing,
-        open::Projects, symbols::Symbols,
+        open::Projects, renewal::Renewals, symbols::Symbols,
     },
     axum::{
         Router,
         http::{HeaderName, HeaderValue, header},
         middleware,
-        routing::{any, get},
+        routing::{any, get, post},
     },
     cva_catalog::Catalog,
     cva_kicad_project::DesignLimits,
@@ -304,6 +310,9 @@ struct Server {
 
     /// One for each byte that commands can still have.
     command_room: Arc<Semaphore>,
+
+    /// The connections that their viewers have to renew, which are those of users who signed in.
+    renewals: Renewals,
 }
 
 /// Serves the projects in `storage` to all who connect, for as long as this is polled.
@@ -386,10 +395,11 @@ pub fn router_with_sign_in(
     sign_in: SignInOptions,
 ) -> Result<Router, BadSignIn> {
     options.share_files = false;
-    let gate = Arc::new(sign_in::Gate::new(sign_in, catalog.clone())?);
+    let renewals = Renewals::default();
+    let gate = Arc::new(sign_in::Gate::new(sign_in, catalog.clone(), renewals.clone())?);
     let prepared = gate.clone();
     tokio::spawn(async move { prepared.prepare().await });
-    Ok(router_for(storage, options, Known::Cataloged(catalog), Some(gate)))
+    Ok(router_for(storage, options, Known::Cataloged(catalog), Some((gate, renewals))))
 }
 
 /// Lets only those requests through to `api` that `gate` knows the sender of, whatever `api`
@@ -409,7 +419,7 @@ fn router_for(
     storage: Arc<dyn Storage>,
     options: ServerOptions,
     known: Known,
-    gate: Option<Gate>,
+    gate: Option<(Gate, Renewals)>,
 ) -> Router {
     let hosts = options.hosts.clone().into();
     let web = options.web.clone();
@@ -425,6 +435,8 @@ fn router_for(
         tokio::spawn(async move { symbols.prepare().await });
     }
     let projects = Projects::new(storage, options, known);
+    let (gate, renewals) = gate.unzip();
+    let renewals = renewals.unwrap_or_default();
     let server = Server {
         listing,
         projects,
@@ -436,6 +448,7 @@ fn router_for(
         ids_last,
         viewers,
         command_room,
+        renewals,
     };
     let same_origin = HeaderName::from_static("cross-origin-resource-policy");
     let header =
@@ -449,6 +462,7 @@ fn router_for(
         .route("/api/symbols", get(api::symbols))
         .route("/api/preview", get(api::preview))
         .route("/api/live", get(live_socket::live))
+        .route("/api/renew", post(api::renew))
         .route("/api/{*path}", any(api::not_found))
         .method_not_allowed_fallback(api::method_not_allowed);
     // This is all that there is under `/api`. The page, which comes after this, is for everybody,

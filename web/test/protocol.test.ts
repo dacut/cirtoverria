@@ -107,6 +107,9 @@ test("messages are as the types say", () => {
     { type: "gone", drawing: sheet },
     { type: "done", id: uuid(1), revision: 8 },
     { type: "rejected", id: uuid(2), error: "the item is locked" },
+    { type: "connection", id: uuid(3), renewEvery: 300 },
+    { type: "signInAgain" },
+    { type: "noLongerAllowed", error: "you are blocked on this server" },
   ];
   assert.deepEqual(example("server-messages"), server);
 });
