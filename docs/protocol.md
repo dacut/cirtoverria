@@ -855,9 +855,16 @@ Schematics are written in the format of the newest KiCad that the server knows. 
 KiCad 7 or before, the first edit changes all of its files, so all of them are in `unsaved`. If one
 of these cannot be written, those after it are not tried. The files are in an order in which no bus
 aliases or references of symbols are lost then, even if the rest is discarded (unless two root
-schematics are sheets of each other). But as long as the root is not saved, `discard` brings back
-the references, values, and footprints that it has for the symbols in all sheets, also in those that
-were saved.
+schematics are sheets of each other). Embedded fonts and files are written to the root, as KiCad
+does, but also stay in the sheets that had them, so they are not lost either. But as long as the
+root is not saved, `discard` brings back the references, values, and footprints that it has for the
+symbols in all sheets, also in those that were saved.
+
+The files of such a project only count as saved once all of them are, since things have moved
+between them. Those that were written stay in `unsaved` until then, and are written again with the
+rest. If somebody else changes one of them in the meantime, it is in `conflicts` like any other.
+What had moved to that file is then only in the changes that are not saved, so `discard` would lose
+it.
 
 ### `discard`
 

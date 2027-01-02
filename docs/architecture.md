@@ -166,7 +166,13 @@ what is in the root matters for the others there. Bus aliases move from the sche
 project file, and references and page numbers from the root to the sheets. So the project file is
 saved first and the root last, and saving stops at the first file that cannot be written. Whatever
 was saved until then, the files in the storage still have all of this, unless two roots are sheets
-of each other.
+of each other. Embedded fonts and files go the other way, from the sheets to the first root, so they
+also stay in the sheets that had them. KiCad reads them from there as well.
+
+The files of such a project only count as saved once all of them are. Those that were written
+before saving stopped stay among the changes that are not saved, with what was written as the
+version that they started from. So if another program changes one of them before the rest is saved,
+that is a conflict too, and what had moved to that file is not lost with the next save.
 
 **Local disk.** A project stays an ordinary KiCad directory that KiCad can open. Each file is
 replaced atomically, but a crash can leave a save of several files half done; the server then still

@@ -358,6 +358,21 @@ impl Editing {
         now.is_recoverable = false;
     }
 
+    /// Takes note that a file was written, but does not count as saved yet, since others that
+    /// belong to it are not. They may need what has moved to it. So it stays among the files with
+    /// changes, and if somebody else changes it until all are saved, that is a conflict.
+    pub(crate) fn saved_in_part(&mut self, path: &str, files: &Files) {
+        let now = &mut self.now;
+        let version = files.version(path);
+        now.loaded.set(path, Ok(version.clone()));
+        if let Some(file) = now.unsaved.files.get_mut(path) {
+            file.base = version;
+        }
+        // Whatever is undone, it does not become a file without changes.
+        now.saved_states.insert(path.to_owned(), NOT_SAVED);
+        now.is_recoverable = false;
+    }
+
     /// Hands over what to write for when the server stops, unless that is there already.
     /// Afterwards, [`written`](Self::written) has to be called.
     pub(crate) fn start_writing(&mut self) -> Option<(ProjectRecovery, Unsaved)> {

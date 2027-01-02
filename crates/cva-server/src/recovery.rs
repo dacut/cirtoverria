@@ -120,7 +120,8 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EditedFile {
     /// What was stored when it was first changed since it was last saved. `None` if there was no
-    /// such file.
+    /// such file. If the file was written, but does not count as saved until others are that
+    /// belong to it, this is what was written.
     pub(crate) base: Option<Version>,
 
     /// The file as it is now.

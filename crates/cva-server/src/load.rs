@@ -183,6 +183,8 @@ pub(crate) async fn load(
         files: Files::default(),
         sizes: BTreeMap::new(),
         edited: edited.cloned(),
+        is_together: edited.is_some_and(|edited| edited.contains_key(path)),
+        stored: BTreeSet::new(),
     };
     let loaded = load_files(&mut reader, path, board).await;
     (reader.files, loaded)
@@ -200,8 +202,18 @@ struct Reader<'a> {
     /// How many bytes each of them has.
     sizes: BTreeMap<String, usize>,
 
-    /// The files that are not saved, unless what is stored is the same.
+    /// The files that are not saved. One that is stored as it would be saved, but was not when
+    /// it was edited, is no longer among them, unless they are [together](Self::is_together).
     edited: Option<EditedFiles>,
+
+    /// Whether those only count as saved once all of them are. That is so if the project file is
+    /// among them: it only has changes if the project had to be saved as a whole when it was
+    /// edited, and then things have moved between the files.
+    is_together: bool,
+
+    /// Those of them that are stored as they would be saved, but by now and not when they were
+    /// edited, if they are together.
+    stored: BTreeSet<String>,
 }
 
 type Contents = Result<Option<Vec<u8>>, FileError>;
@@ -238,13 +250,23 @@ impl Reader<'_> {
             return Ok(None);
         }
         let Some(edited) = &mut self.edited else { return Ok(None) };
-        let Some(file) = edited.get(path) else { return Ok(None) };
+        let Some(file) = edited.get_mut(path) else { return Ok(None) };
         let now = version(self.storage, path).await?;
         // Somebody else has changed it, or the server stopped after it was saved and before it
         // could take note of that.
         if now != Ok(file.base.clone()) && is_stored(self.storage, path, &file.text).await? {
-            edited.remove(path);
-            return Ok(None);
+            match &now {
+                // The others may still need what has moved to it. So if somebody changes it
+                // before they are saved, that has to be a conflict.
+                Ok(version) if self.is_together => {
+                    file.base.clone_from(version);
+                    self.stored.insert(path.to_owned());
+                }
+                _ => {
+                    edited.remove(path);
+                    return Ok(None);
+                }
+            }
         }
         self.files.0.insert(path.to_owned(), now);
         Ok(Some(if file.text.len() > self.bytes_left {
@@ -252,6 +274,22 @@ impl Reader<'_> {
         } else {
             Ok(Some(file.text.as_bytes().to_vec()))
         }))
+    }
+
+    /// Whether all files that are not saved are stored as they would be saved.
+    async fn are_all_stored(&self) -> Result<bool, ApiError> {
+        for (path, file) in self.edited.iter().flatten() {
+            if self.stored.contains(path) {
+                continue;
+            }
+            if self.storage.check(path).is_err()
+                || version(self.storage, path).await? != Ok(file.base.clone())
+                || !is_stored(self.storage, path, &file.text).await?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn read_stored(&mut self, path: &str) -> Result<Contents, ApiError> {
@@ -310,6 +348,10 @@ async fn load_files(
         // What is in it does not matter here, only whether it is stored.
         reader.read(&path).await?.ok();
     }
+    // The last of those that belong together was saved, but the server could not take note of it.
+    if !reader.stored.is_empty() && reader.are_all_stored().await? {
+        reader.edited = Some(EditedFiles::new());
+    }
 
     let can_edit = reader.edited.is_some();
     let design_options = design_options(limits);
@@ -318,7 +360,8 @@ async fn load_files(
         let mut project = loader.finish()?;
         let is_whole = project.is_saved_as_a_whole();
         if can_edit && is_whole {
-            project.normalize();
+            // Saving can stop after any of the files.
+            project.normalize_to_save_in_order();
         }
         // There is a problem for each use of a file, but they are the same.
         let mut broken = BTreeMap::new();
