@@ -32,8 +32,9 @@ struct State {
     /// When the connection ends unless it is renewed before.
     renew_by: Instant,
 
-    /// When its user has to sign in again, whatever is renewed.
-    session_ends: Instant,
+    /// When its user has to sign in again, whatever is renewed. `None` if that is later than a
+    /// time can say, as whoever runs the server can set any limit.
+    session_ends: Option<Instant>,
 
     /// What to tell the viewer before the connection is closed, if it has to end for another
     /// reason than these times.
@@ -45,7 +46,7 @@ impl State {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let left = Duration::from_secs(user.session_ends).saturating_sub(now);
         let now = Instant::now();
-        Self { renew_by: now + RENEW_WITHIN, session_ends: now + left, ended: None }
+        Self { renew_by: now + RENEW_WITHIN, session_ends: now.checked_add(left), ended: None }
     }
 }
 
@@ -124,8 +125,9 @@ impl Life {
                 return message;
             }
             // Its session is over, or nobody showed in time that there still is one.
+            let end = state.session_ends.map_or(state.renew_by, |ends| ends.min(state.renew_by));
             select! {
-                () = sleep_until(state.renew_by.min(state.session_ends)) => {
+                () = sleep_until(end) => {
                     return ServerMessage::SignInAgain;
                 }
                 changed = self.state.changed() => {

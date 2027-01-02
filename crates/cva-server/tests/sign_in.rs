@@ -605,7 +605,7 @@ async fn a_connection_ends_unless_it_is_renewed() {
     }
 
     // Only a request of its user counts, from a page of the server, that can change something.
-    let (other, hers, _) = follow(&address, &grace).await;
+    let (_other, hers, _) = follow(&address, &grace).await;
     assert_eq!(shared.renew(Some(&grace), &hers, &[]).await, 204);
     assert_eq!(shared.renew(Some(&grace), &connection, &[]).await, 404);
     assert_eq!(shared.renew(Some(&ada), &hers, &[]).await, 404);
@@ -635,6 +635,8 @@ async fn a_connection_ends_unless_it_is_renewed() {
     assert!(matches!(receive(&mut socket).await, Message::Close(_)));
 
     // Nor one that its page closed, once the server has noticed.
+    let (other, hers, _) = follow(&address, &grace).await;
+    assert_eq!(shared.renew(Some(&grace), &hers, &[]).await, 204);
     drop(other);
     let forgotten = async {
         while shared.renew(Some(&grace), &hers, &[]).await != 404 {
@@ -672,6 +674,23 @@ async fn a_connection_ends_with_its_session() {
     assert_eq!(next(&mut renewed).await, None);
     assert_eq!(next(&mut other).await, Some(ServerMessage::SignInAgain));
     assert!(matches!(receive(&mut other).await, Message::Close(_)));
+}
+
+/// Whoever runs the server can set any limit for a session, also one that no clock reaches.
+#[tokio::test]
+async fn a_session_can_be_without_an_end_in_reach() {
+    let login = Signer::new("a");
+    let keys = KeyServer::start(&[&login]).await;
+    let shared = Shared::new(&keys.url, |sign_in| sign_in.tokens.longest_session = u64::MAX);
+    shared.add_project().await;
+    let address = listen(shared.router.clone()).await;
+    let ada = login.token(&claims("ada", 60, json!({ "exp": u64::MAX })));
+    assert_eq!(shared.session(&ada, &[]).await.user.unwrap().session_ends, u64::MAX);
+
+    let (mut socket, connection, every) = follow(&address, &ada).await;
+    assert_eq!(shared.renew(Some(&ada), &connection, &[]).await, 204);
+    pass(every).await;
+    assert_eq!(next(&mut socket).await, None);
 }
 
 /// Somebody who is blocked loses the connections that they have, once the server notices, and

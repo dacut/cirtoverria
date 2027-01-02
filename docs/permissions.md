@@ -204,9 +204,11 @@ that was open could still edit**. It can stay open for days. So:
    connection.
 
 Without the [secret of the proxy](#groups-from-the-proxy), a token is only good until it expires.
-The connection then ends at that time too, unless a request with a newer token renewed it. The page
-asks the server whether there still is a session before it tells anybody to sign in again: the
-requests may just not have arrived, and somebody can have signed in again in another tab.
+The connection then ends at that time too, unless a request with a newer token renewed it. So a
+proxy that renews tokens has to do so more than five minutes before they expire, or connections
+end and are made again each time. The page asks the server whether there still is a session before
+it tells anybody to sign in again: the requests may just not have arrived, and somebody can have
+signed in again in another tab.
 
 **It treats a bad token as an error, and not as nobody.** A request without a token is from
 Everyone. One with a token that is not valid means that the configuration is wrong. The server says

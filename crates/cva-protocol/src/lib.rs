@@ -13,10 +13,12 @@
 //! | `GET /api/symbols` | `project`, `search` | A list of [`SymbolInfo`] |
 //! | `GET /api/preview` | `project`, `item` | A scene |
 //! | `GET /api/live` | `project` | A WebSocket |
+//! | `POST /api/renew` | `connection` | Nothing, with the status 204 |
 //!
 //! `project` is a [`ProjectEntry::id`], `drawing` a [`DrawingInfo::id`], and `item` the UUID of
 //! something on a sheet. The [`Position`] of a scene is in the headers [`INSTANCE_HEADER`] and
-//! [`REVISION_HEADER`]. Errors have a status other than 200 and an [`ErrorInfo`].
+//! [`REVISION_HEADER`]. `connection` is the ID of a [`ServerMessage::Connection`]. Errors have
+//! another status than these, and an [`ErrorInfo`].
 //!
 //! A project is only known by its ID, which says nothing about where it is. If the server does not
 //! know an ID, the status is 404. A server without a catalog only keeps IDs until it stops, so a
@@ -663,8 +665,8 @@ pub enum ServerMessage {
     },
 
     /// The session of the user has ended, or the connection was not renewed in time. The server
-    /// closes the connection after this. The viewer must not connect again by itself: the user
-    /// has to sign in first.
+    /// closes the connection after this. Whether the user has to sign in shows when the viewer
+    /// next asks for something: the status is 401 then.
     SignInAgain,
 
     /// The user may no longer use this. The server closes the connection after this, and the

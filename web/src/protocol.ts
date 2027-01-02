@@ -210,7 +210,10 @@ export type ServerMessage =
    * `POST /api/renew?connection=ID`, about every `renewEvery` seconds.
    */
   | { readonly type: "connection"; readonly id: string; readonly renewEvery: number }
-  /** The session of the user ended. The server closes the connection after this. */
+  /**
+   * The session of the user ended, or the connection was not renewed in time. The server closes it
+   * after this. Whether the user has to sign in shows in the status of the next request.
+   */
   | { readonly type: "signInAgain" }
   /** The user may not use the server any more. The server closes the connection after this. */
   | { readonly type: "noLongerAllowed"; readonly error: string };

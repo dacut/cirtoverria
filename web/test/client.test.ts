@@ -101,6 +101,8 @@ class FakeServer implements Network {
   sceneError: string | null = null;
   /** What it says about which revision a scene is of. */
   position = () => headersOf(INSTANCE, this.revision);
+  /** Whether it may not read the files of the project just now. */
+  isUnreadable = false;
   /** What it answers to somebody who renews a connection. */
   renewStatus = 204;
   readonly requests: string[] = [];
@@ -144,6 +146,7 @@ class FakeServer implements Network {
       if (path !== `/api/project?project=${this.id}`) {
         return Response.json({ error: "there is no such project" }, { status: 404 });
       }
+      if (this.isUnreadable) return Response.json({ error: "unreadable" }, { status: 403 });
       return Response.json(this.project);
     }
     if (this.sceneError) return Response.json({ error: this.sceneError }, { status: 503 });
@@ -970,6 +973,20 @@ test("nor does somebody who is refused from the start", async (context) => {
   await settle();
   assert.deepEqual(server.requests, ["/api/session"]);
   assert.equal(server.sockets.length, 0);
+});
+
+test("a project that the server may not read for now is asked for again", async (context) => {
+  const server = new FakeServer();
+  server.isUnreadable = true;
+  const { seen } = start(context, server);
+  await settle();
+  assert.deepEqual(seen.connections.at(-1), [false, "unreadable"]);
+  server.isUnreadable = false;
+  context.mock.timers.tick(1_000);
+  await settle();
+  server.socket.open();
+  assert.deepEqual(seen.connections.at(-1), [true, null]);
+  assert.deepEqual(seen.ended, []);
 });
 
 test("details of items are there, or not", async (context) => {

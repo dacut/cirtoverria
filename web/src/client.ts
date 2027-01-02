@@ -365,10 +365,12 @@ export class ProjectClient {
       this.showInfo(info);
     } catch (error) {
       if (isOutdated()) return;
-      // To ask again changes nothing about who is asking, or what they may do.
+      // To ask again changes nothing about who is asking. That they may not use the server only
+      // shows in what it says about itself: for a project, 403 is also for files that the server
+      // may not read, which can pass.
       const status = error instanceof ServerError ? error.status : 0;
       if (status === 401) return this.end(SIGN_IN_AGAIN);
-      if (status === 403) return this.end(messageOf(error));
+      if (status === 403 && session === null) return this.end(messageOf(error));
       // A server without a catalog only knows the ID until it stops. The project can also be gone
       // for now, and then the ID is good again once it is back, so the server is asked again.
       // Only the answer about the project says this: 404 for the session is from something on
