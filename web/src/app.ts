@@ -3,7 +3,7 @@
 import {
   GONE_PROJECT,
   ProjectClient,
-  SIGN_IN_AGAIN,
+  ServerError,
   fetchProjects,
   messageOf,
   randomId,
@@ -15,6 +15,13 @@ import type { Placeable } from "./place.ts";
 import { Properties } from "./properties.ts";
 import type { Command, DrawingInfo, Edit, ProjectInfo, SheetInfo, Turn } from "./protocol.ts";
 import type { Layer, Scene } from "./scene.ts";
+import {
+  goToSignIn,
+  onSignedIn,
+  openSignInWindow,
+  signInAddress,
+  signInWorked,
+} from "./sign-in.ts";
 import { DARK, LIGHT, Viewer } from "./viewer.ts";
 
 const TITLE = "Cirtoverria";
@@ -59,16 +66,48 @@ async function showProjects() {
       const link = element("a", { href: address(id, path) }, name, element("small", {}, path));
       return element("li", {}, link);
     });
+    signInWorked();
     main.append(
       items.length > 0
         ? element("ul", {}, ...items)
         : element("p", {}, "There are no KiCad projects in this directory."),
     );
   } catch (error) {
+    if (error instanceof ServerError && error.status === 401) {
+      // Whoever is not signed in goes there with the whole page, and comes back to it.
+      const went = goToSignIn();
+      if (went === "gone") return;
+      const link = element("a", { href: signInAddress() }, "Sign in");
+      main.append(element("p", { role: "alert" }, notSignedIn(went === "tried")), link);
+      return;
+    }
     const again = element("button", { onclick: () => void showProjects() }, "Try again");
     main.append(element("p", { role: "alert" }, messageOf(error)), again);
   }
 }
+
+/** What to say to somebody whom the server does not know, and who is not sent to sign in. */
+function notSignedIn(hasTried: boolean): string {
+  // Why they are back without a session is not known: they can also have turned back.
+  const tried =
+    " You were sent to sign in before, and the server still does not know who you are. If " +
+    "signing in does not change that, whoever runs this server has to look at it.";
+  return `You are not signed in.${hasTried ? tried : ""}`;
+}
+
+/** What to say to somebody whose session ended while the page was open. */
+const SESSION_ENDED =
+  "Your session has ended, and nothing is being saved. Sign in to go on: what you did is kept " +
+  "until then.";
+
+/** What to say if a window said that somebody signed in, and the server knows nothing of it. */
+const STILL_UNKNOWN =
+  "The server still does not know who you are. Sign in once more. If that does not change it, " +
+  "whoever runs this server has to look at it.";
+
+const NO_WINDOW =
+  "The browser did not open a window to sign in with. Allow this page to open windows, and try " +
+  "again.";
 
 class ProjectPage {
   /** The ID of the project. */
@@ -82,6 +121,10 @@ class ProjectPage {
   private readonly editor: Editor;
   private permissions: readonly string[] = [];
   private isSaving = false;
+  /** Whether somebody signs in with another window from here on, and the page stays. */
+  private staysToSignIn = false;
+  /** Whether a window said that somebody signed in, and the server has not answered since. */
+  private heardSignIn = false;
 
   private info: ProjectInfo | null = null;
   /** The drawing that the user asked for, or `null` for whatever there is. */
@@ -101,6 +144,17 @@ class ProjectPage {
   private readonly name = element("h1");
   private readonly connection = element("span", { className: "connection", role: "status" });
   private readonly connectionProblem = element("p", { hidden: true });
+  private readonly signInButton = button("Sign in", "Sign in, in another window", () =>
+    this.signIn(),
+  );
+  /** Why signing in did not work. It is said aloud, as it follows what the user did. */
+  private readonly signInProblem = element("p", { hidden: true, role: "alert" });
+  private readonly signInNotice = element(
+    "div",
+    { className: "sign-in", hidden: true },
+    this.signInButton,
+    this.signInProblem,
+  );
   private readonly projectError = element("p", { hidden: true });
   /** Why something that the user did was not possible. */
   private readonly editProblem = element("p", { hidden: true, role: "alert" });
@@ -239,6 +293,7 @@ class ProjectPage {
         "div",
         { className: "notices" },
         this.connectionProblem,
+        this.signInNotice,
         this.projectError,
         this.setAside,
         this.conflicts,
@@ -270,17 +325,30 @@ class ProjectPage {
     addEventListener("keydown", (event) => this.onKey(event));
     const events = {
       permissions: (permissions: readonly string[]) => {
+        // Only somebody whom the server knows is told this.
+        signInWorked();
+        this.hideSignIn();
         this.permissions = permissions;
       },
       project: (info: ProjectInfo) => this.onProject(info),
       drawing: (id: string, scene: Scene | null) => this.onDrawing(id, scene),
-      connection: (isLive: boolean, problem: string | null) => this.onConnection(isLive, problem),
+      connection: (isLive: boolean, problem: string | null) => {
+        // Whatever is wrong now, it is not that somebody has to sign in.
+        if (problem !== null) this.hideSignIn();
+        this.onConnection(isLive, problem);
+      },
       drawingProblem: (id: string, problem: string) => {
         if (id === this.wanted) this.say(problem, () => this.client.retry());
       },
       unknown: (idsLast: boolean) => void this.findAgain(idsLast),
-      ended: (problem: string) => this.onEnded(problem),
+      signedOut: (hadSession: boolean) => this.onSignedOut(hadSession),
+      ended: (problem: string) => {
+        this.hideSignIn();
+        this.onConnection(false, problem, "Not allowed");
+      },
     };
+    // Every window hears this, also those that wait for nothing.
+    onSignedIn(() => this.onSignedIn());
     // Where the project is stays the same when the server gives it another ID.
     this.client = new ProjectClient(project, events, authorOf(at ?? project));
   }
@@ -447,14 +515,55 @@ class ProjectPage {
   }
 
   /**
-   * The page has stopped asking the server. That is said aloud as something else than a lost
-   * connection, which it can follow, and which comes back by itself.
+   * The server does not know who is asking. Somebody who opened the page like that goes to sign
+   * in with all of it, and comes back to the same address. After that, the page stays, with what
+   * the user did, and they sign in with another window.
    */
-  private onEnded(problem: string) {
-    this.onConnection(false, problem, problem === SIGN_IN_AGAIN ? "Not signed in" : "Not allowed");
+  private onSignedOut(hadSession: boolean) {
+    // A page that stayed once stays, also if signing in with another window did not help.
+    const went = hadSession || this.staysToSignIn ? null : goToSignIn();
+    if (went === "gone") return;
+    this.staysToSignIn = true;
+    const problem = hadSession ? SESSION_ENDED : notSignedIn(went === "tried");
+    this.onConnection(false, problem, "Not signed in");
+    this.saySignInProblem(this.heardSignIn ? STILL_UNKNOWN : null);
+    this.heardSignIn = false;
+    this.signInNotice.hidden = false;
   }
 
-  /** `ended` is what to say in place of the state if nothing is tried again. */
+  private signIn() {
+    this.saySignInProblem(openSignInWindow() ? null : NO_WINDOW);
+  }
+
+  private saySignInProblem(problem: string | null) {
+    this.signInProblem.hidden = problem === null;
+    this.signInProblem.textContent = problem;
+  }
+
+  /**
+   * A window says that somebody signed in. Whether that is so shows when the server is asked, and
+   * the button stays until then.
+   */
+  private onSignedIn() {
+    if (this.signInNotice.hidden) return;
+    this.heardSignIn = true;
+    this.client.signedIn();
+  }
+
+  /** The server knows who is asking, or something else is wrong. */
+  private hideSignIn() {
+    this.heardSignIn = false;
+    if (this.signInNotice.hidden) return;
+    const hadFocus = this.signInNotice.contains(document.activeElement);
+    this.signInNotice.hidden = true;
+    // The button is gone, and the focus must not be lost with it.
+    if (hadFocus) this.viewer.focus();
+  }
+
+  /**
+   * `ended` is what to say in place of the state if nothing is tried again: that is said aloud as
+   * something else than a lost connection, which comes back by itself.
+   */
   private onConnection(isLive: boolean, problem: string | null, ended: string | null = null) {
     // That the project is gone is not a connection that comes back by itself, so it is said
     // aloud as something else. Writing the same again would have it said again.

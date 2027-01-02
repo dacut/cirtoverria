@@ -6,7 +6,7 @@ import { build } from "esbuild";
 process.chdir(import.meta.dirname);
 rmSync("dist", { force: true, recursive: true });
 await build({
-  entryPoints: ["src/app.ts"],
+  entryPoints: ["src/app.ts", "src/signed-in.ts"],
   bundle: true,
   format: "esm",
   legalComments: "none",
@@ -16,7 +16,9 @@ await build({
   sourcemap: true,
   target: ["chrome123", "firefox120", "safari17.5"],
 });
-for (const file of ["icon.svg", "index.html", "style.css"]) cpSync(`src/${file}`, `dist/${file}`);
+for (const file of ["icon.svg", "index.html", "signed-in.html", "style.css"]) {
+  cpSync(`src/${file}`, `dist/${file}`);
+}
 
 // Their licenses ask for this.
 const { dependencies } = JSON.parse(readFileSync("package.json", "utf8")) as {

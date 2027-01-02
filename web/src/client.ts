@@ -44,11 +44,11 @@ export const UNKNOWN_PROJECT =
 export const GONE_PROJECT = "The server has no such project. It may have been deleted.";
 
 /**
- * What to say if the server does not know who is asking. The page cannot send anybody to sign in
- * yet.
+ * Why a command is dropped that had no answer when somebody else signed in. Whether the server
+ * carried it out before that is not known.
  */
-export const SIGN_IN_AGAIN =
-  "You are not signed in, or your session has ended. Sign in, and then load this page again.";
+export const OTHER_USER =
+  "somebody else is signed in now, and the server is not asked for this in their name";
 
 /** How many drawings to keep, so that they are shown at once when the user goes back. */
 const KEPT_DRAWINGS = 8;
@@ -171,8 +171,15 @@ export interface ProjectEvents {
   unknown(idsLast: boolean): void;
 
   /**
-   * The server is not asked any more, as it would refuse until the user does something: they have
-   * to sign in, or may no longer use it. Nothing comes after this.
+   * The server does not know who is asking: nobody is signed in, or their session has ended.
+   * It is not asked again until {@link ProjectClient.signedIn}, and commands without an answer are
+   * kept until then. `hadSession` is whether the server knew who it was before.
+   */
+  signedOut(hadSession: boolean): void;
+
+  /**
+   * The server is not asked any more, as it would refuse whatever the user does: they may not
+   * use it. Nothing comes after this.
    */
   ended(problem: string): void;
 }
@@ -221,6 +228,13 @@ export class ProjectClient {
   private isClosed = false;
   /** Why, once it is. */
   private whyClosed = "The project was closed.";
+  /** Whether it waits for somebody to sign in, and asks nothing until then. */
+  private isSignedOut = false;
+  /**
+   * Who the server says is signed in: `null` where nobody signs in, and not set before it said
+   * anything.
+   */
+  private user: string | null | undefined;
 
   /** Counts requests for drawings, as only the answer to the last one is of interest. */
   private request = 0;
@@ -327,7 +341,8 @@ export class ProjectClient {
     if (this.isClosed || project === this.project) return;
     this.project = project;
     // A connection is to the project with the old ID, which the server knows, so it is left alone.
-    if (this.socket) return;
+    // Without a session, the server is asked once there is one.
+    if (this.socket || this.isSignedOut) return;
     clearTimeout(this.timer);
     this.delay = FIRST_DELAY;
     void this.connect();
@@ -344,7 +359,33 @@ export class ProjectClient {
     this.socket?.close();
   }
 
-  /** Stops for good, as the server would refuse until the user does something about it. */
+  /**
+   * Goes on after somebody signed in. If that is somebody else than before, the commands without
+   * an answer are dropped, as they would be carried out in the wrong name.
+   */
+  signedIn() {
+    if (this.isClosed || !this.isSignedOut) return;
+    this.isSignedOut = false;
+    this.delay = FIRST_DELAY;
+    this.events.connection(false, null);
+    void this.connect();
+  }
+
+  /** Stops until somebody has signed in, as the server answers nothing before that. */
+  private waitForSignIn() {
+    if (this.isClosed || this.isSignedOut) return;
+    this.isSignedOut = true;
+    // What is still on its way is from before.
+    this.attempt++;
+    clearTimeout(this.timer);
+    // A browser can take long to say that a connection is closed if the other end is gone, and
+    // somebody can have signed in by then. So this does not wait for that.
+    const socket = this.leave();
+    socket?.close();
+    this.events.signedOut(this.user !== undefined);
+  }
+
+  /** Stops for good, as the server would refuse whatever the user does about it. */
   private end(problem: string) {
     if (this.isClosed) return;
     this.whyClosed = problem;
@@ -361,6 +402,12 @@ export class ProjectClient {
       // Unlike this, a WebSocket would not say why it failed.
       const info = await this.fetchInfo();
       if (isOutdated()) return;
+      const user = session.user?.id ?? null;
+      if (this.user !== undefined && this.user !== user) {
+        for (const { reject } of this.pending.values()) reject(new Error(OTHER_USER));
+        this.pending.clear();
+      }
+      this.user = user;
       this.events.permissions(session.permissions);
       this.showInfo(info);
     } catch (error) {
@@ -369,7 +416,7 @@ export class ProjectClient {
       // shows in what it says about itself: for a project, 403 is also for files that the server
       // may not read, which can pass.
       const status = error instanceof ServerError ? error.status : 0;
-      if (status === 401) return this.end(SIGN_IN_AGAIN);
+      if (status === 401) return this.waitForSignIn();
       if (status === 403 && session === null) return this.end(messageOf(error));
       // A server without a catalog only knows the ID until it stops. The project can also be gone
       // for now, and then the ID is good again once it is back, so the server is asked again.
@@ -399,20 +446,29 @@ export class ProjectClient {
       this.signs = setInterval(() => this.watch(), SIGN_OF_LIFE);
     };
     socket.onmessage = ({ data }) => {
-      if (this.isClosed) return;
+      if (this.isClosed || socket !== this.socket) return;
       if (typeof data === "string") this.receive(JSON.parse(data) as ServerMessage);
       else this.change(data as ArrayBuffer);
     };
     socket.onclose = () => {
-      this.socket = null;
-      // The next one can be to another instance.
-      this.instance = null;
-      this.refused = -1;
-      this.useless = 0;
-      clearInterval(this.signs);
-      clearInterval(this.renewals);
+      // One that was left says nothing about the one after it.
+      if (socket !== this.socket) return;
+      this.leave();
       this.connectLater("The connection to the server was lost.");
     };
+  }
+
+  /** Has no connection from here on. Gives the one that there was, which can still be open. */
+  private leave(): WebSocket | null {
+    const { socket } = this;
+    this.socket = null;
+    // The next one can be to another instance.
+    this.instance = null;
+    this.refused = -1;
+    this.useless = 0;
+    clearInterval(this.signs);
+    clearInterval(this.renewals);
+    return socket;
   }
 
   private connectLater(problem: string) {
@@ -489,7 +545,7 @@ export class ProjectClient {
     } catch (error) {
       // Anything else than this can be over the next time, and the server closes a connection
       // that it no longer knows.
-      if (error instanceof ServerError && error.status === 401) this.end(SIGN_IN_AGAIN);
+      if (error instanceof ServerError && error.status === 401) this.waitForSignIn();
     }
   }
 
@@ -609,6 +665,8 @@ export class ProjectClient {
       // After the connection was lost, this is tried again once there is another.
       if (isOutdated()) return;
       if (this.triesAgain) void this.load(id);
+      // The drawing is loaded once somebody has signed in, and the page says that instead.
+      else if (error instanceof ServerError && error.status === 401) this.waitForSignIn();
       else this.events.drawingProblem(id, messageOf(error));
     } finally {
       if (!isOutdated()) this.isLoading = false;
