@@ -1,13 +1,18 @@
 /** What the server and its viewers send each other. See `crates/cva-protocol/src/lib.rs`. */
 
 /** The only version of the protocol that this speaks. */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export const INSTANCE_HEADER = "cirtoverria-instance";
 export const REVISION_HEADER = "cirtoverria-revision";
 
 export interface SessionInfo {
   readonly protocolVersion: number;
+  /**
+   * Whether a project keeps its ID for good. If not, the server gives it another one when it is
+   * started again.
+   */
+  readonly projectIdsLast: boolean;
   /** There can be some that this does not know. */
   readonly permissions: readonly string[];
 }

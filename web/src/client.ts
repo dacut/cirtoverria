@@ -32,10 +32,16 @@ const MAX_USELESS = 3;
  */
 const SIGN_OF_LIFE = 30_000;
 
-/** What to say if the server has no project with the ID that the page has. */
+/**
+ * What to say if the server has no project with the ID that the page has, and gives projects
+ * another ID when it is started again.
+ */
 export const UNKNOWN_PROJECT =
   "The server has no such project. If the server was started again, open the project from the " +
   "list of projects.";
+
+/** What to say if it has none, and its IDs last. */
+export const GONE_PROJECT = "The server has no such project. It may have been deleted.";
 
 /** How many drawings to keep, so that they are shown at once when the user goes back. */
 const KEPT_DRAWINGS = 8;
@@ -108,9 +114,17 @@ export function randomId(): string {
   return hex.replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
 }
 
-export async function fetchProjects(network = BROWSER): Promise<ProjectEntry[]> {
-  await fetchSession(network);
-  return (await (await request(network, "/api/projects")).json()) as ProjectEntry[];
+/** The projects of a server, and what it says about their IDs. */
+export interface ProjectList {
+  readonly projects: ProjectEntry[];
+  /** Whether a project keeps its ID for good. */
+  readonly idsLast: boolean;
+}
+
+export async function fetchProjects(network = BROWSER): Promise<ProjectList> {
+  const { projectIdsLast } = await fetchSession(network);
+  const projects = (await (await request(network, "/api/projects")).json()) as ProjectEntry[];
+  return { projects, idsLast: projectIdsLast };
 }
 
 /** What a {@link ProjectClient} tells its user. */
@@ -137,8 +151,11 @@ export interface ProjectEvents {
    * The server has no project with the ID. This comes after {@link connection} says so, each time
    * before the server is asked again. Whoever knows what the server calls the project by now can
    * {@link ProjectClient.moveTo | go on} with that.
+   *
+   * `idsLast` is whether the server says that a project keeps its ID for good. A project that had
+   * the ID is gone then, and whatever is where it was is another one.
    */
-  unknown(): void;
+  unknown(idsLast: boolean): void;
 }
 
 /** A command without an answer. */
@@ -306,20 +323,25 @@ export class ProjectClient {
   private async connect() {
     const attempt = ++this.attempt;
     const isOutdated = () => this.isClosed || attempt !== this.attempt;
+    let session: SessionInfo | null = null;
     try {
-      const { permissions } = await fetchSession(this.network);
+      session = await fetchSession(this.network);
       // Unlike this, a WebSocket would not say why it failed.
       const info = await this.fetchInfo();
       if (isOutdated()) return;
-      this.events.permissions(permissions);
+      this.events.permissions(session.permissions);
       this.showInfo(info);
     } catch (error) {
       if (isOutdated()) return;
       // A server without a catalog only knows the ID until it stops. The project can also be gone
-      // for now, and then the ID is good again once it is back.
-      const isUnknown = error instanceof ServerError && error.status === 404;
-      this.connectLater(isUnknown ? UNKNOWN_PROJECT : messageOf(error));
-      if (isUnknown) this.events.unknown();
+      // for now, and then the ID is good again once it is back, so the server is asked again.
+      // Only the answer about the project says this: 404 for the session is from something on
+      // the way to the server, which says nothing about its projects.
+      const isUnknown = session !== null && error instanceof ServerError && error.status === 404;
+      const idsLast = session?.projectIdsLast === true;
+      const unknown = idsLast ? GONE_PROJECT : UNKNOWN_PROJECT;
+      this.connectLater(isUnknown ? unknown : messageOf(error));
+      if (isUnknown) this.events.unknown(idsLast);
       return;
     }
 

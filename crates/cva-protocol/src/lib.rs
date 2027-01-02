@@ -21,7 +21,9 @@
 //! A project is only known by its ID, which says nothing about where it is. If the server does not
 //! know an ID, the status is 404. A server without a catalog only keeps IDs until it stops, so a
 //! viewer can get this for a project that it had open, and then has to start from the list of
-//! projects again. Files of a project are named by their paths from its directory, with `/`
+//! projects again. A server with a catalog keeps them for good, and a viewer that gets this there
+//! must not take the project at the same path for its own. [`SessionInfo::project_ids_last`] says
+//! which it is. Files of a project are named by their paths from its directory, with `/`
 //! between the steps. One that the project shares with others, where a server allows that, can
 //! start with `../`.
 //!
@@ -84,7 +86,7 @@ use {
 };
 
 /// The version of the protocol. Viewers only work with servers of the same version.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The header with the [instance](Position::instance) of a scene.
 pub const INSTANCE_HEADER: &str = "cirtoverria-instance";
@@ -98,6 +100,12 @@ pub const REVISION_HEADER: &str = "cirtoverria-revision";
 pub struct SessionInfo {
     /// The server's [`PROTOCOL_VERSION`].
     pub protocol_version: u32,
+
+    /// Whether a project keeps its ID for good. If it does not, the server gives it another one
+    /// when it is started again, and a viewer finds it by its [path](ProjectEntry::path) then.
+    /// If it does, an ID that the server does not know is of a project that is gone, and what
+    /// is at its path is another project.
+    pub project_ids_last: bool,
 
     /// What the user can do.
     pub permissions: Vec<Permission>,

@@ -1108,6 +1108,12 @@ else is in it is not a project.
   until nobody has had it open for a while.
 - **What the database says went wrong is not passed on** to viewers. It can have names of items, or
   say where the database is.
+- **The server says that its IDs last,** in `projectIdsLast` of the
+  [protocol](protocol.md#get-apisession). A server without a catalog forgets its IDs when it
+  stops, so the page then looks for its project by its `path`. With a catalog, an ID is only gone
+  when the project is, and what is at its path then is another project. So the page does not look
+  there. It says that the project is gone, and asks again in case it comes back. An address that
+  only says where a project is, and has no ID, still opens what is there.
 
 `cva-admin import` copies the files first, and adds the project to the catalog then. If it stops in
 between, or if the catalog refuses the project, such as for its name, the files are removed again or
@@ -1128,9 +1134,6 @@ What is not done yet, besides what the later parts are for:
 - **The command changes the catalog without telling the server.** That is fine as long as the
   server asks the catalog each time. Once it keeps grants in memory, it has to hear of such changes,
   or ask again after some time.
-- **The page looks for a project by its `path` when the server no longer knows its ID.** That is
-  for servers without a catalog, which forget IDs. With one, an ID is only gone when the project
-  is, and what is at its path then is another project. The page should not go on with that one.
 - **Nothing removes files that no project has.**
 - **The list of projects is not from one moment.** The server asks for one folder after the other.
   A project that is moved meanwhile is listed once, with either path, or is missing until the list
@@ -1334,10 +1337,10 @@ Each part is useful on its own and can be a pull request of its own, or several.
    server starts here, with the first grant. So do
    [project IDs without a catalog](#project-ids-without-a-catalog). _Done:_ the tables and
    queries are in `cva-catalog-postgres`, behind the interface in `cva-catalog`, and their tests
-   pass with PostgreSQL 17 and with [Aurora DSQL](#which-database). The protocol is at version 3:
-   projects are known by IDs, which a server without a catalog keeps in memory, and files by their
-   paths from the project. Unsaved changes are set aside when the files are others by now. [The
-   layout of the storage](#the-layout-of-the-storage) is decided, and is how
+   pass with PostgreSQL 17 and with [Aurora DSQL](#which-database). The protocol was at version 3
+   then: projects are known by IDs, which a server without a catalog keeps in memory, and files by
+   their paths from the project. Unsaved changes are set aside when the files are others by now.
+   [The layout of the storage](#the-layout-of-the-storage) is decided, and is how
    [a server with a catalog](#the-server-with-a-catalog) keeps projects on its disk.
    [The command](#the-command-on-the-server) makes the tables, adds folders and projects, and
    makes grants. Nobody signs in yet, so no grant is looked at.

@@ -1,6 +1,6 @@
 /** The page: a list of projects, or one of them. */
 
-import { ProjectClient, fetchProjects, messageOf, randomId } from "./client.ts";
+import { GONE_PROJECT, ProjectClient, fetchProjects, messageOf, randomId } from "./client.ts";
 import { AnnotateDialog, LabelDialog, SymbolChooser } from "./dialogs.ts";
 import { button, element } from "./dom.ts";
 import { Editor } from "./editor.ts";
@@ -47,7 +47,7 @@ async function showProjects() {
   const main = element("main", { className: "projects" }, element("h1", {}, "Projects"));
   document.body.replaceChildren(main);
   try {
-    const projects = await fetchProjects();
+    const { projects } = await fetchProjects();
     const items = projects.map(({ id, name, path }) => {
       const link = element("a", { href: address(id, path) }, name, element("small", {}, path));
       return element("li", {}, link);
@@ -271,21 +271,29 @@ class ProjectPage {
       drawingProblem: (id: string, problem: string) => {
         if (id === this.wanted) this.say(problem, () => this.client.retry());
       },
-      unknown: () => void this.findAgain(),
+      unknown: (idsLast: boolean) => void this.findAgain(idsLast),
     };
     // Where the project is stays the same when the server gives it another ID.
     this.client = new ProjectClient(project, events, authorOf(at ?? project));
   }
 
   /**
-   * Looks for the project where it was, and goes on with the ID that it has there now. The server
-   * has given it another one if it was started again.
+   * Looks for the project where it was, and goes on with the ID that it has there now. A server
+   * without a catalog has given it another one if it was started again.
+   *
+   * Where IDs last, a project that the page had by its ID is gone, and what is where it was is
+   * another one. So nothing is looked for then. Only an address without an ID asks for whatever
+   * is there.
    */
-  private async findAgain() {
-    if (this.at === null || this.isLooking) return;
+  private async findAgain(idsLast: boolean) {
+    const hadId = this.project !== "";
+    if (this.at === null || this.isLooking || (idsLast && hadId)) return;
     this.isLooking = true;
     try {
-      const found = (await fetchProjects()).find(({ path }) => path === this.at);
+      const list = await fetchProjects();
+      // The server that has this list can be another one than the one that did not know the ID.
+      if (list.idsLast && hadId) return;
+      const found = list.projects.find(({ path }) => path === this.at);
       if (!found || found.id === this.project) return;
       this.project = found.id;
       history.replaceState(null, "", address(found.id, this.at, this.chosen ?? undefined));
@@ -431,7 +439,11 @@ class ProjectPage {
   }
 
   private onConnection(isLive: boolean, problem: string | null) {
-    this.connection.textContent = isLive ? "Live" : problem ? "Not connected" : "Connecting";
+    // That the project is gone is not a connection that comes back by itself, so it is said
+    // aloud as something else. Writing the same again would have it said again.
+    const state = problem === GONE_PROJECT ? "No such project" : "Not connected";
+    const text = isLive ? "Live" : problem ? state : "Connecting";
+    if (this.connection.textContent !== text) this.connection.textContent = text;
     this.connection.classList.toggle("live", isLive);
     this.connectionProblem.hidden = problem === null;
     this.connectionProblem.textContent = problem && `${problem} Trying again.`;

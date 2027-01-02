@@ -56,7 +56,8 @@ fn project() -> ProjectInfo {
 #[test]
 fn responses() {
     let permissions = vec![Permission::View, Permission::Edit, Permission::Save];
-    let session = SessionInfo { protocol_version: PROTOCOL_VERSION, permissions };
+    let session =
+        SessionInfo { protocol_version: PROTOCOL_VERSION, project_ids_last: false, permissions };
     check(&session, include_str!("examples/session.json"));
     let entry = ProjectEntry {
         id: "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d".to_owned(),

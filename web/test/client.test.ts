@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import {
+  GONE_PROJECT,
   type Network,
   ProjectClient,
   UNKNOWN_PROJECT,
@@ -90,6 +91,10 @@ class FakeServer implements Network {
   isDown = false;
   /** The ID that it knows the project by. It is another one after it was started again. */
   id = PROJECT;
+  /** Whether it says that a project keeps its ID for good. */
+  idsLast = false;
+  /** The status of what it says about itself. Something on the way to it can answer instead. */
+  sessionStatus = 200;
   project = info(1, "a", "b");
   revision = 1;
   sceneError: string | null = null;
@@ -102,7 +107,14 @@ class FakeServer implements Network {
     this.requests.push(path);
     if (this.isDown) throw new TypeError("fetch failed");
     if (path === "/api/session") {
-      return Response.json({ protocolVersion: this.version, permissions: ["view"] });
+      if (this.sessionStatus !== 200) {
+        return Response.json({ error: "there is nothing here" }, { status: this.sessionStatus });
+      }
+      return Response.json({
+        protocolVersion: this.version,
+        projectIdsLast: this.idsLast,
+        permissions: ["view"],
+      });
     }
     if (path.startsWith("/api/item")) {
       if (!path.endsWith("item=x")) return Response.json({ error: "none" }, { status: 404 });
@@ -170,6 +182,8 @@ async function settle() {
 interface Seen {
   /** How often the server did not know the project. */
   unknown: number;
+  /** Whether it said the last time that its IDs last. */
+  idsLast: boolean | null;
   projects: number;
   drawings: [string, Scene | null][];
   connections: [boolean, string | null][];
@@ -178,7 +192,14 @@ interface Seen {
 
 function start(context: TestContext, server: FakeServer) {
   context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const seen: Seen = { unknown: 0, projects: 0, drawings: [], connections: [], problems: [] };
+  const seen: Seen = {
+    unknown: 0,
+    idsLast: null,
+    projects: 0,
+    drawings: [],
+    connections: [],
+    problems: [],
+  };
   const events = {
     permissions: (permissions: readonly string[]) => assert.deepEqual(permissions, ["view"]),
     project: () => void seen.projects++,
@@ -186,7 +207,10 @@ function start(context: TestContext, server: FakeServer) {
     connection: (isLive: boolean, problem: string | null) =>
       void seen.connections.push([isLive, problem]),
     drawingProblem: (_: string, problem: string) => void seen.problems.push(problem),
-    unknown: () => void seen.unknown++,
+    unknown: (idsLast: boolean) => {
+      seen.unknown++;
+      seen.idsLast = idsLast;
+    },
   };
   const client = new ProjectClient(PROJECT, events, "me", server);
   // A test that fails may leave it busy.
@@ -463,7 +487,7 @@ test("a project goes on with the ID that the server gives it after it was starte
   context.mock.timers.tick(625);
   await settle();
   assert.deepEqual(seen.connections.at(-1), [false, UNKNOWN_PROJECT]);
-  assert.equal(seen.unknown, 1);
+  assert.deepEqual([seen.unknown, seen.idsLast], [1, false]);
   // No connection is tried for a project that is not there, but the server is asked again: the
   // project can also have been gone, and then the ID is good again once it is back.
   context.mock.timers.tick(1_250);
@@ -493,6 +517,54 @@ test("a project goes on with the ID that the server gives it after it was starte
   assert.ok(server.requests.at(-1)!.includes(other));
 });
 
+test("a server whose IDs last says so when it does not know the project", async (context) => {
+  const server = new FakeServer();
+  server.idsLast = true;
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  server.socket.open();
+
+  // The project is gone, and another one is where it was.
+  server.id = "0b2f6a52-52a1-4a0e-a2f4-3c4d1d4f6a10";
+  server.socket.close();
+  context.mock.timers.tick(625);
+  await settle();
+  assert.deepEqual(seen.connections.at(-1), [false, GONE_PROJECT]);
+  assert.deepEqual([seen.unknown, seen.idsLast], [1, true]);
+
+  // It can be back, such as from the trash, so the server is asked again.
+  server.id = PROJECT;
+  context.mock.timers.tick(1_250);
+  await settle();
+  assert.deepEqual([server.sockets.length, seen.unknown], [2, 1]);
+  server.socket.open();
+  assert.deepEqual(seen.connections.at(-1), [true, null]);
+  client.close();
+});
+
+test("no answer about the server is not taken for a project that it does not know", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  server.socket.open();
+
+  // Something on the way to the server answers for it, as while it is started again.
+  server.sessionStatus = 404;
+  server.socket.close();
+  context.mock.timers.tick(625);
+  await settle();
+  assert.deepEqual(seen.connections.at(-1), [false, "there is nothing here"]);
+  assert.equal(seen.unknown, 0);
+
+  server.sessionStatus = 200;
+  context.mock.timers.tick(1_250);
+  await settle();
+  assert.deepEqual([server.sockets.length, seen.unknown], [2, 0]);
+  client.close();
+});
+
 test("problems are told", async (context) => {
   const server = new FakeServer();
   server.sceneError = "the server is busy";
@@ -507,7 +579,9 @@ test("problems are told", async (context) => {
   assert.equal(seen.drawings.length, 1);
   assert.equal(server.scenes(), 2);
 
-  assert.deepEqual(await fetchProjects(server), [LISTED]);
+  assert.deepEqual(await fetchProjects(server), { projects: [LISTED], idsLast: false });
+  server.idsLast = true;
+  assert.equal((await fetchProjects(server)).idsLast, true);
   server.version = PROTOCOL_VERSION + 1;
   await assert.rejects(fetchProjects(server), /another version/);
 });

@@ -8,7 +8,7 @@ use {
     cva_catalog::{
         Catalog as _, CatalogError, CatalogErrorKind, ItemId, ItemKind, MemoryCatalog, NewItem,
     },
-    cva_protocol::{ErrorInfo, ProjectEntry, ProjectInfo},
+    cva_protocol::{ErrorInfo, ProjectEntry, ProjectInfo, SessionInfo},
     cva_server::{ServerOptions, router_with_catalog},
     cva_storage::{MemoryStorage, Storage as _, project_directory},
     std::sync::Arc,
@@ -136,8 +136,10 @@ async fn projects_are_those_of_the_catalog() {
     assert_eq!(get::<ProjectInfo>(&server, &url(OLD)).await.name, "old");
     assert_eq!(storage.read(&file(DEMO, "demo.kicad_pro"), 100).await.unwrap(), before);
 
-    // Another server with the same catalog knows the projects by the same IDs.
+    // Another server with the same catalog knows the projects by the same IDs, and says that they
+    // last, so that no viewer takes another project at the same path for its own.
     let other = router_with_catalog(storage, catalog, options());
+    assert!(get::<SessionInfo>(&other, "/api/session").await.project_ids_last);
     assert_eq!(list(&other).await, expected);
     assert_eq!(get::<ProjectInfo>(&other, &url(AMPLIFIER)).await.name, "Amplifier");
 }

@@ -255,6 +255,9 @@ struct Server {
     /// Whether everybody can edit projects.
     can_edit: bool,
 
+    /// Whether a project keeps its ID for good, which it does in a catalog.
+    ids_last: bool,
+
     /// One for each viewer that can still connect.
     viewers: Arc<Semaphore>,
 
@@ -313,6 +316,7 @@ fn router_for(storage: Arc<dyn Storage>, options: ServerOptions, known: Known) -
     let viewers = Arc::new(Semaphore::new(options.limits.viewers));
     let command_room = Arc::new(Semaphore::new(options.limits.command_bytes));
     let (https, can_edit) = (options.https, options.editing.is_some());
+    let ids_last = matches!(known, Known::Cataloged(_));
     let listing = Listing::new(storage.clone(), known.clone());
     let limits = options.limits;
     let symbols = Symbols::new(storage.clone(), &options);
@@ -329,6 +333,7 @@ fn router_for(storage: Arc<dyn Storage>, options: ServerOptions, known: Known) -
         hosts,
         https,
         can_edit,
+        ids_last,
         viewers,
         command_room,
     };

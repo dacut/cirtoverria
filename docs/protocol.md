@@ -31,12 +31,14 @@ What is easy to get wrong is marked like this:
 
 ### Which version it describes
 
-Protocol version **3**, as of December 2026. The version is one whole number. There is no
+Protocol version **4**, as of January 2027. The version is one whole number. There is no
 negotiation and no compatibility between versions: a viewer only works with a server whose
 [`protocolVersion`](#get-apisession) is the same as its own.
 
-Version 2 named a project by the path of its project file, and files by their paths in the server's
-storage. It had no [`restore`](#restore), and nothing was set aside. Version 1 was the same as that, but had other names for the two headers of a scene.
+Version 3 did not say whether the [IDs of projects last](#projects-and-their-files). Version 2
+named a project by the path of its project file, and files by their paths in the server's storage.
+It had no [`restore`](#restore), and nothing was set aside. Version 1 was the same as that, but had
+other names for the two headers of a scene.
 
 ### What it does not cover
 
@@ -151,11 +153,17 @@ A project is named by an ID that the server gives it, in the [list of projects](
 Viewers must not look into it. It says nothing about where the project is, so a server can move
 and rename projects without anything changing for viewers.
 
-**How long an ID lasts depends on the server.** One with a catalog of its projects keeps them for
-good, and so does the reference server when it is started with one. Without, it makes up an ID
-when it first lists a project, and only keeps it until it stops. After that, a request with the ID
-gets the status 404, as for any ID that the server does not know. A viewer that had the project
-open then [looks for it again](#9-losing-the-connection).
+**How long an ID lasts depends on the server,** which says so in
+[`projectIdsLast`](#get-apisession). One with a catalog of its projects keeps them for good, and so
+does the reference server when it is started with one. Without, it makes up an ID when it first
+lists a project, and only keeps it until it stops. After that, a request with the ID gets the
+status 404, as for any ID that the server does not know. A viewer that had the project open then
+[looks for it again](#9-losing-the-connection).
+
+Where IDs last, 404 for the ID of a project that a viewer had open says that the project is gone.
+Another project can be where it was by then. A viewer must not go on with that one. Only 404 for a
+request that names the project says this. For [`/api/session`](#get-apisession), it is from
+something on the way to the server.
 
 A project that is gone keeps its ID for as long as the server knows it, and has it again when it is
 back. To the server, a disk that was unplugged looks the same as a deleted project.
@@ -269,12 +277,13 @@ For large projects, this can take many seconds.
 What the server is, and what the user can do.
 
 ```json
-{ "protocolVersion": 3, "permissions": ["view", "edit", "save"] }
+{ "protocolVersion": 4, "projectIdsLast": false, "permissions": ["view", "edit", "save"] }
 ```
 
 | Member | Type | Meaning |
 |---|---|---|
 | `protocolVersion` | `u32` | The version. If a viewer has another, it must stop here |
+| `projectIdsLast` | boolean | Whether a project [keeps its ID](#projects-and-their-files) for good. If not, the server gives it another one when it is started again |
 | `permissions` | list of strings | What the user can do |
 
 | Permission | Allows |
@@ -308,7 +317,8 @@ A project in the list can still fail to open.
 A project keeps its `id` from one list to the next. A viewer whose server only keeps IDs until it
 stops can keep `path` with the ID, to find the project again after that. Two projects never have
 the same `path` at the same time. With a catalog, a project gets another `path` when it or a folder
-above it is renamed or moved, and its `path` can be that of another project later.
+above it is renamed or moved, and its `path` can be that of another project later. So where
+[IDs last](#get-apisession), a viewer must not find a project by its `path`.
 
 ### `GET /api/project`
 
@@ -1091,10 +1101,14 @@ Connections are lost, and the viewer then does not know which of its commands ar
    part, so that not all viewers come back at the same moment.
 2. Request `/api/session`. If the version is another, stop: the page has to be loaded again.
    Permissions can be others as well.
-3. Request `/api/project`, and connect. If the status is 404, the server may have been started
-   again, and then knows the project by [another ID](#projects-and-their-files). Request
-   `/api/projects`, and go on with the `id` of the project that has the `path` of this one. If
-   there is none, wait and start over: the project can also be gone for a while.
+3. Request `/api/project`, and connect. If the status is 404, what to do depends on
+   [`projectIdsLast`](#get-apisession) of step 2:
+   - `false`: the server may have been started again, and then knows the project by
+     [another ID](#projects-and-their-files). Request `/api/projects`, and go on with the `id` of
+     the project that has the `path` of this one. If there is none, wait and start over: the
+     project can also be gone for a while.
+   - `true`: the project is gone. Tell the user, and do not look for it by its `path`, as what is
+     there is another project. A viewer can wait and start over, as the project can be back.
 4. Send `watch` for each drawing, with the last position that the viewer has. The server sends what
    is missing, or `reload`.
 5. Send all commands without an answer again, in the same order, with the same `id` and `author`.
@@ -1182,7 +1196,7 @@ What a viewer has to keep:
 | What | For how long |
 |---|---|
 | `author` | As long as its user can undo |
-| The `id` of the project, and its `path` | As long as the project is open. The `path` is only for [finding it again](#9-losing-the-connection) |
+| The `id` of the project, and its `path` | As long as the project is open. The `path` is only for [finding it again](#9-losing-the-connection), where IDs do not last |
 | Commands without an answer, in order | Until `done` or `rejected` |
 | The description, with its position | Until there is a newer one |
 | Scenes, with their positions | As long as they are useful. Old ones can be brought up to date with `watch` |
@@ -1231,8 +1245,9 @@ Advice:
 ## 13. Writing a server
 
 **Projects.** Give each project an ID that says nothing about where it is and that nobody can
-guess, such as a random UUID, and keep it for as long as you can. Never give the ID of one project
-to another, also not to a new one at the same place. Answer 404 for an ID that you do not know, and
+guess, such as a random UUID, and keep it for as long as you can. Say in
+[`projectIdsLast`](#get-apisession) whether that is for good. Never give the ID of one project to
+another, also not to a new one at the same place. Answer 404 for an ID that you do not know, and
 for anything that is not an ID, such as a path. Name files from the directory of the project in
 `file`, `unsaved`, `conflicts`, `setAside`, and `overwrite`.
 
@@ -1299,7 +1314,7 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 
 ```
 → GET /api/session
-← 200 {"protocolVersion":3,"permissions":["view","edit","save"]}
+← 200 {"protocolVersion":4,"projectIdsLast":false,"permissions":["view","edit","save"]}
 
 → GET /api/project?project=8a4b…
 ← 200 {"instance":"a649…","revision":1,"name":"demo","error":null,"problems":[],"unsaved":[],
@@ -1350,7 +1365,7 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
 `/api/session`:
 
 ```json
-{ "protocolVersion": 3, "permissions": ["view", "edit", "save"] }
+{ "protocolVersion": 4, "projectIdsLast": false, "permissions": ["view", "edit", "save"] }
 ```
 
 `/api/projects`:
