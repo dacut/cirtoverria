@@ -9,7 +9,10 @@ use {
             Ed25519KeyPair,
         },
     },
-    base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
+    base64::{
+        Engine as _,
+        engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+    },
     cva_identity::{
         BadOptions, Groups, GroupsFrom, Identity, Keys, Options, ProxySecret, Refusal, Request,
         WhyUnknown, check,
@@ -267,6 +270,10 @@ fn tokens_of_others_are_refused() {
     }
     let ours = json!({ "aud": ["another", AUDIENCE], "azp": AUDIENCE });
     assert!(checked(ours, &options()).is_ok());
+    // Who asked for it counts for a single audience too, which some write as a list.
+    let asked_by_another = json!({ "azp": "another" });
+    assert_eq!(refused(&LOGIN.token(&claims(asked_by_another))), Refusal::Audience);
+    assert!(checked(json!({ "aud": [AUDIENCE] }), &options()).is_ok());
 }
 
 #[test]
@@ -303,13 +310,21 @@ fn sessions_end() {
     assert_eq!(at(&plain, NOW - options.leeway - 1), Err(Refusal::NotYet));
     let later = LOGIN.token(&claims(json!({ "nbf": NOW + HOUR })));
     assert_eq!(at(&request(&later), NOW), Err(Refusal::NotYet));
+    // Whichever of the two times is later counts.
+    let issued_later = LOGIN.token(&claims(json!({ "nbf": NOW - HOUR, "iat": NOW + HOUR })));
+    assert_eq!(at(&request(&issued_later), NOW), Err(Refusal::NotYet));
 
     // The login server may have dropped the key of a token that has expired. Signing in again
-    // helps then, which it does not for a key that was never there.
+    // helps then, which it does not for a key of a token that has not.
     let dropped = Signer::new(Algorithm::ES256, "dropped").token(&claims(json!({ "iat": NOW })));
     let dropped = Request { token: &dropped, ..from_proxy };
     assert_eq!(at(&dropped, expired - 1), Err(Refusal::UnknownKey));
-    assert_eq!(at(&dropped, expired), Err(Refusal::Expired));
+    assert!(!Refusal::UnknownKey.is_sign_in_again_with_newest_keys());
+    let refusal = at(&dropped, expired).unwrap_err();
+    // The key may as well be one that the server does not have yet, so it fetches them first.
+    assert!(refusal.may_need_new_keys() && !refusal.is_sign_in_again(), "{refusal}");
+    assert!(refusal.is_sign_in_again_with_newest_keys(), "{refusal}");
+    assert!(Refusal::Expired.is_sign_in_again_with_newest_keys());
 
     // Neither the token nor the secret is in what is written about a request.
     let written = format!("{from_proxy:?}");
@@ -332,6 +347,12 @@ fn times_have_to_be_there() {
     // Some login servers write them with fractions.
     let fractions = json!({ "iat": NOW as f64 - 0.5, "exp": (NOW + HOUR) as f64 + 0.5 });
     assert_eq!(checked(fractions, &options()).unwrap().session_began, NOW - 1);
+
+    // When somebody typed their password is not needed to say who they are.
+    let signed_in =
+        |value: Value| checked(json!({ "auth_time": value }), &options()).unwrap().signed_in;
+    assert_eq!(signed_in(json!(NOW - HOUR)), Some(NOW - HOUR));
+    assert_eq!(signed_in(json!("yesterday")), None);
 }
 
 #[test]
@@ -448,13 +469,16 @@ fn key_sets_can_have_keys_that_are_of_no_use_here() {
     for_signing["key_ops"] = json!(["verify"]);
     let mut for_wrapping = LOGIN.public();
     for_wrapping["key_ops"] = json!(["wrapKey"]);
-    // RSA with 1024 bits can be broken. The others are not points on their curves.
+    // RSA with 1024 bits can be broken, and nothing checks signatures with more than 8192. The
+    // others are not points on their curves.
     let short = URL_SAFE_NO_PAD.encode([0xff; 128]);
+    let long = URL_SAFE_NO_PAD.encode([0xff; 1025]);
     let (x, y) = (curve.public()["x"].clone(), curve.public()["y"].clone());
     let set = json!({ "keys": [
         for_encryption,
         for_wrapping,
         { "kty": "RSA", "kid": "short", "n": short, "e": "AQAB" },
+        { "kty": "RSA", "kid": "long", "n": long, "e": "AQAB" },
         { "kty": "EC", "kid": "no-point", "crv": "P-256", "x": "AA", "y": "AA" },
         { "kty": "EC", "kid": "other-curve", "crv": "P-384", "x": x, "y": y },
         { "kty": "OKP", "kid": "no-point", "crv": "Ed25519", "x": "AA" },
@@ -467,8 +491,9 @@ fn key_sets_can_have_keys_that_are_of_no_use_here() {
         for_signing,
         LOGIN.public(),
     ] });
+    let in_set = set["keys"].as_array().unwrap().len();
     let keys = Keys::from_jwks(set.to_string().as_bytes()).unwrap();
-    assert_eq!(keys.len(), 2);
+    assert_eq!((keys.len(), keys.left_out()), (2, in_set - 2));
     for signer in [&*LOGIN, &curve] {
         let token = signer.token(&claims(json!({})));
         assert!(check(&request(&token), &keys, &options(), NOW).is_ok());
@@ -476,6 +501,21 @@ fn key_sets_can_have_keys_that_are_of_no_use_here() {
     // A key that is for encryption does not check a signature, although it could.
     let token = Signer { id: "enc", ..LOGIN.with(Algorithm::RS256) }.token(&claims(json!({})));
     assert_eq!(check(&request(&token), &keys, &options(), NOW), Err(Refusal::UnknownKey));
+
+    // Some write the numbers of an RSA key with a zero in front, or filled up at the end. That
+    // is the same key.
+    let written = |number: &Value, zeros: usize| {
+        let mut bytes = vec![0; zeros];
+        bytes.extend(URL_SAFE_NO_PAD.decode(number.as_str().unwrap()).unwrap());
+        URL_SAFE.encode(bytes)
+    };
+    let mut padded = LOGIN.public();
+    padded["n"] = json!(written(&padded["n"], 1));
+    padded["e"] = json!(written(&padded["e"], 2));
+    assert!(padded["e"].as_str().unwrap().ends_with('='));
+    let keys = Keys::from_jwks(json!({ "keys": [padded] }).to_string().as_bytes()).unwrap();
+    let token = LOGIN.token(&claims(json!({})));
+    assert!(check(&request(&token), &keys, &options(), NOW).is_ok());
 
     for not_a_set in ["", "[]", "{}", r#"{"keys": {}}"#, "{\"keys\": ["] {
         assert!(Keys::from_jwks(not_a_set.as_bytes()).is_err(), "{not_a_set}");

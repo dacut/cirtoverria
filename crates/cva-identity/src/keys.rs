@@ -17,7 +17,12 @@ use {
 
 /// The keys that a login server signs its tokens with, as it publishes them.
 #[derive(Clone, Default)]
-pub struct Keys(Vec<Key>);
+pub struct Keys {
+    keys: Vec<Key>,
+
+    /// How many more the set had.
+    left_out: usize,
+}
 
 #[derive(Clone)]
 struct Key {
@@ -42,12 +47,15 @@ enum Kind {
 const MIN_RSA_BITS: usize = 2048;
 const MAX_RSA_BITS: usize = 8192;
 
-/// How many bits a number in Base64 has, or 0 if it is not one.
-fn bits(number: &str) -> usize {
-    let bytes = URL_SAFE_NO_PAD.decode(number).unwrap_or_default();
-    let used = bytes.iter().skip_while(|byte| **byte == 0);
-    let first = used.clone().next().map_or(0, |byte| byte.leading_zeros() as usize);
-    (used.count() * 8).saturating_sub(first)
+/// A number of an RSA key as it has to be written: without zeros in front, and without `=` at the
+/// end. RFC 7518, section 6.3.1.1, says that some write the first, and AWS-LC takes neither. With
+/// it, how many bits the number has. `None` if it is not a number in Base64.
+fn canonical(number: &str) -> Option<(String, usize)> {
+    let bytes = URL_SAFE_NO_PAD.decode(number.trim_end_matches('=')).ok()?;
+    let zeros = bytes.iter().take_while(|byte| **byte == 0).count();
+    let used = &bytes[zeros..];
+    let bits = (used.len() * 8).saturating_sub(used.first()?.leading_zeros() as usize);
+    Some((URL_SAFE_NO_PAD.encode(used), bits))
 }
 
 /// What was given as a key set is not one.
@@ -71,18 +79,25 @@ impl Keys {
     /// key. So the result can be empty.
     pub fn from_jwks(json: &[u8]) -> Result<Self, NotAKeySet> {
         let set: Value = serde_json::from_slice(json).map_err(|_| NotAKeySet)?;
-        let keys = set.get("keys").and_then(Value::as_array).ok_or(NotAKeySet)?;
-        Ok(Self(keys.iter().filter_map(Key::new).collect()))
+        let all = set.get("keys").and_then(Value::as_array).ok_or(NotAKeySet)?;
+        let keys: Vec<Key> = all.iter().filter_map(Key::new).collect();
+        Ok(Self { left_out: all.len() - keys.len(), keys })
     }
 
     /// How many keys there are to check signatures with.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.keys.len()
     }
 
     /// Whether there is no key, so that every token is refused.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.keys.is_empty()
+    }
+
+    /// How many keys of the set were left out. That is normal for a set with keys for other
+    /// uses, and worth a line in a log when no token is accepted.
+    pub fn left_out(&self) -> usize {
+        self.left_out
     }
 
     /// The keys that a token can be signed with that names `id` and is signed with
@@ -92,7 +107,7 @@ impl Keys {
         id: Option<&str>,
         algorithm: Algorithm,
     ) -> Result<Vec<&DecodingKey>, Refusal> {
-        let mut named = self.0.iter().filter(|key| id.is_none() || key.id.as_deref() == id);
+        let mut named = self.keys.iter().filter(|key| id.is_none() || key.id.as_deref() == id);
         let fitting = named.clone().filter(|key| key.fits(algorithm));
         let fitting: Vec<_> = fitting.map(|key| &key.key).collect();
         match (fitting.is_empty(), id) {
@@ -106,14 +121,19 @@ impl Keys {
 
 impl Debug for Keys {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.0.iter().map(|key| (&key.id, key.kind))).finish()
+        f.debug_list().entries(self.keys.iter().map(|key| (&key.id, key.kind))).finish()
     }
 }
 
 impl Key {
     /// Reads one key of a set, if it is one to check signatures with.
     fn new(key: &Value) -> Option<Self> {
-        let jwk: Jwk = serde_json::from_value(key.clone()).ok()?;
+        let mut jwk: Jwk = serde_json::from_value(key.clone()).ok()?;
+        let mut rsa_bits = 0;
+        if let AlgorithmParameters::RSA(key) = &mut jwk.algorithm {
+            (key.n, rsa_bits) = canonical(&key.n)?;
+            (key.e, _) = canonical(&key.e)?;
+        }
         let common = &jwk.common;
         if !matches!(common.public_key_use, None | Some(PublicKeyUse::Signature)) {
             return None;
@@ -127,9 +147,7 @@ impl Key {
             URL_SAFE_NO_PAD.decode(number).is_ok_and(|number| number.len() == bytes)
         };
         let kind = match &jwk.algorithm {
-            AlgorithmParameters::RSA(key)
-                if (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits(&key.n)) =>
-            {
+            AlgorithmParameters::RSA(_) if (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&rsa_bits) => {
                 Kind::Rsa
             }
             AlgorithmParameters::EllipticCurve(key) => match key.curve {

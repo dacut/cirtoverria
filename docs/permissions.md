@@ -218,14 +218,17 @@ reads the headers.
   secret, which everybody has.
 - **A key is only for what it says.** One for encryption checks no signature, and one that names a
   way to sign is for no other. Keys that cannot check a signature here are left out when the set is
-  read, also RSA keys with fewer than 2048 bits.
+  read, also RSA keys with fewer than 2048 bits. The crate says how many, for the log.
 - **Several keys can have the same name, or a token can name none.** Then it can be signed with
   any of them that fit. If none has the name, the login server may have new keys, and the answer
-  says so. If that token has expired, the answer is to sign in again: the login server may have
-  dropped the key since, and a new token is signed with one that it has.
+  says so, and the server fetches them. If there is still none, and the token says that it has
+  expired, the answer is to sign in again: the login server may have dropped the key since, and a
+  new token is signed with one that it has. Without fetching first, a server with old keys
+  would sign everybody out.
 - **Only a token that says who signed in counts.** A login server signs other things with the same
   keys, such as access tokens, and the word that somebody has signed out. One that says it is
-  something else (`typ`), or has what only the second has (`events`), is refused.
+  something else (`typ`), or has what only the second has (`events`), is refused. Not every login
+  server says what its access tokens are. Those are told apart by who they are for.
 - **The token has to be for the proxy,** by its client ID (`aud`). If it is for several, it has to
   say that the proxy asked for it (`azp`), or another application could use one that it got for
   itself and for us.

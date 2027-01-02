@@ -19,7 +19,8 @@
 //! other things with the same keys, which must not pass for an ID token: RFC 8725, sections 3.11
 //! and 3.12, says to tell them apart by `typ` and by what only they have, RFC 9068 has the `typ`
 //! of an access token, and OpenID Connect Back-Channel Logout 1.0, section 2.4, has the `events`
-//! of a token that says that somebody signed out.
+//! of a token that says that somebody signed out. Not every login server says what its access
+//! tokens are. Those are told apart by who they are for.
 //!
 //! Signatures are checked by `jsonwebtoken` with AWS-LC. Only signatures with a public key are
 //! accepted: RSA with 2048 bits or more, ECDSA with P-256 or P-384, and Ed25519. A token that
@@ -271,6 +272,10 @@ pub enum Refusal {
     /// The key set has no key for it.
     UnknownKey,
 
+    /// The key set has no key for it, and it says that it has expired. Nobody has checked who
+    /// says so.
+    ExpiredUnknownKey,
+
     /// The signature is not one of its key.
     Signature,
 
@@ -306,7 +311,15 @@ impl Refusal {
     /// Whether newer keys of the login server could make the token good. Login servers change
     /// their keys now and then.
     pub fn may_need_new_keys(&self) -> bool {
-        matches!(self, Self::UnknownKey)
+        matches!(self, Self::UnknownKey | Self::ExpiredUnknownKey)
+    }
+
+    /// The same as [`is_sign_in_again`](Self::is_sign_in_again), for a server that has just
+    /// fetched the keys of the login server. An expired token still counts for the proxy, for
+    /// hours, and the login server may have dropped its key since. A new token is signed with a
+    /// key that it has. Somebody who made the token up is told the same, which gets them nothing.
+    pub fn is_sign_in_again_with_newest_keys(&self) -> bool {
+        self.is_sign_in_again() || matches!(self, Self::ExpiredUnknownKey)
     }
 }
 
@@ -319,6 +332,9 @@ impl Display for Refusal {
             }
             Self::Kind => f.write_str("the token is not one that says who signed in"),
             Self::UnknownKey => f.write_str("the login server's keys have none for the token"),
+            Self::ExpiredUnknownKey => f.write_str(
+                "the login server's keys have none for the token, which says that it has expired",
+            ),
             Self::Signature => f.write_str("the signature of the token is not that of its key"),
             Self::Issuer => f.write_str("the token is from another login server"),
             Self::Audience => f.write_str("the token is for another application"),
@@ -356,11 +372,11 @@ pub fn check(
     };
     let claims = match verified(request.token, keys) {
         Ok(claims) => Claims(claims),
-        // An expired token still counts for the proxy, for hours, and the login server may
-        // have dropped its key since. A new token is signed with a key that it has, so this
-        // is not the mistake in the configuration that it is otherwise.
+        // The server has to fetch the keys before this means anything, as for any key that
+        // is not known. After that, it is not the mistake in the configuration that it is for
+        // a token that has not expired.
         Err(Refusal::UnknownKey) if says_expired(request.token, now, options.leeway) => {
-            return Err(Refusal::Expired);
+            return Err(Refusal::ExpiredUnknownKey);
         }
         Err(refusal) => return Err(refusal),
     };
@@ -409,7 +425,8 @@ pub fn check(
         groups,
         session_began: issued,
         session_ends,
-        signed_in: claims.time("auth_time")?,
+        // Nothing here depends on it, so one that is not a time is as good as none.
+        signed_in: claims.time("auth_time").ok().flatten(),
     })
 }
 
