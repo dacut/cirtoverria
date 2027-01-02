@@ -1,0 +1,25 @@
+[package]
+name = "cva-identity"
+description = "Who somebody is on a shared server for electronic designs, from the signed token that a proxy sends"
+keywords = ["eda", "oidc", "jwt", "sign-in"]
+categories = ["authentication"]
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+base64.workspace = true
+jsonwebtoken.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+
+[dev-dependencies]
+aws-lc-rs.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -206,9 +206,10 @@ jobs:
 
       # The server needs a network, which Tokio does not have there, and so do the catalog in
       # PostgreSQL and the command for it. The desktop application has the server in it. Storage on
-      # disk needs a file system, which cap-std does not have there.
+      # disk needs a file system, which cap-std does not have there. Checking who signed in is only
+      # for the server, and AWS-LC, which checks the signatures, does not build there.
       #
       # Zstandard, in cva-kicad-package, is C, which Clang compiles for WebAssembly.
-      - run: cargo build --workspace --exclude cva-server --exclude cva-desktop --exclude cva-storage-disk --exclude cva-catalog-postgres --exclude cva-admin --all-features --target wasm32-unknown-unknown
+      - run: cargo build --workspace --exclude cva-server --exclude cva-desktop --exclude cva-storage-disk --exclude cva-catalog-postgres --exclude cva-admin --exclude cva-identity --all-features --target wasm32-unknown-unknown
         env:
           CC_wasm32_unknown_unknown: clang

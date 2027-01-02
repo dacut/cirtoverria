@@ -207,6 +207,31 @@ that was open could still edit**. It can stay open for days. So:
 Everyone. One with a token that is not valid means that the configuration is wrong. The server says
 so, and does not send the user to sign in again, which would not help and could go on forever.
 
+**The check is a crate of its own, `cva-identity`,** which only computes, as `cva-access` does. It
+gets a token, the keys of the login server, the configuration, and the time. It answers with who
+that is, or why not, and whether signing in again would help. The server fetches the keys and
+reads the headers.
+
+- **Only signatures with a public key count:** RSA with 2048 bits or more, ECDSA with P-256 or
+  P-384, and Ed25519. A token that says that it is signed with a shared secret, or not at all, is
+  refused whatever the keys are. Otherwise, somebody could sign one with the public key as the
+  secret, which everybody has.
+- **A key is only for what it says.** One for encryption checks no signature, and one that names a
+  way to sign is for no other. A token that names no key is accepted if only one key can be
+  meant. If none has the name, the login server may have new keys, and the answer says so.
+- **The token has to be for the proxy,** by its client ID (`aud`). If it is for several, it has to
+  say that the proxy asked for it (`azp`), or another application could use one that it got for
+  itself and for us.
+- **The session began when the token was issued** (`iat`). A token without that, or without when
+  it expires, is refused.
+- **A wrong secret of the proxy is an error, and not the same as none.** Otherwise, nobody would
+  notice that the proxy and the server were told different ones. The secret has at least 32 bytes.
+- **Groups are a list in the token, or none.** Anything else in that claim is an error. If the
+  token says that they have to be asked for elsewhere (`_claim_names`, or `hasgroups` for Entra),
+  they are [unknown](#groups).
+- **An address counts** if the token says that it is verified, or if its domain is one that the
+  configuration believes this login server for.
+
 ### How it goes
 
 If the server does not use the group Everyone, the proxy sends whoever has no session to the login
@@ -323,7 +348,8 @@ principal, so nothing can be shared with it.
 
 A user is the pair of `iss` and `sub` in the token. The OIDC standard says that no other claims
 identify a user reliably. For Microsoft Entra, it is `tid` and `oid`: there, `sub` differs between
-applications, so registering this server again would lose all users.
+applications, so registering this server again would lose all users. The issuer of a single tenant
+has `tid` in it, so the configuration only has to name `oid` as the claim for the subject.
 
 Grants refer to our own ID. When a company moves to another login server, all subjects change. The
 [command on the server](#the-command-on-the-server) can then link the new ones to the existing
@@ -1353,7 +1379,10 @@ Each part is useful on its own and can be a pull request of its own, or several.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
    connections. The configuration is tested with a real Nginx and oauth2-proxy, and a stand-in for
    the login server. From here on, there is a [shared mode](#shared-mode), which refuses to run where
-   it should not.
+   it should not. _Started:_ [checking tokens](#what-is-left-for-our-server) is in `cva-identity`,
+   with tests that sign tokens of their own. Nothing calls it yet. Still to do, in this order: users
+   in the catalog, the server (its configuration, fetching keys, who sent a request, shared mode,
+   and renewing connections), the page, and the containers with their test.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And

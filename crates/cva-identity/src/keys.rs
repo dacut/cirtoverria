@@ -1,0 +1,145 @@
+//! The public keys of a login server.
+
+use {
+    crate::{ALGORITHMS, Refusal},
+    jsonwebtoken::{
+        Algorithm, AlgorithmFamily, DecodingKey,
+        jwk::{AlgorithmParameters, EllipticCurve, Jwk, KeyOperations, PublicKeyUse},
+    },
+    serde_json::Value,
+    std::{
+        error::Error,
+        fmt::{self, Debug, Display, Formatter},
+        str::FromStr as _,
+    },
+};
+
+/// The keys that a login server signs its tokens with, as it publishes them.
+#[derive(Clone, Default)]
+pub struct Keys(Vec<Key>);
+
+#[derive(Clone)]
+struct Key {
+    /// What tokens call it (`kid`).
+    id: Option<String>,
+    kind: Kind,
+
+    /// The only way to sign that it is for, if it says so.
+    algorithm: Option<Algorithm>,
+    key: DecodingKey,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    Rsa,
+    P256,
+    P384,
+    Ed25519,
+}
+
+/// What was given as a key set is not one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotAKeySet;
+
+impl Display for NotAKeySet {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("this is not a set of keys (JWKS): it has to be JSON with a list \"keys\"")
+    }
+}
+
+impl Error for NotAKeySet {}
+
+impl Keys {
+    /// Reads a key set (JWKS, RFC 7517), which is what a login server has at its `jwks_uri`.
+    ///
+    /// Keys that cannot check a signature here are left out, as a set can have keys for other
+    /// uses and of kinds that come later: those for encryption, shared secrets, curves that are
+    /// not supported, and whatever else does not read as a key. So the result can be empty.
+    pub fn from_jwks(json: &[u8]) -> Result<Self, NotAKeySet> {
+        let set: Value = serde_json::from_slice(json).map_err(|_| NotAKeySet)?;
+        let keys = set.get("keys").and_then(Value::as_array).ok_or(NotAKeySet)?;
+        Ok(Self(keys.iter().filter_map(Key::new).collect()))
+    }
+
+    /// How many keys there are to check signatures with.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there is no key, so that every token is refused.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The key for a token that names `id` and is signed with `algorithm`.
+    pub(crate) fn find(
+        &self,
+        id: Option<&str>,
+        algorithm: Algorithm,
+    ) -> Result<&DecodingKey, Refusal> {
+        let mut named = self.0.iter().filter(|key| id.is_none() || key.id.as_deref() == id);
+        let mut fitting = named.clone().filter(|key| key.fits(algorithm));
+        match (id, fitting.next(), fitting.next()) {
+            // Without a name, it has to be clear which one is meant.
+            (None, Some(_), Some(_)) | (None, None, _) => Err(Refusal::UnknownKey),
+            (_, Some(key), _) => Ok(&key.key),
+            (Some(_), None, _) if named.next().is_some() => Err(Refusal::Algorithm),
+            (Some(_), None, _) => Err(Refusal::UnknownKey),
+        }
+    }
+}
+
+impl Debug for Keys {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.iter().map(|key| (&key.id, key.kind))).finish()
+    }
+}
+
+impl Key {
+    /// Reads one key of a set, if it is one to check signatures with.
+    fn new(key: &Value) -> Option<Self> {
+        let jwk: Jwk = serde_json::from_value(key.clone()).ok()?;
+        let common = &jwk.common;
+        if !matches!(common.public_key_use, None | Some(PublicKeyUse::Signature)) {
+            return None;
+        }
+        if common.key_operations.as_ref().is_some_and(|all| !all.contains(&KeyOperations::Verify)) {
+            return None;
+        }
+        let kind = match &jwk.algorithm {
+            AlgorithmParameters::RSA(_) => Kind::Rsa,
+            AlgorithmParameters::EllipticCurve(key) => match key.curve {
+                EllipticCurve::P256 => Kind::P256,
+                EllipticCurve::P384 => Kind::P384,
+                _ => return None,
+            },
+            AlgorithmParameters::OctetKeyPair(key) if key.curve == EllipticCurve::Ed25519 => {
+                Kind::Ed25519
+            }
+            _ => return None,
+        };
+        let algorithm = match common.key_algorithm {
+            Some(name) => Some(Algorithm::from_str(&name.to_string()).ok()?),
+            None => None,
+        };
+        let key = Self {
+            id: common.key_id.clone(),
+            kind,
+            algorithm,
+            key: DecodingKey::from_jwk(&jwk).ok()?,
+        };
+        // One that says it is for something that it cannot do is of no use.
+        ALGORITHMS.iter().any(|algorithm| key.fits(*algorithm)).then_some(key)
+    }
+
+    /// Whether a token that is signed with `algorithm` can be signed with this key.
+    fn fits(&self, algorithm: Algorithm) -> bool {
+        let is_possible = match self.kind {
+            Kind::Rsa => algorithm.family() == AlgorithmFamily::Rsa,
+            Kind::P256 => algorithm == Algorithm::ES256,
+            Kind::P384 => algorithm == Algorithm::ES384,
+            Kind::Ed25519 => algorithm == Algorithm::EdDSA,
+        };
+        is_possible && self.algorithm.is_none_or(|only| only == algorithm)
+    }
+}
