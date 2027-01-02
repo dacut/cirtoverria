@@ -33,7 +33,8 @@ use {
     cva_access::{Action, Actions, Bundle, Grant, Principal, UserId},
     cva_catalog::{
         Actor, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Identity, Item, ItemId,
-        ItemKind, MAX_DEPTH, MAX_PRINCIPAL_BYTES, MemoryCatalog, NewItem, Result, SignIn, User,
+        ItemKind, MAX_DEPTH, MAX_PRINCIPAL_BYTES, MAX_USER_GROUPS, MemoryCatalog, NewItem, Result,
+        SignIn, User,
     },
     std::{
         cell::Cell,
@@ -652,6 +653,26 @@ async fn users_are_who_signed_in(catalog: &dyn Catalog) {
     }
     assert_eq!(with("SHARED@example.com").await, [user_id(1), user_id(4)]);
     assert_eq!(with("other@example.com").await, []);
+    // Lower case has two ways to write a sigma, and upper case has one. They are the same
+    // letter, wherever they are.
+    let greek =
+        SignIn { address: Some("\u{3bf}\u{3b4}\u{3bf}\u{3c3}@example.com".into()), ..grace_again };
+    catalog.sign_in(&greek).await.unwrap();
+    assert_eq!(with("\u{39f}\u{394}\u{39f}\u{3a3}@example.com").await, [user_id(1)]);
+
+    // Too many groups to keep are not known, and not some of them as if that were all.
+    let many: Vec<String> =
+        (0..=MAX_USER_GROUPS).map(|number| format!("group {number:04}")).collect();
+    let in_many = SignIn { groups: Some(many.clone()), ..session(1, "grace", 60) };
+    assert_eq!(catalog.sign_in(&in_many).await.unwrap().groups, None);
+    let in_fewer = SignIn { groups: Some(many[1..].to_vec()), ..in_many };
+    assert_eq!(catalog.sign_in(&in_fewer).await.unwrap().groups.as_deref(), Some(&many[1..]));
+    // As many others in their place is the most that a sign-in changes. Aurora DSQL has a limit
+    // for that.
+    let others: Vec<String> =
+        (0..MAX_USER_GROUPS).map(|number| format!("other {number:04}")).collect();
+    let in_others = SignIn { groups: Some(others.clone()), ..in_fewer };
+    assert_eq!(catalog.sign_in(&in_others).await.unwrap().groups, Some(others));
 
     // Nobody becomes a user who is there already, and no user is made of what cannot be kept.
     let taken = catalog.sign_in(&session(1, "new", 40)).await;
@@ -661,7 +682,16 @@ async fn users_are_who_signed_in(catalog: &dyn Catalog) {
         let refused = catalog.sign_in(&SignIn { identity, ..session(5, "", 40) }).await;
         assert_eq!(kind(refused), Some(CatalogErrorKind::InvalidPrincipal), "{subject}");
     }
+    // Neither of a time that cannot be kept.
+    let far = SystemTime::UNIX_EPOCH + Duration::from_secs(400_000_000_000);
+    for at in [far, SystemTime::UNIX_EPOCH - Duration::from_secs(1)] {
+        let refused = catalog.sign_in(&SignIn { at, ..session(5, "new", 0) }).await;
+        assert_eq!(kind(refused), Some(CatalogErrorKind::InvalidTime));
+        let refused = catalog.set_blocked(user_id(1), Some(at)).await;
+        assert_eq!(kind(refused), Some(CatalogErrorKind::InvalidTime));
+    }
     assert_eq!(catalog.users().await.unwrap().len(), 3);
+    assert_eq!(catalog.user(user_id(1)).await.unwrap().unwrap().blocked_since, None);
 }
 
 async fn users_can_be_blocked(catalog: &dyn Catalog) {
@@ -699,6 +729,23 @@ async fn two_who_sign_in_first_at_the_same_time_are_one_user(catalog: &PostgresC
     }
     assert_eq!(ids[0], ids[1]);
     assert_eq!(catalog.users().await.unwrap().len(), 1);
+
+    // The server notes a session once for each of these requests, with the same new ID. That
+    // is not an ID that somebody else has.
+    let same = session(3, "grace", 0);
+    let made = at_the_same_time(catalog, Op::SignIn(&same), Op::SignIn(&same)).await;
+    one_was_refused(&made, &[CatalogErrorKind::Busy]);
+    let other = session(4, "edsger", 0);
+    let again = session(5, "edsger", 0);
+    let (one, two, three, four) = tokio::join!(
+        catalog.sign_in(&other),
+        catalog.sign_in(&other),
+        catalog.sign_in(&again),
+        catalog.sign_in(&other)
+    );
+    let ids = [one, two, three, four].map(|user| user.unwrap().id);
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    assert_eq!(catalog.users().await.unwrap().len(), 3);
 }
 
 /// Makes two changes in transactions that are open at the same time, and gives what came of each.

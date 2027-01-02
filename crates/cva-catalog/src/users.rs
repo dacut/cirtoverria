@@ -3,7 +3,7 @@
 use {
     crate::{CatalogError, CatalogErrorKind, MAX_PRINCIPAL_BYTES, Result},
     cva_access::UserId,
-    std::time::SystemTime,
+    std::time::{Duration, SystemTime},
 };
 
 /// The most bytes in the name of a user.
@@ -12,6 +12,25 @@ pub const MAX_USER_NAME_BYTES: usize = 400;
 /// The most bytes in the address of a user. No address that mail gets to is longer (RFC 5321,
 /// section 4.5.3.1.3, less the two brackets).
 pub const MAX_ADDRESS_BYTES: usize = 254;
+
+/// The most groups that are kept for a user. Aurora DSQL changes 3,000 rows in a transaction at
+/// most, and taking the groups of one session away and putting those of the next in their place is
+/// one.
+pub const MAX_USER_GROUPS: usize = 500;
+
+/// The first moment that is too late for a catalog: the start of the year 10000, in seconds since
+/// 1970. Databases and what reads their times do not all go further.
+const END_OF_TIME: u64 = 253_402_300_800;
+
+/// Fails if a catalog cannot keep this time: one before 1970, or after the year 9999.
+pub fn check_time(time: SystemTime) -> Result<()> {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok();
+    if since.is_some_and(|since| since < Duration::from_secs(END_OF_TIME)) {
+        return Ok(());
+    }
+    let message = "the time is before 1970 or after the year 9999";
+    Err(CatalogError::new(CatalogErrorKind::InvalidTime, message))
+}
 
 /// What a login server knows somebody by: its own name, and the one that it has for them. Nothing
 /// else in a token tells a user from all others for good.
@@ -72,7 +91,8 @@ pub struct SignIn {
     /// Their address. Only one that the login server can be believed for belongs here.
     pub address: Option<String>,
 
-    /// When the session began.
+    /// When the session began. This cannot be in the future: a later session is what counts, so
+    /// nothing that is known of the user would change until then.
     pub at: SystemTime,
 
     /// The groups that they are in, or `None` if the login server did not say.
@@ -99,14 +119,18 @@ impl Identity {
 }
 
 impl SignIn {
-    /// What a catalog keeps of this. Fails if the [identity](Identity::check) cannot be kept.
+    /// What a catalog keeps of this. Fails if the [identity](Identity::check) or the
+    /// [time](check_time) cannot be kept.
     ///
     /// The rest is not a reason to keep somebody out, so what cannot be kept of it is left out: a
     /// name with more than [`MAX_USER_NAME_BYTES`], an address with more than
     /// [`MAX_ADDRESS_BYTES`] or without an `@`, either if it is empty or has a NUL, and groups
     /// that [no grant can be for](crate::check_principal). The groups are put in order, each once.
+    /// If there are more than [`MAX_USER_GROUPS`] then, they are kept as not known, and not some
+    /// of them as if they were all.
     pub fn kept(&self) -> Result<Self> {
         self.identity.check()?;
+        check_time(self.at)?;
         let is_address =
             |address: &String| is_kept(address, MAX_ADDRESS_BYTES) && address.contains('@');
         let groups = self.groups.as_ref().map(|groups| {
@@ -116,6 +140,7 @@ impl SignIn {
             groups.dedup();
             groups
         });
+        let groups = groups.filter(|groups| groups.len() <= MAX_USER_GROUPS);
         Ok(Self {
             new_id: self.new_id,
             identity: self.identity.clone(),
@@ -128,6 +153,9 @@ impl SignIn {
 }
 
 /// What addresses are compared by: two that only differ in case are the same.
+///
+/// As for the [names of items](crate::name_key), this goes to upper case first, as some letters
+/// have several lower-case forms, such as the sigma at the end of a Greek word.
 pub fn address_key(address: &str) -> String {
-    address.to_lowercase()
+    address.to_uppercase().to_lowercase()
 }

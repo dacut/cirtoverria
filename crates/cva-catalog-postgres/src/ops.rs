@@ -27,7 +27,7 @@ use {
     cva_access::{Grant, Principal, UserId},
     cva_catalog::{
         CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId, ItemKind, MAX_DEPTH,
-        NewItem, SignIn, address_key, name_key,
+        NewItem, SignIn, address_key, check_time, name_key,
     },
     sqlx::{PgConnection, Row as _, types::time::OffsetDateTime},
     std::time::SystemTime,
@@ -430,6 +430,12 @@ async fn sign_in(connection: &mut PgConnection, sql: &Sql, new: &SignIn) -> Resu
         None => new_id.0,
     };
     // For a user who is known, this only counts if no later session of theirs does.
+    //
+    // If somebody else has just made a user for this identity, or with this ID, the database
+    // refuses this here or when it is committed, and it is tried again. Without `ON CONFLICT`,
+    // PostgreSQL would say that there is such a row already, which is not a reason to try again.
+    // The same session can be noted twice at the same time, with the same new ID.
+    check_time(*at)?;
     let write = sql.text(if known.is_some() {
         "UPDATE @.users SET name = $2, address = $3, address_key = $4, signed_in = $5,
             signed_in_with = $6, groups_known = $7
@@ -437,18 +443,19 @@ async fn sign_in(connection: &mut PgConnection, sql: &Sql, new: &SignIn) -> Resu
     } else {
         "INSERT INTO @.users
             (id, name, address, address_key, signed_in, signed_in_with, groups_known)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)"
+        VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING"
     });
     let write = sqlx::query(write).bind(id).bind(name.as_deref()).bind(address.as_deref());
     let write = write.bind(address.as_deref().map(address_key)).bind(OffsetDateTime::from(*at));
     let write = write.bind(&identity.issuer).bind(groups.is_some());
     if write.execute(&mut *connection).await?.rows_affected() == 0 {
-        return Ok(());
+        return match known {
+            Some(_) => Ok(()),
+            // Another user, whom this transaction can see, has the ID.
+            None => Err(refused(CatalogErrorKind::IdTaken, "there is a user with this ID already")),
+        };
     }
     if known.is_none() {
-        // If somebody else has just made a user for this identity, the database refuses this
-        // here or when it is committed, and it is tried again. Without `ON CONFLICT`, PostgreSQL
-        // would say that there is such a row already, which is not a reason to try again.
         let insert = sql.text(
             "INSERT INTO @.identities (issuer, subject, user_id) VALUES ($1, $2, $3)
             ON CONFLICT (issuer, subject) DO NOTHING",
@@ -483,6 +490,7 @@ async fn set_blocked(
     id: UserId,
     since: Option<SystemTime>,
 ) -> Result<(), Failure> {
+    since.map_or(Ok(()), check_time)?;
     // Whoever is blocked already stays so since then.
     let update = sql.text(
         "UPDATE @.users SET blocked_since = CASE WHEN $2::timestamptz IS NULL THEN NULL

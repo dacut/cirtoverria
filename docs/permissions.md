@@ -942,7 +942,8 @@ does not allow passing it on.
 - **Transactions can fail when they are committed,** if another one changed the same rows. The
   server has to run them again from the start. DSQL always works like this. In PostgreSQL, we use
   the isolation level `REPEATABLE READ`, so that the tests find mistakes there too.
-- **A transaction changes at most 3,000 rows,** which is more than anything here needs.
+- **A transaction changes at most 3,000 rows.** That is more than anything here needs, as long as
+  the catalog keeps at most 500 groups for a user.
 - **Changes to the tables** are made one at a time, each in a transaction of its own, and indexes
   are built in the background. The program that updates the tables has to know that.
 - **It signs in with AWS credentials** instead of a password. Amazon has a crate for that,
@@ -1008,8 +1009,10 @@ when a session begins, with what the token said then:
   session from before changes nothing. "The login server did not say which groups" is kept as
   that, and not as no groups.
 - **Only what can be kept is kept.** An issuer or a subject with more than 400 bytes is refused.
-  A name or an address that is too long, and a group that [no grant can be for](#groups), is
-  left out, as that is not a reason to keep somebody out.
+  So is a time before 1970 or after the year 9999. A name or an address that is too long, and a
+  group that [no grant can be for](#groups), is left out, as that is not a reason to keep
+  somebody out. More than 500 groups are kept as not known. That is only what the catalog
+  remembers: what somebody can do is decided with the groups in their token.
 - **Addresses are compared without regard to case,** and there is an index for them, for
   [invitations](#users-and-invitations). An index that is added later is built in the background in
   Aurora DSQL, which PostgreSQL has no word for.
@@ -1168,6 +1171,9 @@ What is not done yet, besides what the later parts are for:
   cluster in `us-west-2` and the tests of `cva-catalog-postgres`. It adds a column to two tables
   with `ADD COLUMN IF NOT EXISTS`, and does no harm there either when a statement is carried out
   a second time.
+- **Users were tried with Aurora DSQL too,** at that time and in the same way: version 3 of the
+  tables, two first requests of somebody new at the same time, and 500 groups of a user with 500
+  others in their place, which is the most that one sign-in changes.
 
 ## 7. Where this is checked
 

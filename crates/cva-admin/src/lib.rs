@@ -115,13 +115,16 @@ fn time(time: SystemTime) -> String {
 }
 
 /// A user, for people: the ID and the name on a line, and the rest below.
+///
+/// What a login server said is in quotes, with what is not a letter written out. Otherwise, a
+/// name with a line break in it could look like another user, or like somebody who is blocked.
 fn shown(user: &User) -> String {
-    let name = user.name.as_deref().unwrap_or("(no name)");
-    let address = user.address.as_ref().map(|address| format!("  <{address}>"));
+    let name = user.name.as_ref().map_or("(no name)".to_owned(), |name| format!("{name:?}"));
+    let address = user.address.as_ref().map(|address| format!("  <{address:?}>"));
     let mut lines = vec![format!("{}  {name}{}", user.id, address.unwrap_or_default())];
     let identities = user.identities.iter();
     lines.extend(
-        identities.map(|identity| format!("    - {:?} at {}", identity.subject, identity.issuer)),
+        identities.map(|identity| format!("    - {:?} at {:?}", identity.subject, identity.issuer)),
     );
     let groups = match &user.groups {
         None => "the login server did not say".to_owned(),
@@ -131,7 +134,7 @@ fn shown(user: &User) -> String {
         }
     };
     lines.push(format!(
-        "    latest session: {} at {}; groups then: {groups}",
+        "    latest session: {} at {:?}; groups then: {groups}",
         time(user.signed_in),
         user.signed_in_with
     ));

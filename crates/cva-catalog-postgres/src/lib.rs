@@ -5,7 +5,7 @@
 //! in with AWS credentials. It needs the feature `dsql`. The statements are the same for both, so
 //! they keep to what both can do. This is from PostgreSQL's documentation and the Aurora DSQL
 //! User Guide. The tests here pass with PostgreSQL 17, and with an Aurora DSQL cluster in
-//! `us-west-2` in December 2026, as its role `admin`. No other role was tried there.
+//! `us-west-2` in January 2027, as its role `admin`. No other role was tried there.
 //!
 //! # The tables
 //!
@@ -393,7 +393,7 @@ async fn wait(attempt: u32) {
 }
 
 fn busy() -> CatalogError {
-    let message = "others kept changing the same folders or projects; try again";
+    let message = "others kept changing the same things in the catalog; try again";
     CatalogError::new(CatalogErrorKind::Busy, message)
 }
 

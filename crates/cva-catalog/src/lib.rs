@@ -58,7 +58,10 @@ pub use {
     cva_access::ItemKind,
     memory::MemoryCatalog,
     name::{MAX_NAME_BYTES, name_key},
-    users::{Identity, MAX_ADDRESS_BYTES, MAX_USER_NAME_BYTES, SignIn, User, address_key},
+    users::{
+        Identity, MAX_ADDRESS_BYTES, MAX_USER_GROUPS, MAX_USER_NAME_BYTES, SignIn, User,
+        address_key, check_time,
+    },
 };
 
 /// The most folders that anything can be in, one inside the other. With this, a mistake in the
@@ -253,6 +256,9 @@ pub enum CatalogErrorKind {
     /// user is.
     InvalidPrincipal,
 
+    /// The time is not one that a catalog can keep.
+    InvalidTime,
+
     /// Others kept changing the same things. The same may work later.
     Busy,
 
@@ -371,6 +377,6 @@ pub trait Catalog: Send + Sync {
     fn users_with_address<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<Vec<User>>>;
 
     /// Blocks a user from `since` on, or no longer with `None`. Whoever is blocked already stays
-    /// so since when they were.
+    /// so since when they were. Fails if the [time](check_time) cannot be kept.
     fn set_blocked(&self, id: UserId, since: Option<SystemTime>) -> BoxFuture<'_, Result<()>>;
 }

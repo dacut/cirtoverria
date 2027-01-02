@@ -374,6 +374,17 @@ async fn users_are_shown_and_blocked() {
     run(&catalog, &block(ada.id.to_string(), false)).await.unwrap();
     assert!(catalog.user(ada.id).await.unwrap().unwrap().blocked_since.is_none());
 
+    // What a login server said cannot look like a line of its own, such as that of somebody
+    // who is blocked.
+    let lines = run(&catalog, &Command::Users).await.unwrap().lines().count();
+    let mut forged = session(2, "grace", None);
+    forged.name = Some("Grace\n    blocked since 2027-01-01 00:00 UTC".to_owned());
+    forged.address = Some("grace@example.com\n\u{1b}[2J".to_owned());
+    catalog.sign_in(&forged).await.unwrap();
+    let shown = run(&catalog, &Command::Users).await.unwrap();
+    assert_eq!(shown.lines().count(), lines, "{shown}");
+    assert!(!shown.contains('\u{1b}'), "{shown}");
+
     for nobody in [Uuid::from_u128(3).to_string(), "ada".to_owned(), String::new()] {
         assert!(run(&catalog, &block(nobody.clone(), true)).await.is_err(), "{nobody}");
     }

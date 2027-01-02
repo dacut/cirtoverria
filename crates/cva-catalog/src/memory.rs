@@ -4,7 +4,7 @@ use {
     crate::{
         BoxFuture, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Identity, Item,
         ItemId, ItemKind, MAX_DEPTH, NewItem, Node, Recorded, Result, SignIn, User, address_key,
-        check_principal, name_key,
+        check_principal, check_time, name_key,
     },
     cva_access::{Grant, Principal, UserId},
     std::{
@@ -430,6 +430,7 @@ impl State {
     }
 
     fn set_blocked(&mut self, id: UserId, since: Option<SystemTime>) -> Result<()> {
+        since.map_or(Ok(()), check_time)?;
         let user = self.users.get_mut(&id).ok_or_else(|| no_user(id))?;
         // Whoever is blocked already stays so since then.
         user.blocked_since = since.map(|since| user.blocked_since.unwrap_or(since));
