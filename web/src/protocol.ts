@@ -15,6 +15,22 @@ export interface SessionInfo {
   readonly projectIdsLast: boolean;
   /** There can be some that this does not know. */
   readonly permissions: readonly string[];
+  /**
+   * Who the user is, on a server where users sign in. Not there, or `null`, where nobody does.
+   */
+  readonly user?: UserInfo | null;
+}
+
+/** Somebody who is signed in. */
+export interface UserInfo {
+  /** What tells them from the other users of the server, for good. */
+  readonly id: string;
+  readonly name: string | null;
+  readonly address: string | null;
+  /** When they have to sign in again at the latest, in seconds since 1970. */
+  readonly sessionEnds: number;
+  /** If not, what is shared with a group is not for them, though they may be in it. */
+  readonly groupsKnown: boolean;
 }
 
 export interface ErrorInfo {

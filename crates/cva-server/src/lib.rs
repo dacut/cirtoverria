@@ -15,8 +15,29 @@
 //! same for good. The storage then only has their files, each project in a directory for its ID
 //! ([`cva_storage::project_directory`]), and nothing else in it is a project.
 //!
-//! Nobody signs in yet. So the grants of the catalog are not looked at, and whoever can reach the
+//! Unless users sign in, the grants of the catalog are not looked at, and whoever can reach the
 //! server can see all its projects, as without a catalog.
+//!
+//! # Where users sign in
+//!
+//! With the feature `sign-in`, [`serve_with_sign_in`] is for a server that several people share.
+//! A proxy in front of it signs them in at a login server, and adds the token that it got there
+//! to their requests. The server checks the token of each request with [`cva_identity`], for which
+//! it fetches the keys of the login server, and tells the catalog who has signed in. This follows
+//! the plan in `docs/permissions.md`.
+//!
+//! - Only somebody who is signed in gets an answer to a request under `/api`. Everybody else
+//!   gets the status 401, which says to sign in, and the page if the server has one.
+//! - A token that is wrong, and would be after signing in again, is a mistake in how the server
+//!   is set up. The answer says so, with the status 500, and so does the log.
+//! - Somebody who is blocked in the catalog gets the status 403 for new requests, within a few
+//!   seconds.
+//!
+//! **The grants of the catalog are not looked at yet.** Whoever is signed in sees every project,
+//! and can edit them all if anybody can.
+//!
+//! **Who sent it is only looked at when a request arrives.** So a connection that follows a
+//! project stays open, and can go on editing, when its session has ended or its user was blocked.
 //!
 //! # Editing
 //!
@@ -41,8 +62,9 @@
 //!
 //! # Security
 //!
-//! There is no way to sign in yet: whoever can reach the server can see all projects in the
-//! storage, and also change them if there is a recovery store. It only answers requests for the
+//! Unless [users sign in](crate#where-users-sign-in), whoever can reach the server can see all
+//! projects in the storage, and also change them if there is a recovery store. It only answers
+//! requests for the
 //! names in [`ServerOptions::hosts`], and WebSockets only from its own pages. Without that, any web
 //! page that its user visits could do the same.
 //!
@@ -71,10 +93,16 @@ mod known;
 mod listing;
 mod live_socket;
 mod load;
+#[cfg(feature = "sign-in")]
+mod login_keys;
 mod open;
 mod preview;
 mod project_storage;
 mod recovery;
+#[cfg(feature = "sign-in")]
+mod shared;
+#[cfg(feature = "sign-in")]
+mod sign_in;
 mod symbols;
 mod task;
 
@@ -98,6 +126,19 @@ use {
 };
 
 pub use recovery::RecoveryStore;
+#[cfg(feature = "sign-in")]
+pub use {
+    shared::tells_case,
+    sign_in::{BadSignIn, Log, SignInOptions},
+};
+
+/// What tells who sent a request, on a server where users sign in.
+#[cfg(feature = "sign-in")]
+type Gate = Arc<sign_in::Gate>;
+
+/// Without sign-in, nothing makes one.
+#[cfg(not(feature = "sign-in"))]
+type Gate = ();
 
 /// For how many of the last commands of a project it is known that they were done.
 const MAX_REMEMBERED: usize = 1_000;
@@ -290,11 +331,36 @@ pub async fn serve_with_catalog(
     serve_connections(listener, connections, router).await;
 }
 
+/// The same for a server where [users sign in](crate#where-users-sign-in) as `sign_in` says.
+///
+/// This fails at once if they never could, and anywhere but on Linux, before anybody is served.
+/// Otherwise, what it returns serves for as long as it is polled. It has to be called in a Tokio
+/// runtime.
+///
+/// Whoever calls this also has to make sure that the directory of the storage
+/// [tells upper from lower case](tells_case). Elsewhere, two spellings of a path are the same
+/// file, and the storage does not keep the files of users apart as well.
+#[cfg(feature = "sign-in")]
+pub fn serve_with_sign_in(
+    listener: TcpListener,
+    storage: Arc<dyn Storage>,
+    catalog: Arc<dyn Catalog>,
+    options: ServerOptions,
+    sign_in: SignInOptions,
+) -> Result<impl Future<Output = ()>, BadSignIn> {
+    if !cfg!(target_os = "linux") {
+        return Err(BadSignIn::NotLinux);
+    }
+    let connections = options.limits.connections;
+    let router = router_with_sign_in(storage, catalog, options, sign_in)?;
+    Ok(serve_connections(listener, connections, router))
+}
+
 /// What [`serve`] answers requests with. It has to run in a Tokio runtime with a clock. This does
 /// not see connections, so whoever uses it without [`serve`] has to limit those, and how long they
 /// last.
 pub fn router(storage: Arc<dyn Storage>, options: ServerOptions) -> Router {
-    router_for(storage, options, Known::Listed(ProjectIds::default()))
+    router_for(storage, options, Known::Listed(ProjectIds::default()), None)
 }
 
 /// What [`serve_with_catalog`] answers requests with, which is to it what [`router`] is to
@@ -307,10 +373,44 @@ pub fn router_with_catalog(
     // Each project only has its own directory. Otherwise, the grants on one would be for the files
     // of all.
     options.share_files = false;
-    router_for(storage, options, Known::Cataloged(catalog))
+    router_for(storage, options, Known::Cataloged(catalog), None)
 }
 
-fn router_for(storage: Arc<dyn Storage>, options: ServerOptions, known: Known) -> Router {
+/// What [`serve_with_sign_in`] answers requests with, which is to it what [`router`] is to
+/// [`serve`]. This does not look at where it runs.
+#[cfg(feature = "sign-in")]
+pub fn router_with_sign_in(
+    storage: Arc<dyn Storage>,
+    catalog: Arc<dyn Catalog>,
+    mut options: ServerOptions,
+    sign_in: SignInOptions,
+) -> Result<Router, BadSignIn> {
+    options.share_files = false;
+    let gate = Arc::new(sign_in::Gate::new(sign_in, catalog.clone())?);
+    let prepared = gate.clone();
+    tokio::spawn(async move { prepared.prepare().await });
+    Ok(router_for(storage, options, Known::Cataloged(catalog), Some(gate)))
+}
+
+/// Lets only those requests through to `api` that `gate` knows the sender of, whatever `api`
+/// would answer them.
+#[cfg(feature = "sign-in")]
+fn gated(api: Router<Server>, gate: Gate) -> Router<Server> {
+    api.layer(middleware::from_fn_with_state(gate, sign_in::identify))
+}
+
+/// Without sign-in, nothing can tell who sent a request, so none gets through.
+#[cfg(not(feature = "sign-in"))]
+fn gated(_: Router<Server>, (): Gate) -> Router<Server> {
+    Router::new()
+}
+
+fn router_for(
+    storage: Arc<dyn Storage>,
+    options: ServerOptions,
+    known: Known,
+    gate: Option<Gate>,
+) -> Router {
     let hosts = options.hosts.clone().into();
     let web = options.web.clone();
     let viewers = Arc::new(Semaphore::new(options.limits.viewers));
@@ -351,6 +451,12 @@ fn router_for(storage: Arc<dyn Storage>, options: ServerOptions, known: Known) -
         .route("/api/live", get(live_socket::live))
         .route("/api/{*path}", any(api::not_found))
         .method_not_allowed_fallback(api::method_not_allowed);
+    // This is all that there is under `/api`. The page, which comes after this, is for everybody,
+    // so that it can say who has to sign in.
+    let router = match gate {
+        Some(gate) => gated(router, gate),
+        None => router,
+    };
     let router = match web {
         Some(web) => router.fallback_service(ServeDir::new(web).fallback(get(api::not_found))),
         None => router.fallback(api::not_found),

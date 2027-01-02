@@ -63,8 +63,22 @@ test("responses are as the types say", () => {
     protocolVersion: PROTOCOL_VERSION,
     projectIdsLast: false,
     permissions,
+    user: null,
   };
   assert.deepEqual(example("session"), session);
+  const signedIn: SessionInfo = {
+    protocolVersion: PROTOCOL_VERSION,
+    projectIdsLast: true,
+    permissions,
+    user: {
+      id: "5f0c6a1e-9b2d-4c3e-8f4a-1b2c3d4e5f60",
+      name: "Ada Lovelace",
+      address: null,
+      sessionEnds: 1800028800,
+      groupsKnown: true,
+    },
+  };
+  assert.deepEqual(example("session-signed-in"), signedIn);
   const projects: ProjectEntry[] = [
     { id: "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d", path: "demo/demo.kicad_pro", name: "demo" },
   ];

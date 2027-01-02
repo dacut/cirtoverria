@@ -5,6 +5,7 @@ use {
         ClientMessage, Command, DrawingInfo, DrawingKind, Edit, ErrorInfo, FieldInfo, ItemInfo,
         LabelKind, Mirror, NewItem, PROTOCOL_VERSION, Permission, Position, ProjectEntry,
         ProjectInfo, SceneUpdate, ServerMessage, SessionInfo, SymbolInfo, Turn, UpdateHeader,
+        UserInfo,
     },
     serde::{Serialize, de::DeserializeOwned},
     serde_json::Value,
@@ -56,9 +57,22 @@ fn project() -> ProjectInfo {
 #[test]
 fn responses() {
     let permissions = vec![Permission::View, Permission::Edit, Permission::Save];
-    let session =
-        SessionInfo { protocol_version: PROTOCOL_VERSION, project_ids_last: false, permissions };
+    let mut session = SessionInfo {
+        protocol_version: PROTOCOL_VERSION,
+        project_ids_last: false,
+        permissions,
+        user: None,
+    };
     check(&session, include_str!("examples/session.json"));
+    session.user = Some(UserInfo {
+        id: "5f0c6a1e-9b2d-4c3e-8f4a-1b2c3d4e5f60".to_owned(),
+        name: Some("Ada Lovelace".to_owned()),
+        address: None,
+        session_ends: 1_800_028_800,
+        groups_known: true,
+    });
+    session.project_ids_last = true;
+    check(&session, include_str!("examples/session-signed-in.json"));
     let entry = ProjectEntry {
         id: "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d".to_owned(),
         path: "demo/demo.kicad_pro".to_owned(),

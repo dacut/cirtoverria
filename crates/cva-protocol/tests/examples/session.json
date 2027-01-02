@@ -1,1 +1,6 @@
-{ "protocolVersion": 4, "projectIdsLast": false, "permissions": ["view", "edit", "save"] }
+{
+  "protocolVersion": 4,
+  "projectIdsLast": false,
+  "permissions": ["view", "edit", "save"],
+  "user": null
+}
