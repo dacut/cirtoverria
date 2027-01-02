@@ -354,10 +354,11 @@ certificates to check those of a login server with.
   login server sends somebody back with. Nginx writes the whole address down when a request goes
   wrong, so its log of errors is only for what stops Nginx itself. That a request went wrong is
   in its other log, as the status. oauth2-proxy does not write requests down at all.
-- **oauth2-proxy lets nobody in without an address, or with one that was not checked,** unless
-  told otherwise. It is told otherwise (`oidc_email_claim`, `insecure_oidc_allow_unverified_email`),
-  as [everybody who can sign in is let in](#1-what-is-decided), and our server looks at addresses
-  itself. Its log then names users as the login server does, and has no addresses.
+- **oauth2-proxy lets nobody in without an address, or with one that was not checked.** So it
+  is told to take what the login server names somebody by for their address (`oidc_email_claim`),
+  of which it asks nothing more: [everybody who can sign in is let in](#1-what-is-decided), and
+  our server looks at addresses itself. Its log then names users as the login server does, and
+  has no addresses.
 - **oauth2-proxy is not told that a proxy is in front of it** (`reverse_proxy`). It would then
   believe headers about where a request is from, which a client can send too.
 - **The certificates of certbot are links** to files elsewhere in its directory, so Nginx gets
