@@ -1206,6 +1206,9 @@ signed in again since. After `noLongerAllowed`, stop and tell the user.
 > **Pitfall:** Keep the `author` as well. With another one, the user can no longer undo what they
 > did before.
 
+> **Pitfall:** A connection that the viewer closed can take long to say so, if the other end is
+> gone. Do not let what an old connection says or does change anything about the one after it.
+
 After a long time without a connection, with more than 1,000 commands by others, a command could be
 carried out twice. Most edits are harmless then: to delete something twice is rejected, and so is
 adding something with the same ID. But `move`, `turn`, `undo`, and `redo` do more each time. A

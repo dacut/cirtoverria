@@ -76,7 +76,14 @@ class FakeSocket {
     const message = new Uint8Array([header.length, 0, 0, 0, ...header, ...change]);
     this.onmessage({ data: message.buffer });
   }
+  /** Whether it only says that it is closed when {@link closed} is called, as a browser does. */
+  closesLate = false;
+
   close() {
+    if (this.closesLate) this.readyState = 2;
+    else this.closed();
+  }
+  closed() {
     this.readyState = 3;
     this.onclose();
   }
@@ -1005,6 +1012,59 @@ test("a renewal that is refused for want of a session waits for somebody to sign
   assert.equal(server.requests.length, asked);
 });
 
+test("a connection from before somebody signed in says nothing about the one after it", async (context) => {
+  const server = new FakeServer();
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  const [old] = server.sockets;
+  assert.ok(old);
+  old.open();
+  old.tell({ type: "connection", id: "one", renewEvery: 300 });
+  // A browser takes its time to say that a connection is closed if the other end is gone.
+  old.closesLate = true;
+  server.renewStatus = 401;
+  context.mock.timers.tick(300_000);
+  await settle();
+  assert.deepEqual(seen.signedOut, [true]);
+  // Nor is the server asked to renew it from here on.
+  const renewals = server.changes.length;
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.equal(server.changes.length, renewals);
+
+  server.renewStatus = 204;
+  client.signedIn();
+  await settle();
+  assert.equal(server.sockets.length, 2);
+  server.socket.open();
+  old.tell({ type: "signInAgain" });
+  old.closed();
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.deepEqual(seen.connections.at(-1), [true, null]);
+  assert.equal(server.sockets.length, 2);
+  assert.equal(server.socket.readyState, 1);
+  // What the user does goes to the connection that there is.
+  const done = client.run({ type: "undo" });
+  const commands = server.socket.sent.filter((message) => message.type === "command");
+  assert.equal(commands.length, 1);
+  for (const { id } of commands) server.socket.tell({ type: "done", id, revision: 2 });
+  await done;
+
+  // What was about to ask the server does not, once something else was refused for want of a
+  // session.
+  server.socket.close();
+  server.sessionStatus = 401;
+  client.follow("b");
+  await settle();
+  assert.deepEqual(seen.signedOut, [true, true]);
+  const asked = server.requests.length;
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.equal(server.requests.length, asked);
+});
+
 test("somebody who opens a project without a session is not taken for one who had one", async (context) => {
   const server = new FakeServer();
   server.sessionStatus = 401;
@@ -1012,6 +1072,9 @@ test("somebody who opens a project without a session is not taken for one who ha
   client.follow("a");
   await settle();
   assert.deepEqual(seen.signedOut, [false]);
+  // Another ID for the project is no reason to ask either.
+  server.id = "moved";
+  client.moveTo("moved");
   context.mock.timers.tick(3_600_000);
   await settle();
   assert.deepEqual(server.requests.filter((path) => path === "/api/session").length, 1);

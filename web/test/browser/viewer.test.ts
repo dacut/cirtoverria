@@ -10,7 +10,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, test } from "node:test";
-import { type Browser, type Page, chromium, webkit } from "playwright";
+import {
+  type Browser,
+  type Page,
+  type Route,
+  type WebSocketRoute,
+  chromium,
+  webkit,
+} from "playwright";
 import {
   BACK,
   BLUE,
@@ -168,9 +175,15 @@ beforeEach(async () => {
   isServerAway = false;
   isServerNew = false;
   screenshots = 0;
-  page.on("pageerror", (error) => errors.push(String(error)));
+  collectErrors(page);
+  // Also of the windows that it opens.
+  page.context().on("page", collectErrors);
+});
+
+function collectErrors(from: Page) {
+  from.on("pageerror", (error) => errors.push(String(error)));
   // Refusals of the content policy are only told here.
-  page.on("console", (message) => {
+  from.on("console", (message) => {
     if (message.type() !== "error") return;
     // These are only expected while there is no server.
     if (isServerAway && isFailedConnection(message.text())) return;
@@ -179,7 +192,7 @@ beforeEach(async () => {
     if (isServerNew && /status of 404/.test(message.text())) return;
     errors.push(message.text());
   });
-});
+}
 
 afterEach(async () => {
   await page.close();
@@ -588,8 +601,14 @@ async function requireSignIn(works: boolean): Promise<string[]> {
   // For all windows, as signing in again is in another one.
   const context = page.context();
   await context.route("**/api/**", async (route) => {
-    if (isSignedIn) await route.fallback();
-    else await route.fulfill({ status: 401, json: { error: "sign in to use this server" } });
+    if (!isSignedIn) {
+      return route.fulfill({ status: 401, json: { error: "sign in to use this server" } });
+    }
+    if (new URL(route.request().url()).pathname !== "/api/session") return route.fallback();
+    // A server where users sign in says who is asking.
+    const response = await route.fetch();
+    const user = { id: "ada", name: null, address: null, sessionEnds: 0, groupsKnown: true };
+    await route.fulfill({ response, json: { ...(await response.json()), user } });
   });
   await context.route("**/oauth2/start?*", async (route) => {
     const back = new URL(route.request().url()).searchParams.get("rd") ?? "";
@@ -623,26 +642,69 @@ test("somebody who is not signed in goes to sign in, and comes back to where the
   await page.getByRole("link", { name: /^demo/ }).waitFor();
   assert.deepEqual(again, ["/"]);
   await page.context().unrouteAll({ behavior: "ignoreErrors" });
+
+  // Anybody can open the page that signing in with another window ends on. These servers have
+  // nobody sign in, and it does not say that anybody did.
+  await page.goto(`${address}/signed-in.html`);
+  await page.getByRole("heading", { name: "Nobody signs in here" }).waitFor();
   expectOnlySignIn();
 });
 
 test("signing in that does not help is not tried over and over", async () => {
   const wentBackTo = await requireSignIn(false);
   await page.goto(await pageOf());
-  await page
-    .getByText(/^You are not signed in\. Signing in just now did not change that/)
-    .waitFor();
+  await page.getByText(/^You are not signed in\. You were sent to sign in before/).waitFor();
   assert.match(await page.locator("body").ariaSnapshot(), /status: Not signed in/);
-  await page.getByRole("button", { name: "Sign in" }).waitFor();
+  const signIn = page.getByRole("button", { name: "Sign in" });
+  await signIn.waitFor();
   assert.equal(wentBackTo.length, 1);
+
+  // The window to sign in with asks the server, and does not say that it worked.
+  const [other] = await Promise.all([page.waitForEvent("popup"), signIn.click()]);
+  await other.getByRole("heading", { name: "You are not signed in" }).waitFor();
+  await other.close();
+  assert.equal(wentBackTo.length, 2);
+  // If another window says so, the button stays where it is, and the page says what came of it.
+  await signIn.focus();
+  await page.evaluate(() => new BroadcastChannel("cirtoverria sign-in").postMessage("signed in"));
+  await page
+    .getByRole("alert")
+    .getByText(/^The server still does not know who you are/)
+    .waitFor();
+  assert.ok(await signIn.isVisible());
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Sign in");
+
+  // If something else is wrong after that, the button goes, as signing in does nothing about it.
+  isServerAway = true;
+  const fail = (route: Route) => route.abort();
+  await page.context().route("**/api/session", fail);
+  await page.evaluate(() => new BroadcastChannel("cirtoverria sign-in").postMessage("signed in"));
+  await page.getByText(/Trying again\.$/).waitFor();
+  assert.ok(await signIn.isHidden());
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "CANVAS");
+  await page.context().unroute("**/api/session", fail);
+  await signIn.waitFor();
+  isServerAway = false;
+
+  // Somebody who signed in and may not use the server hears that, in both windows.
+  const error = "you are blocked";
+  const refuse = (route: Route) => route.fulfill({ status: 403, json: { error } });
+  await page.context().route("**/api/session", refuse);
+  const [refused] = await Promise.all([page.waitForEvent("popup"), signIn.click()]);
+  await refused.getByRole("heading", { name: "Not allowed" }).waitFor();
+  await refused.getByText(error).waitFor();
+  await refused.close();
+  await page.getByText(error).waitFor();
+  assert.match(await page.locator("body").ariaSnapshot(), /status: Not allowed/);
+  assert.ok(await signIn.isHidden());
+  await page.context().unroute("**/api/session", refuse);
+  errors = errors.filter((text) => !/status of 403/.test(text));
 
   await page.goto(address);
   const alert = page.getByRole("alert");
-  await alert
-    .getByText(/^You are not signed in\. Signing in just now did not change that/)
-    .waitFor();
-  // Two, with the one before.
-  assert.equal(wentBackTo.length, 2);
+  await alert.getByText(/^You are not signed in\. You were sent to sign in before/).waitFor();
+  // One more than before.
+  assert.equal(wentBackTo.length, 4);
   const link = page.getByRole("link", { name: "Sign in" });
   assert.equal(await link.getAttribute("href"), "/oauth2/start?rd=%2F");
   await page.context().unrouteAll({ behavior: "ignoreErrors" });
@@ -650,6 +712,12 @@ test("signing in that does not help is not tried over and over", async () => {
 });
 
 test("somebody whose session ended signs in with another window, and goes on", async () => {
+  // So that a connection can be lost without the server, further down.
+  const connections: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/live/, (connection) => {
+    connections.push(connection);
+    connection.connectToServer();
+  });
   await open();
   await page.locator(".connection.live").waitFor();
   const wentBackTo = await requireSignIn(true);
@@ -662,15 +730,36 @@ test("somebody whose session ended signs in with another window, and goes on", a
   // The page stays where it is, with what the user did.
   assert.equal(wentBackTo.length, 0);
 
-  // With the keyboard alone.
+  // With the keyboard alone. A browser can refuse to open the window, which the page says.
   await page.getByRole("button", { name: "Sign in" }).focus();
+  await page.evaluate(() => {
+    const { open } = window;
+    window.open = () => {
+      window.open = open;
+      return null;
+    };
+  });
+  await page.keyboard.press("Enter");
+  const refused = page.getByRole("alert").getByText(/^The browser did not open a window/);
+  await refused.waitFor();
   const [other] = await Promise.all([page.waitForEvent("popup"), page.keyboard.press("Enter")]);
+  assert.ok(await refused.isHidden());
   if (!other.isClosed()) await other.waitForEvent("close");
   assert.deepEqual(wentBackTo, ["/signed-in.html"]);
   await page.locator(".connection.live").waitFor();
   assert.ok(await page.getByRole("button", { name: "Sign in" }).isHidden());
   // The button is gone, and the focus is not lost with it.
   assert.equal(await page.evaluate(() => document.activeElement?.tagName), "CANVAS");
+
+  // Once more, with the same server, so that nothing else is wrong in between.
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+  await requireSignIn(true);
+  await connections.at(-1)?.close({ code: 1000 });
+  const signIn = page.getByRole("button", { name: "Sign in" });
+  const [second] = await Promise.all([page.waitForEvent("popup"), signIn.click()]);
+  if (!second.isClosed()) await second.waitForEvent("close");
+  await page.locator(".connection.live").waitFor();
+  assert.ok(await signIn.isHidden());
   await page.context().unrouteAll({ behavior: "ignoreErrors" });
   expectOnlySignIn();
 });

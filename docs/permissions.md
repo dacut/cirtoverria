@@ -310,8 +310,15 @@ If the session ends while the page is open:
    drops them, or they would be carried out in the wrong name.
 
 The page does all of this. It goes to sign in once: if the server still does not know who is
-asking when it is back, it says so and stays, with the button, as going again could go on forever.
-Not built yet: the warning shortly before a session ends.
+asking when it is back, it says so and stays, with a button or a link to sign in, as going again
+could go on forever. It does not say why, which it cannot know: the user can also have turned
+back. The page that the small window ends on asks the server before it says that anybody is signed
+in, as anybody can open it. If the server still does not know the user after that, the first page
+says so, and keeps its button.
+
+Not built yet: the warning shortly before a session ends. A page that waits for somebody to sign
+in only hears of it from that small window, not if they sign in elsewhere. The address that starts
+signing in is the one of oauth2-proxy, and the other proxies in the table above have other ones.
 
 What to watch out for in the configuration, which we should provide and test:
 

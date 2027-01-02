@@ -43,9 +43,12 @@ export const UNKNOWN_PROJECT =
 /** What to say if it has none, and its IDs last. */
 export const GONE_PROJECT = "The server has no such project. It may have been deleted.";
 
-/** Why commands are dropped that somebody else than who is signed in now had not sent yet. */
+/**
+ * Why a command is dropped that had no answer when somebody else signed in. Whether the server
+ * carried it out before that is not known.
+ */
 export const OTHER_USER =
-  "Somebody else is signed in now, so what you did since the session ended was dropped.";
+  "somebody else is signed in now, and the server is not asked for this in their name";
 
 /** How many drawings to keep, so that they are shown at once when the user goes back. */
 const KEPT_DRAWINGS = 8;
@@ -338,7 +341,8 @@ export class ProjectClient {
     if (this.isClosed || project === this.project) return;
     this.project = project;
     // A connection is to the project with the old ID, which the server knows, so it is left alone.
-    if (this.socket) return;
+    // Without a session, the server is asked once there is one.
+    if (this.socket || this.isSignedOut) return;
     clearTimeout(this.timer);
     this.delay = FIRST_DELAY;
     void this.connect();
@@ -374,7 +378,10 @@ export class ProjectClient {
     // What is still on its way is from before.
     this.attempt++;
     clearTimeout(this.timer);
-    this.socket?.close();
+    // A browser can take long to say that a connection is closed if the other end is gone, and
+    // somebody can have signed in by then. So this does not wait for that.
+    const socket = this.leave();
+    socket?.close();
     this.events.signedOut(this.user !== undefined);
   }
 
@@ -439,24 +446,33 @@ export class ProjectClient {
       this.signs = setInterval(() => this.watch(), SIGN_OF_LIFE);
     };
     socket.onmessage = ({ data }) => {
-      if (this.isClosed) return;
+      if (this.isClosed || socket !== this.socket) return;
       if (typeof data === "string") this.receive(JSON.parse(data) as ServerMessage);
       else this.change(data as ArrayBuffer);
     };
     socket.onclose = () => {
-      this.socket = null;
-      // The next one can be to another instance.
-      this.instance = null;
-      this.refused = -1;
-      this.useless = 0;
-      clearInterval(this.signs);
-      clearInterval(this.renewals);
+      // One that was left says nothing about the one after it.
+      if (socket !== this.socket) return;
+      this.leave();
       this.connectLater("The connection to the server was lost.");
     };
   }
 
+  /** Has no connection from here on. Gives the one that there was, which can still be open. */
+  private leave(): WebSocket | null {
+    const { socket } = this;
+    this.socket = null;
+    // The next one can be to another instance.
+    this.instance = null;
+    this.refused = -1;
+    this.useless = 0;
+    clearInterval(this.signs);
+    clearInterval(this.renewals);
+    return socket;
+  }
+
   private connectLater(problem: string) {
-    if (this.isClosed || this.isSignedOut) return;
+    if (this.isClosed) return;
     this.events.connection(false, problem);
     // Not all at the same time after the server was started again.
     this.timer = setTimeout(() => void this.connect(), this.delay * (0.75 + Math.random() / 2));

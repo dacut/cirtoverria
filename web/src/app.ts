@@ -88,8 +88,10 @@ async function showProjects() {
 
 /** What to say to somebody whom the server does not know, and who is not sent to sign in. */
 function notSignedIn(hasTried: boolean): string {
+  // Why they are back without a session is not known: they can also have turned back.
   const tried =
-    " Signing in just now did not change that, which whoever runs this server has to look at.";
+    " You were sent to sign in before, and the server still does not know who you are. If " +
+    "signing in does not change that, whoever runs this server has to look at it.";
   return `You are not signed in.${hasTried ? tried : ""}`;
 }
 
@@ -97,6 +99,15 @@ function notSignedIn(hasTried: boolean): string {
 const SESSION_ENDED =
   "Your session has ended, and nothing is being saved. Sign in to go on: what you did is kept " +
   "until then.";
+
+/** What to say if a window said that somebody signed in, and the server knows nothing of it. */
+const STILL_UNKNOWN =
+  "The server still does not know who you are. Sign in once more. If that does not change it, " +
+  "whoever runs this server has to look at it.";
+
+const NO_WINDOW =
+  "The browser did not open a window to sign in with. Allow this page to open windows, and try " +
+  "again.";
 
 class ProjectPage {
   /** The ID of the project. */
@@ -112,6 +123,8 @@ class ProjectPage {
   private isSaving = false;
   /** Whether somebody signs in with another window from here on, and the page stays. */
   private staysToSignIn = false;
+  /** Whether a window said that somebody signed in, and the server has not answered since. */
+  private heardSignIn = false;
 
   private info: ProjectInfo | null = null;
   /** The drawing that the user asked for, or `null` for whatever there is. */
@@ -134,7 +147,7 @@ class ProjectPage {
   private readonly signInButton = button("Sign in", "Sign in, in another window", () =>
     this.signIn(),
   );
-  /** Whether the browser refused to open a window. It is said aloud, as it follows a click. */
+  /** Why signing in did not work. It is said aloud, as it follows what the user did. */
   private readonly signInProblem = element("p", { hidden: true, role: "alert" });
   private readonly signInNotice = element(
     "div",
@@ -314,17 +327,25 @@ class ProjectPage {
       permissions: (permissions: readonly string[]) => {
         // Only somebody whom the server knows is told this.
         signInWorked();
+        this.hideSignIn();
         this.permissions = permissions;
       },
       project: (info: ProjectInfo) => this.onProject(info),
       drawing: (id: string, scene: Scene | null) => this.onDrawing(id, scene),
-      connection: (isLive: boolean, problem: string | null) => this.onConnection(isLive, problem),
+      connection: (isLive: boolean, problem: string | null) => {
+        // Whatever is wrong now, it is not that somebody has to sign in.
+        if (problem !== null) this.hideSignIn();
+        this.onConnection(isLive, problem);
+      },
       drawingProblem: (id: string, problem: string) => {
         if (id === this.wanted) this.say(problem, () => this.client.retry());
       },
       unknown: (idsLast: boolean) => void this.findAgain(idsLast),
       signedOut: (hadSession: boolean) => this.onSignedOut(hadSession),
-      ended: (problem: string) => this.onConnection(false, problem, "Not allowed"),
+      ended: (problem: string) => {
+        this.hideSignIn();
+        this.onConnection(false, problem, "Not allowed");
+      },
     };
     // Every window hears this, also those that wait for nothing.
     onSignedIn(() => this.onSignedIn());
@@ -505,27 +526,38 @@ class ProjectPage {
     this.staysToSignIn = true;
     const problem = hadSession ? SESSION_ENDED : notSignedIn(went === "tried");
     this.onConnection(false, problem, "Not signed in");
-    this.signInProblem.hidden = true;
+    this.saySignInProblem(this.heardSignIn ? STILL_UNKNOWN : null);
+    this.heardSignIn = false;
     this.signInNotice.hidden = false;
   }
 
   private signIn() {
-    const isOpen = openSignInWindow();
-    this.signInProblem.hidden = isOpen;
-    this.signInProblem.textContent = isOpen
-      ? ""
-      : "The browser did not open a window to sign in with. Allow this page to open windows, " +
-        "and try again.";
+    this.saySignInProblem(openSignInWindow() ? null : NO_WINDOW);
   }
 
-  /** A window says that somebody signed in. Whether that is so shows when the server is asked. */
+  private saySignInProblem(problem: string | null) {
+    this.signInProblem.hidden = problem === null;
+    this.signInProblem.textContent = problem;
+  }
+
+  /**
+   * A window says that somebody signed in. Whether that is so shows when the server is asked, and
+   * the button stays until then.
+   */
   private onSignedIn() {
+    if (this.signInNotice.hidden) return;
+    this.heardSignIn = true;
+    this.client.signedIn();
+  }
+
+  /** The server knows who is asking, or something else is wrong. */
+  private hideSignIn() {
+    this.heardSignIn = false;
     if (this.signInNotice.hidden) return;
     const hadFocus = this.signInNotice.contains(document.activeElement);
     this.signInNotice.hidden = true;
     // The button is gone, and the focus must not be lost with it.
     if (hadFocus) this.viewer.focus();
-    this.client.signedIn();
   }
 
   /**

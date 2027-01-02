@@ -21,9 +21,9 @@ export function signInAddress(back = location.pathname + location.search): strin
 
 /**
  * Sends the page to sign in, and back to where it is. What happened instead, if it did not:
- * `"tried"` if the page just came back from there, and the server still does not know who is
- * asking, so that going again would go on forever. `"cannot"` if the page cannot keep that it
- * went, so that it could not tell.
+ * `"tried"` if it went before, and the server still does not know who is asking, so that going
+ * again could go on forever. That says nothing about why: they can also have turned back.
+ * `"cannot"` if the page cannot keep that it went, so that it could not tell.
  */
 export function goToSignIn(): "gone" | "tried" | "cannot" {
   try {
@@ -37,7 +37,8 @@ export function goToSignIn(): "gone" | "tried" | "cannot" {
     // The user can forbid pages to store anything.
     return "cannot";
   }
-  location.assign(signInAddress());
+  // In place of this page, as it would only send whoever goes back to it there again.
+  location.replace(signInAddress());
   return "gone";
 }
 
@@ -57,7 +58,10 @@ export function signInWorked() {
 export function openSignInWindow(): boolean {
   const done = new URL("signed-in.html", location.href).pathname;
   const features = "popup,width=520,height=680";
-  return window.open(signInAddress(done), "cirtoverria-sign-in", features) !== null;
+  const opened = window.open(signInAddress(done), "cirtoverria-sign-in", features);
+  // One that was open already does not come to the front by itself.
+  opened?.focus();
+  return opened !== null;
 }
 
 /**
