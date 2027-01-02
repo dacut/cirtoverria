@@ -12,6 +12,7 @@ use {
         Router,
         body::Body,
         http::{Request, Response, StatusCode},
+        response::Redirect,
         routing::get as on_get,
     },
     base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
@@ -100,6 +101,9 @@ fn claims(subject: &str, ago: u64, changes: Value) -> Value {
 struct KeyServer {
     keys: Arc<Mutex<String>>,
     fetched: Arc<AtomicUsize>,
+
+    /// How long it takes to answer.
+    delay: Arc<Mutex<Duration>>,
     url: String,
 }
 
@@ -109,15 +113,24 @@ impl KeyServer {
         let url = format!("http://{}/keys", listener.local_addr().unwrap());
         let keys = Arc::new(Mutex::new(Signer::key_set(signers)));
         let fetched = Arc::new(AtomicUsize::new(0));
-        let (sent, counted) = (keys.clone(), fetched.clone());
+        let delay = Arc::new(Mutex::new(Duration::ZERO));
+        let (sent, counted, slow) = (keys.clone(), fetched.clone(), delay.clone());
         let send = move || {
             counted.fetch_add(1, Ordering::SeqCst);
-            let keys = sent.lock().unwrap().clone();
-            async move { keys }
+            let (keys, delay) = (sent.lock().unwrap().clone(), *slow.lock().unwrap());
+            async move {
+                time::sleep(delay).await;
+                keys
+            }
         };
-        let router = Router::new().route("/keys", on_get(send));
+        let (elsewhere, refused) = (url.clone(), Signer::key_set(signers));
+        let router = Router::new()
+            .route("/keys", on_get(send))
+            .route("/moved", on_get(move || async move { Redirect::temporary(&elsewhere) }))
+            .route("/refused", on_get(move || async move { (StatusCode::FORBIDDEN, refused) }))
+            .route("/large", on_get(|| async { " ".repeat(2 << 20) }));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        Self { keys, fetched, url }
+        Self { keys, fetched, delay, url }
     }
 
     fn set(&self, signers: &[&Signer]) {
@@ -232,6 +245,14 @@ async fn who_is_signed_in_gets_data() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
         assert!(response.headers().contains_key("www-authenticate"), "{path}");
     }
+    // Also for what the server would refuse anyway, so that a page knows to sign in first.
+    for method in ["POST", "PUT", "DELETE", "OPTIONS", "HEAD"] {
+        let request =
+            Request::builder().method(method).uri("/api/session").header("host", "localhost");
+        let request = request.body(Body::empty()).unwrap();
+        let response = shared.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{method}");
+    }
     assert_eq!(shared.ask("/", None, &[]).await.status(), StatusCode::OK);
     assert!(shared.users().await.is_empty());
 
@@ -330,6 +351,14 @@ async fn an_ended_session_says_to_sign_in_again() {
     assert_eq!(with_secret.status(Some(&expired), &[]).await.0, 401);
     assert_eq!(with_secret.status(Some(&expired), &secret).await.0, 200);
 
+    // A page is told when its user has to sign in again, which is when the token expires
+    // unless the proxy goes on with it.
+    let soon = login.token(&claims("grace", HOUR - 600, json!({})));
+    let ends = plain.session(&soon, &[]).await.user.unwrap().session_ends;
+    assert!(now() < ends && ends < now() + HOUR, "{}", ends - now());
+    let ends = with_secret.session(&soon, &secret).await.user.unwrap().session_ends;
+    assert!(ends > now() + 6 * HOUR, "{}", ends - now());
+
     let over = login.token(&claims("ada", 9 * HOUR, json!({})));
     assert_eq!(plain.status(Some(&over), &[]).await.0, 401);
     assert_eq!(with_secret.status(Some(&over), &secret).await.0, 401);
@@ -390,16 +419,77 @@ async fn without_keys_nobody_is_let_in_for_now() {
         assert_eq!(shared.status(Some(&token), &[]).await.0, 503);
     }
     assert_eq!(shared.status(None, &[]).await.0, 401);
+    // Whoever runs the server reads why, once.
     let said = shared.said();
-    assert!(said.iter().any(|line| line.contains(&url)), "{said:?}");
-    assert!(said.len() <= 2, "{said:?}");
+    assert!(said[0].contains(&url) && said.len() == 1, "{said:?}");
 
-    // What is there is not a set of keys, or has none that can be used.
+    // What is there has no key that can be used, or is not a set of keys. The login server is not
+    // asked again for each request.
     let keys = KeyServer::start(&[]).await;
     let shared = Shared::new(&keys.url, |_| {});
-    assert_eq!(shared.status(Some(&token), &[]).await.0, 503);
+    for _ in 0..3 {
+        assert_eq!(shared.status(Some(&token), &[]).await.0, 503);
+    }
+    assert_eq!(keys.fetched(), 1);
     *keys.keys.lock().unwrap() = "<html>".to_owned();
-    assert_eq!(shared.status(Some(&token), &[]).await.0, 503);
+    assert_eq!(Shared::new(&keys.url, |_| {}).status(Some(&token), &[]).await.0, 503);
+
+    // Nor if the answer is not that all is well, is elsewhere, which could be anybody's, or is
+    // too much.
+    let keys = KeyServer::start(&[&login]).await;
+    assert_eq!(Shared::new(&keys.url, |_| {}).status(Some(&token), &[]).await.0, 200);
+    for other in ["/none", "/refused", "/moved", "/large"] {
+        let url = keys.url.replace("/keys", other);
+        assert_eq!(Shared::new(&url, |_| {}).status(Some(&token), &[]).await.0, 503, "{other}");
+    }
+}
+
+/// Keys that cannot be fetched again are still believed for a while, as the login server can be
+/// away for a moment, but not for good: it may have taken one back.
+#[tokio::test]
+async fn old_keys_are_not_believed_for_good() {
+    let login = Signer::new("a");
+    let keys = KeyServer::start(&[&login]).await;
+    let shared = Shared::new(&keys.url, |_| {});
+    let token = || login.token(&claims("ada", 60, json!({})));
+    assert_eq!(shared.status(Some(&token()), &[]).await.0, 200);
+
+    *keys.keys.lock().unwrap() = "<html>".to_owned();
+    let later = |hours: u64| async move {
+        time::pause();
+        time::advance(Duration::from_secs(hours * HOUR)).await;
+        time::resume();
+    };
+    later(2).await;
+    assert_eq!(shared.status(Some(&token()), &[]).await.0, 200);
+    later(30).await;
+    assert_eq!(shared.status(Some(&token()), &[]).await.0, 503);
+    assert!(shared.said().iter().any(|line| line.contains("too old")), "{:?}", shared.said());
+
+    keys.set(&[&login]);
+    later(1).await;
+    assert_eq!(shared.status(Some(&token()), &[]).await.0, 200);
+}
+
+/// Somebody whose request made the server ask for new keys can go away before the answer. The
+/// next one then asks again, and is not told that the server is set up wrongly.
+#[tokio::test]
+async fn keys_are_asked_for_again_after_who_asked_went_away() {
+    let (old, new) = (Signer::new("old"), Signer::new("new"));
+    let keys = KeyServer::start(&[&old]).await;
+    let shared = Shared::new(&keys.url, |_| {});
+    let token = |signer: &Signer| signer.token(&claims("ada", 60, json!({})));
+    assert_eq!(shared.status(Some(&token(&old)), &[]).await.0, 200);
+
+    keys.set(&[&new]);
+    *keys.delay.lock().unwrap() = Duration::from_millis(500);
+    let fetched = keys.fetched();
+    let newer = token(&new);
+    let gone = time::timeout(Duration::from_millis(100), shared.status(Some(&newer), &[]));
+    assert!(gone.await.is_err());
+    assert_eq!(keys.fetched(), fetched + 1);
+    *keys.delay.lock().unwrap() = Duration::ZERO;
+    assert_eq!(shared.status(Some(&token(&new)), &[]).await.0, 200);
 }
 
 /// Somebody who is blocked is refused within a few seconds, with an answer that does not send
@@ -469,12 +559,24 @@ async fn groups_come_from_the_proxy_with_its_secret() {
     assert_eq!(groups("joan").await.unwrap(), [""; 0]);
     assert!(shared.said().is_empty());
 
+    // More than the catalog keeps are still known, as what somebody can do is decided with
+    // those of the token.
+    let many: Vec<String> = (0..501).map(|number| format!("g{number}")).collect();
+    let many = many.join(",");
+    let lise = login.token(&claims("lise", 60, json!({})));
+    let session = shared.session(&lise, &[secret, ("groups", many.as_str())]).await;
+    assert!(session.user.unwrap().groups_known);
+    assert!(groups("lise").await.is_none());
+    assert_eq!(shared.said().len(), 1);
+
     let mary = login.token(&claims("mary", 60, json!({})));
     let session = shared.session(&mary, &[("groups", "a")]).await;
     assert!(!session.user.unwrap().groups_known);
     assert!(groups("mary").await.is_none());
-    let id = shared.users().await.into_iter().find(|user| user.groups.is_none()).unwrap().id.0;
-    assert!(shared.said().iter().any(|line| line.contains(&id.to_string())));
+    let users = shared.users().await;
+    let id = users.iter().find(|user| user.identities[0].subject == "mary").unwrap().id.0;
+    let said = shared.said();
+    assert!(said.iter().any(|line| line.contains(&id.to_string()) && line.contains("not known")));
 }
 
 /// Users cannot sign in with options that could never work, and the server says so at once.

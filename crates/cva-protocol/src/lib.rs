@@ -128,7 +128,8 @@ pub struct UserInfo {
     /// Their address, if the login server says that it is theirs.
     pub address: Option<String>,
 
-    /// When their session ends, in seconds since 1970. They have to sign in again then.
+    /// When they have to sign in again at the latest, in seconds since 1970. That is when their
+    /// session ends, or before, if the server does not believe their token for that long.
     pub session_ends: u64,
 
     /// Whether the server knows which groups they are in. If not, what is shared with a group is

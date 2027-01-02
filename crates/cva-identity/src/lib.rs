@@ -230,6 +230,11 @@ pub struct Identity {
     /// When the session has to end, whether or not the proxy still has it.
     pub session_ends: u64,
 
+    /// Until when a request like this one is believed, so when the user has to sign in again at
+    /// the latest. That is when the session ends, or before, when the token expires and the
+    /// request does not have the secret of the proxy.
+    pub good_until: u64,
+
     /// When the user last proved to the login server who they are, if the token says so
     /// (`auth_time`). This can be long before the session began.
     pub signed_in: Option<u64>,
@@ -398,7 +403,11 @@ pub fn check(
     if now >= session_ends {
         return Err(Refusal::SessionOver);
     }
-    if now >= expires.saturating_add(options.leeway) && !is_from_proxy {
+    let good_until = match is_from_proxy {
+        true => session_ends,
+        false => session_ends.min(expires.saturating_add(options.leeway)),
+    };
+    if now >= good_until {
         return Err(Refusal::Expired);
     }
 
@@ -425,6 +434,7 @@ pub fn check(
         groups,
         session_began: issued,
         session_ends,
+        good_until,
         // Nothing here depends on it, so one that is not a time is as good as none.
         signed_in: claims.time("auth_time").ok().flatten(),
     })

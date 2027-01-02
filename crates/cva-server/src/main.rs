@@ -392,18 +392,21 @@ mod shared {
     ) -> Result<(), String> {
         let root = storage.root().display().to_string();
         let address = listener.local_addr().map_err(|error| error.to_string())?;
-        let issuer = &sign_in.tokens.issuer;
+        let issuer = sign_in.tokens.issuer.clone();
+        let edit = if options.editing.is_some() { ", and can change it" } else { "" };
+        // Nothing is said to be served before it is known that users can sign in like this.
+        let serving = serve_with_sign_in(listener, Arc::new(storage), catalog, options, sign_in);
+        let serving = serving.map_err(|error| error.to_string())?;
         println!(
             "Serving the projects of the catalog, with their files in {root}, on \
              http://{address}, to those who sign in at {issuer}"
         );
-        let edit = if options.editing.is_some() { ", and can change it" } else { "" };
         println!(
             "Grants are not looked at yet: whoever signs in sees every project{edit}. Do not \
              share this server before they are."
         );
-        let served = serve_with_sign_in(listener, Arc::new(storage), catalog, options, sign_in);
-        served.await.map_err(|error| error.to_string())
+        serving.await;
+        Ok(())
     }
 }
 

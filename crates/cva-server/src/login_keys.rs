@@ -36,8 +36,13 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const MAX_BYTES: usize = 1 << 20;
 
 /// How long keys are used before they are fetched again. A key that the login server no longer
-/// has is not believed for longer than this.
+/// has is not believed for longer than this, as long as the login server answers.
 const MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// How long keys are believed that cannot be fetched again. Otherwise, whoever keeps the server
+/// from the login server could go on with a key that was taken back. No session lasts much longer
+/// without the login server anyway.
+const MAX_UNFETCHED: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long to wait before the login server is asked again because keys are old or missing, and
 /// again because of what a token says. Otherwise, tokens with made-up names of keys would make
@@ -92,6 +97,11 @@ pub(crate) struct LoginKeys {
     log: Log,
 }
 
+/// Whether this was less than `most` ago.
+fn recently(time: Option<Instant>, most: Duration) -> bool {
+    time.is_some_and(|time| time.elapsed() < most)
+}
+
 /// Whether this name is for the computer itself.
 fn is_local(host: &str) -> bool {
     let address = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
@@ -138,27 +148,44 @@ impl LoginKeys {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The keys, if they are new enough, or were asked for a moment ago.
-    fn usable(&self) -> Option<Arc<Keys>> {
+    /// Whether the keys are new enough, or were asked for a moment ago.
+    fn is_settled(&self) -> bool {
         let state = self.state();
-        let within = |time: Option<Instant>, most| time.is_some_and(|time| time.elapsed() < most);
-        let usable = within(state.fetched, MAX_AGE) || within(state.tried, PAUSE);
-        usable.then(|| state.keys.clone())
+        recently(state.fetched, MAX_AGE) || recently(state.tried, PAUSE)
+    }
+
+    /// The keys as they are, or none if they are too old to be believed at all.
+    fn believed(&self) -> Arc<Keys> {
+        let mut state = self.state();
+        if state.fetched.is_some_and(|fetched| fetched.elapsed() >= MAX_UNFETCHED) {
+            state.keys = Arc::default();
+            state.fetched = None;
+            let url = &self.url;
+            self.log.say(&format!(
+                "the keys of the login server are too old, and no new ones came from {url}: \
+                 nobody is let in until they do"
+            ));
+        }
+        state.keys.clone()
     }
 
     /// The keys to check a token with. They are fetched first if there are none, or they are
-    /// old. If that fails, these are the old ones, or none.
+    /// old. If that fails, these are the old ones for up to a day, and then none.
     pub(crate) async fn current(&self) -> Arc<Keys> {
-        if let Some(keys) = self.usable() {
-            return keys;
+        if self.is_settled() {
+            return self.believed();
         }
-        let _turn = self.turn.lock().await;
+        let has_keys = self.state().fetched.is_some();
+        // Who has keys does not wait for somebody else who is fetching newer ones.
+        let turn = match has_keys {
+            true => self.turn.try_lock().ok(),
+            false => Some(self.turn.lock().await),
+        };
         // Somebody else may have fetched them in the meantime.
-        if let Some(keys) = self.usable() {
-            return keys;
+        if turn.is_some() && !self.is_settled() {
+            self.fetch(false).await;
         }
-        self.fetch().await;
-        self.state().keys.clone()
+        self.believed()
     }
 
     /// The keys as the login server has them now, for a token that names a key that `than` does
@@ -166,28 +193,31 @@ impl LoginKeys {
     pub(crate) async fn newest(&self, than: &Arc<Keys>) -> Option<Arc<Keys>> {
         let _turn = self.turn.lock().await;
         let ask = {
-            let mut state = self.state();
+            let state = self.state();
             // Otherwise, somebody has fetched them since.
             let same = Arc::ptr_eq(&state.keys, than);
-            let ask = same && state.asked.is_none_or(|asked| asked.elapsed() >= PAUSE);
-            if ask {
-                state.asked = Some(Instant::now());
-            }
-            ask
+            // Nor if the login server did not answer a moment ago, whoever asked.
+            let unanswered = state.failed && recently(state.tried, PAUSE);
+            same && !recently(state.asked, PAUSE) && !unanswered
         };
         if ask {
-            self.fetch().await;
+            self.fetch(true).await;
         }
         let state = self.state();
         (!state.failed).then(|| state.keys.clone())
     }
 
-    /// Asks the login server for its keys, and keeps them if they arrive.
-    async fn fetch(&self) {
+    /// Asks the login server for its keys, and keeps them if they arrive. `asked` says that this
+    /// is because of what a token said.
+    async fn fetch(&self, asked: bool) {
         let fetched = timeout(PATIENCE, self.get()).await;
         let fetched = fetched.unwrap_or_else(|_| Err("it took too long".to_owned()));
         let mut state = self.state();
         state.tried = Some(Instant::now());
+        // Only now: if whoever asked went away before the answer, the next one asks again.
+        if asked {
+            state.asked = state.tried;
+        }
         state.failed = fetched.is_err();
         match fetched {
             Ok(keys) => {
@@ -203,7 +233,7 @@ impl LoginKeys {
                 state.keys = Arc::new(keys);
                 state.fetched = state.tried;
             }
-            // This is not more often than once for each pause.
+            // This is not more often than once for each pause, as nobody asks again before.
             Err(why) => {
                 let url = &self.url;
                 self.log

@@ -244,8 +244,8 @@ reads the headers.
 - **An address counts** if the token says that it is verified, or if its domain is one that the
   configuration believes this login server for.
 
-**The server does this for every request for data,** when it is started with `--issuer`, and built
-with the feature `sign-in`. `cva-server --help` has the options, which are the name of the header,
+**The server does this for every request under `/api`,** when it is started with `--issuer`, and
+built with the feature `sign-in`. `cva-server --help` has the options, which are the name of the header,
 the issuer, the audience, where the keys are, and what the points above can be set to.
 
 - **Only who is signed in gets data.** Everybody gets the page itself, which has to be there to say
@@ -254,20 +254,28 @@ the issuer, the audience, where the keys are, and what the points above can be s
   is not among them, but for that not more than once a minute. They have to be at an address with
   HTTPS, or on the same computer, as whoever can change them on the way can be anybody. Nothing is
   followed to another address.
+- **Keys that cannot be fetched again are believed for a day.** The login server can be away for a
+  moment, and everybody who is signed in should go on. But a key that it took back must not stay
+  good for as long as somebody keeps our server from it. After a day, nobody is let in until the
+  keys arrive.
 - **Without keys, nobody is let in, and nobody is sent away.** The answer is 503, as for a storage
   that is gone for now, and not 401 or 500: signing in again would not help, and nothing is set up
   wrongly.
 - **A token that is wrong gets 500,** and a line in the log that says why, at most once a minute
   for the same reason. No token and no secret is ever in the log, and users are named by their IDs.
 - **The catalog is told once for each session,** which is the subject of a token and when it was
-  issued. It is asked every few seconds whether the user is blocked. Somebody who is gets 403, with
-  the name that they are signed in with, until [Everyone](#built-in-groups) is there to be treated
-  as.
-- **`/api/session` says who is signed in,** when their session ends, and whether their groups are
-  known, so that the page can say so.
+  issued. It is asked every few seconds whether the user is blocked. Somebody who is gets 403 for
+  new requests, with the name that they are signed in with, until
+  [Everyone](#built-in-groups) is there to be treated as.
+- **`/api/session` says who is signed in,** whether their groups are known, and when they have to
+  sign in again, so that the page can say so. Without the secret of the proxy, that is when the
+  token expires, and not when the session ends.
 
-Not built yet: [ending connections](#what-is-left-for-our-server), which stay open after a session
-has ended, and [who can use the server](#who-can-use-the-server).
+Not built yet: [ending connections](#what-is-left-for-our-server). Who sent it is only looked at
+when a request arrives, so a connection that follows a project stays open, and can go on editing,
+after its session has ended or its user was blocked. That is not "at once, for open connections
+too", as [below](#how-long-access-lasts). Also not built is
+[who can use the server](#who-can-use-the-server).
 
 ### How it goes
 

@@ -22,10 +22,11 @@ use {
         collections::HashMap,
         error::Error,
         fmt::{self, Debug, Display, Formatter},
+        hash::{DefaultHasher, Hash as _, Hasher as _},
         sync::{Arc, Mutex, MutexGuard, PoisonError},
         time::{Duration, SystemTime},
     },
-    tokio::time::Instant,
+    tokio::{sync::Mutex as Turn, time::Instant},
     uuid::Uuid,
 };
 
@@ -38,6 +39,10 @@ const MAX_SESSIONS: usize = 10_000;
 
 /// How often the same thing is said to whoever runs the server.
 const SAY_AGAIN: Duration = Duration::from_secs(60);
+
+/// How many sessions can begin at the same time. Requests that may be of the same session wait
+/// for each other, so that the catalog is told once.
+const BEGINNINGS: usize = 64;
 
 /// How users sign in: through a proxy, which adds the token of a login server to their requests.
 ///
@@ -171,6 +176,9 @@ pub(crate) struct Gate {
     catalog: Arc<dyn Catalog>,
     sessions: Mutex<HashMap<SessionKey, Session>>,
 
+    /// One for the sessions that are beginning, by what their keys hash to.
+    beginnings: [Turn<()>; BEGINNINGS],
+
     /// What was said to whoever runs the server, and when.
     said: Mutex<HashMap<String, Instant>>,
     log: Log,
@@ -227,6 +235,7 @@ impl Gate {
             keys: LoginKeys::new(&keys_url, log.clone())?,
             catalog,
             sessions: Mutex::default(),
+            beginnings: [(); BEGINNINGS].map(|()| Turn::new(())),
             said: Mutex::default(),
             log,
         })
@@ -360,10 +369,27 @@ impl Gate {
             Some(session) => self.asked_again(session).await?,
             None => None,
         };
-        let session = match session {
-            Some(session) => session,
-            None => self.begun(identity, now).await?,
-        };
+        if let Some(session) = session {
+            self.remember(key, &session, now);
+            return Ok(session);
+        }
+        // A page sends several requests at once, which are all the first of its session. The
+        // others wait here until the first has told the catalog, and then find what it remembers.
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        let turn = &self.beginnings[hasher.finish() as usize % BEGINNINGS];
+        let _turn = turn.lock().await;
+        let known = locked(&self.sessions).get(&key).cloned();
+        // Not one that is there from before, whose user the catalog no longer has.
+        if let Some(session) = known.filter(|session| session.asked.elapsed() < BLOCK_CHECK) {
+            return Ok(session);
+        }
+        let session = self.begun(identity, now).await?;
+        self.remember(key, &session, now);
+        Ok(session)
+    }
+
+    fn remember(&self, key: SessionKey, session: &Session, now: u64) {
         let mut sessions = locked(&self.sessions);
         if sessions.len() >= MAX_SESSIONS {
             sessions.retain(|_, session| session.user.session_ends > now);
@@ -372,7 +398,6 @@ impl Gate {
             sessions.clear();
         }
         sessions.insert(key, session.clone());
-        Ok(session)
     }
 
     /// Asks the catalog whether the user of a session is blocked by now. `None` if the catalog
@@ -394,13 +419,13 @@ impl Gate {
 
     /// Tells the catalog that a session began, and who that is.
     async fn begun(&self, identity: cva_identity::Identity, now: u64) -> Result<Session, Response> {
-        let (groups, why) = match identity.groups {
-            Groups::Known(groups) => (Some(groups), "there are more than the catalog keeps"),
+        let (groups, unknown) = match identity.groups {
+            Groups::Known(groups) => (Some(groups), None),
             Groups::Unknown(WhyUnknown::TooMany) => {
-                (None, "the login server says that there are too many for its token")
+                (None, Some("the login server says that there are too many for its token"))
             }
             Groups::Unknown(WhyUnknown::NotFromProxy) => {
-                (None, "the request did not have the secret of the proxy")
+                (None, Some("the request did not have the secret of the proxy"))
             }
         };
         let new_id = random_uuid().map_err(IntoResponse::into_response)?;
@@ -429,19 +454,25 @@ impl Gate {
         // What the catalog does not keep is not shown either.
         let session = session.kept().map_err(unkept)?;
         let user = self.catalog.sign_in(&session).await.map_err(unkept)?;
-        if session.groups.is_none() {
-            let id = user.id.0;
-            self.say(format!(
+        let id = user.id.0;
+        match unknown {
+            Some(why) => self.say(format!(
                 "the groups of user {id} are not known: {why}. What is shared with groups is \
                  not for them until they are"
-            ));
+            )),
+            // What they can do is decided with the groups of their token all the same.
+            None if session.groups.is_none() => self.say(format!(
+                "user {id} is in more groups than the catalog keeps, so it keeps none of them"
+            )),
+            None => {}
         }
         let user_info = UserInfo {
             id: user.id.0.to_string(),
             name: session.name,
             address: session.address,
-            session_ends: identity.session_ends,
-            groups_known: session.groups.is_some(),
+            // A token that has expired is only believed from the proxy.
+            session_ends: identity.good_until,
+            groups_known: unknown.is_none(),
         };
         let blocked = user.blocked_since.is_some();
         Ok(Session { user: user_info, blocked, asked: Instant::now() })

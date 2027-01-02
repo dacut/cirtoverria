@@ -298,6 +298,10 @@ fn sessions_end() {
     assert_eq!(at(&plain, over - 1), Err(Refusal::Expired));
     let identity = at(&from_proxy, over - 1).unwrap();
     assert_eq!((identity.session_began, identity.session_ends), (NOW, over));
+    // Each is told until when it is believed, which is what a page can warn its user of.
+    assert_eq!(identity.good_until, over);
+    let identity = at(&plain, NOW).unwrap();
+    assert_eq!((identity.session_ends, identity.good_until), (over, expired));
     for refusal in [Refusal::Expired, Refusal::SessionOver] {
         assert!(refusal.is_sign_in_again() && !refusal.may_need_new_keys());
     }

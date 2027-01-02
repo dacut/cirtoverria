@@ -27,7 +27,7 @@ export interface UserInfo {
   readonly id: string;
   readonly name: string | null;
   readonly address: string | null;
-  /** When they have to sign in again, in seconds since 1970. */
+  /** When they have to sign in again at the latest, in seconds since 1970. */
   readonly sessionEnds: number;
   /** If not, what is shared with a group is not for them, though they may be in it. */
   readonly groupsKnown: boolean;

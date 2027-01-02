@@ -259,7 +259,7 @@ JSON.
 
 | Status | Meaning | Trying again |
 |---|---|---|
-| 400 | A parameter is missing, twice there, or malformed | Does not help |
+| 400 | A parameter is missing, twice there, or malformed. Where users sign in, also if a header that says who is there is there twice | Does not help |
 | 401 | Nobody is signed in, or their session has ended. Only a server where [users sign in](#11-security) says this, and for nothing else | After signing in |
 | 403 | The server may not read a file, the WebSocket is asked for by [another site](#11-security), or the user is blocked on this server | Does not help |
 | 404 | There is no such project, drawing, item, library, symbol, or address, or nothing can be edited here. The server also says this for the ID of a project that it [no longer knows](#projects-and-their-files) | Once the project changes, or with the ID that the project has now |
@@ -310,7 +310,7 @@ Where users sign in, only somebody who is signed in gets this response, and `use
 | `id` | string | What tells the user from all others on this server, for good |
 | `name` | string or `null` | What they are called, if the login server says so |
 | `address` | string or `null` | Their address, if the login server says that it is theirs |
-| `sessionEnds` | `u64` | When they have to sign in again, in seconds since 1970 |
+| `sessionEnds` | `u64` | When they have to sign in again at the latest, in seconds since 1970 |
 | `groupsKnown` | boolean | Whether the server knows which groups they are in. If not, what is shared with a group is not for them, and the viewer should say so |
 
 | Permission | Allows |
@@ -1208,12 +1208,12 @@ for a password before it passes on requests. This works for the WebSocket too, a
 ordinary request.
 
 The reference server can also be told that such a proxy adds the signed token of a login server to
-the requests of whoever is signed in. It then checks the token of every request under `/api`, and
-says in [`/api/session`](#get-apisession) who that is. Without a token, or with one of a session
-that has ended, the status is 401. That is the only meaning of 401, so a viewer can send the user
-to sign in when it gets one, and must not for any other status: a token that is wrong in another
-way gets 500, as signing in again would not change it. How the proxy signs users in is not part of
-the protocol.
+the requests of whoever is signed in. It then checks the token of every request under `/api`,
+before anything else about it but the `Host` header, and says in
+[`/api/session`](#get-apisession) who that is. Without a token, or with one of a session that has
+ended, the status is 401. That is the only meaning of 401, so a viewer can send the user to sign in
+when it gets one, and must not for any other status: a token that is wrong in another way gets 500,
+as signing in again would not change it. How the proxy signs users in is not part of the protocol.
 
 A server on somebody's own computer can also be reached by every web page that they visit. So a
 server must check two headers:

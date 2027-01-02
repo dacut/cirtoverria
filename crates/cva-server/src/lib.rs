@@ -26,15 +26,18 @@
 //! it fetches the keys of the login server, and tells the catalog who has signed in. This follows
 //! the plan in `docs/permissions.md`.
 //!
-//! - Only somebody who is signed in gets an answer to a request for data. Everybody else gets
-//!   the status 401, which says to sign in, and the page if the server has one.
+//! - Only somebody who is signed in gets an answer to a request under `/api`. Everybody else
+//!   gets the status 401, which says to sign in, and the page if the server has one.
 //! - A token that is wrong, and would be after signing in again, is a mistake in how the server
 //!   is set up. The answer says so, with the status 500, and so does the log.
-//! - Somebody who is blocked in the catalog gets the status 403, within a few seconds.
+//! - Somebody who is blocked in the catalog gets the status 403 for new requests, within a few
+//!   seconds.
 //!
 //! **The grants of the catalog are not looked at yet.** Whoever is signed in sees every project,
-//! and can edit them all if anybody can. A connection that follows a project also stays open
-//! when its session has ended.
+//! and can edit them all if anybody can.
+//!
+//! **Who sent it is only looked at when a request arrives.** So a connection that follows a
+//! project stays open, and can go on editing, when its session has ended or its user was blocked.
 //!
 //! # Editing
 //!
@@ -330,25 +333,27 @@ pub async fn serve_with_catalog(
 
 /// The same for a server where [users sign in](crate#where-users-sign-in) as `sign_in` says.
 ///
-/// This fails at once if they never could, and anywhere but on Linux. Whoever calls this also has
-/// to make sure that the directory of the storage [tells upper from lower case](tells_case).
-/// Elsewhere, two spellings of a path are the same file, and the storage does not keep the files
-/// of users apart as well.
+/// This fails at once if they never could, and anywhere but on Linux, before anybody is served.
+/// Otherwise, what it returns serves for as long as it is polled. It has to be called in a Tokio
+/// runtime.
+///
+/// Whoever calls this also has to make sure that the directory of the storage
+/// [tells upper from lower case](tells_case). Elsewhere, two spellings of a path are the same
+/// file, and the storage does not keep the files of users apart as well.
 #[cfg(feature = "sign-in")]
-pub async fn serve_with_sign_in(
+pub fn serve_with_sign_in(
     listener: TcpListener,
     storage: Arc<dyn Storage>,
     catalog: Arc<dyn Catalog>,
     options: ServerOptions,
     sign_in: SignInOptions,
-) -> Result<(), BadSignIn> {
+) -> Result<impl Future<Output = ()>, BadSignIn> {
     if !cfg!(target_os = "linux") {
         return Err(BadSignIn::NotLinux);
     }
     let connections = options.limits.connections;
     let router = router_with_sign_in(storage, catalog, options, sign_in)?;
-    serve_connections(listener, connections, router).await;
-    Ok(())
+    Ok(serve_connections(listener, connections, router))
 }
 
 /// What [`serve`] answers requests with. It has to run in a Tokio runtime with a clock. This does
@@ -387,10 +392,11 @@ pub fn router_with_sign_in(
     Ok(router_for(storage, options, Known::Cataloged(catalog), Some(gate)))
 }
 
-/// Lets only those requests through to `api` that `gate` knows the sender of.
+/// Lets only those requests through to `api` that `gate` knows the sender of, whatever `api`
+/// would answer them.
 #[cfg(feature = "sign-in")]
 fn gated(api: Router<Server>, gate: Gate) -> Router<Server> {
-    api.route_layer(middleware::from_fn_with_state(gate, sign_in::identify))
+    api.layer(middleware::from_fn_with_state(gate, sign_in::identify))
 }
 
 /// Without sign-in, nothing can tell who sent a request, so none gets through.
@@ -443,13 +449,14 @@ fn router_for(
         .route("/api/symbols", get(api::symbols))
         .route("/api/preview", get(api::preview))
         .route("/api/live", get(live_socket::live))
-        .route("/api/{*path}", any(api::not_found));
-    // The page itself is for everybody, so that it can say who has to sign in.
+        .route("/api/{*path}", any(api::not_found))
+        .method_not_allowed_fallback(api::method_not_allowed);
+    // This is all that there is under `/api`. The page, which comes after this, is for everybody,
+    // so that it can say who has to sign in.
     let router = match gate {
         Some(gate) => gated(router, gate),
         None => router,
     };
-    let router = router.method_not_allowed_fallback(api::method_not_allowed);
     let router = match web {
         Some(web) => router.fallback_service(ServeDir::new(web).fallback(get(api::not_found))),
         None => router.fallback(api::not_found),
