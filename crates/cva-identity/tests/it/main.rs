@@ -11,10 +11,10 @@ use {
     },
     base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
     cva_identity::{
-        Groups, GroupsFrom, Identity, Keys, Options, ProxySecret, Refusal, Request, WhyUnknown,
-        check,
+        BadOptions, Groups, GroupsFrom, Identity, Keys, Options, ProxySecret, Refusal, Request,
+        WhyUnknown, check,
     },
-    jsonwebtoken::{Algorithm, EncodingKey, Header, encode, jwk::Jwk},
+    jsonwebtoken::{Algorithm, EncodingKey, crypto::sign, jwk::Jwk},
     serde_json::{Value, json},
     std::sync::LazyLock,
 };
@@ -69,16 +69,21 @@ impl Signer {
         Self { key: self.key.clone(), algorithm, id: self.id }
     }
 
-    fn header(&self) -> Header {
-        Header { kid: Some(self.id.to_owned()), ..Header::new(self.algorithm) }
+    /// What the header of its tokens says. `changes` are as for [`claims`].
+    fn header(&self, changes: Value) -> Value {
+        let header = json!({ "alg": format!("{:?}", self.algorithm), "kid": self.id });
+        changed(header, changes)
     }
 
     fn token(&self, claims: &Value) -> String {
-        self.token_with(&self.header(), claims)
+        self.token_with(&self.header(json!({ "typ": "JWT" })), claims)
     }
 
-    fn token_with(&self, header: &Header, claims: &Value) -> String {
-        encode(header, claims, &self.key).unwrap()
+    fn token_with(&self, header: &Value, claims: &Value) -> String {
+        let encoded = |part: &Value| URL_SAFE_NO_PAD.encode(part.to_string());
+        let signed = format!("{}.{}", encoded(header), encoded(claims));
+        let signature = sign(signed.as_bytes(), &self.key, self.algorithm).unwrap();
+        format!("{signed}.{signature}")
     }
 
     /// The public key, as a key set has it.
@@ -104,7 +109,7 @@ fn options() -> Options {
 /// What a token of the login server says, a minute into a session. `changes` replace claims or
 /// add some, and take away those that are `null`.
 fn claims(changes: Value) -> Value {
-    let mut claims = json!({
+    let claims = json!({
         "iss": ISSUER,
         "aud": AUDIENCE,
         "sub": "user-1",
@@ -112,13 +117,17 @@ fn claims(changes: Value) -> Value {
         "exp": NOW + HOUR,
         "name": "Ada",
     });
+    changed(claims, changes)
+}
+
+fn changed(mut object: Value, changes: Value) -> Value {
     for (name, value) in changes.as_object().unwrap() {
         match value {
-            Value::Null => drop(claims.as_object_mut().unwrap().remove(name)),
-            value => claims[name] = value.clone(),
+            Value::Null => drop(object.as_object_mut().unwrap().remove(name)),
+            value => object[name] = value.clone(),
         }
     }
-    claims
+    object
 }
 
 fn request(token: &str) -> Request<'_> {
@@ -199,20 +208,49 @@ fn tokens_of_others_are_refused() {
         id: "rsa",
     };
     assert_eq!(refused(&shared.token(&claims(json!({})))), Refusal::Algorithm);
-    // Neither is one that says that it is not signed.
-    let head = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","kid":"rsa"}"#);
+    // Neither is one that says that it is not signed, or signed in a way that nobody knows.
     let body = good.split('.').nth(1).unwrap();
-    refused(&format!("{head}.{body}."));
+    for algorithm in ["none", "ES512", "rs256"] {
+        let head = URL_SAFE_NO_PAD.encode(json!({ "alg": algorithm, "kid": "rsa" }).to_string());
+        assert_eq!(refused(&format!("{head}.{body}.")), Refusal::Algorithm);
+        let header = LOGIN.header(json!({ "alg": algorithm }));
+        assert_eq!(refused(&LOGIN.token_with(&header, &claims(json!({})))), Refusal::Algorithm);
+    }
     // A key is only for its own kind of signature, and for the way to sign that it names.
     let curve = Signer { id: "rsa", ..Signer::new(Algorithm::ES256, "") };
     assert_eq!(refused(&curve.token(&claims(json!({})))), Refusal::Algorithm);
     let pss = LOGIN.with(Algorithm::PS256);
     assert_eq!(refused(&pss.token(&claims(json!({})))), Refusal::Algorithm);
-    // What the header says has to be understood is not.
-    for critical in ["exp", "b64"] {
-        let mut header = Header { crit: Some(vec![critical.into()]), ..LOGIN.header() };
-        header.extras.insert("b64", true);
-        assert_eq!(refused(&LOGIN.token_with(&header, &claims(json!({})))), Refusal::Malformed);
+    // What the header says has to be understood is not, and neither is a header that is not
+    // as it has to be.
+    let odd_headers = [
+        json!({ "crit": ["exp"] }),
+        json!({ "crit": [] }),
+        json!({ "b64": true }),
+        json!({ "kid": 7 }),
+        json!({ "alg": null }),
+        json!({ "alg": 7 }),
+    ];
+    for odd in odd_headers {
+        let token = LOGIN.token_with(&LOGIN.header(odd.clone()), &claims(json!({})));
+        assert_eq!(refused(&token), Refusal::Malformed, "{odd}");
+    }
+    let mut says_nothing = LOGIN.header(json!({}));
+    says_nothing["crit"] = Value::Null;
+    assert_eq!(refused(&LOGIN.token_with(&says_nothing, &claims(json!({})))), Refusal::Malformed);
+    // The login server signs other things with the same key, which say so or have what only
+    // they have.
+    for kind in [json!("at+jwt"), json!("application/logout+jwt"), json!(7)] {
+        let header = LOGIN.header(json!({ "typ": kind }));
+        assert_eq!(refused(&LOGIN.token_with(&header, &claims(json!({})))), Refusal::Kind);
+    }
+    let signed_out =
+        json!({ "events": { "http://schemas.openid.net/event/backchannel-logout": {} } });
+    assert_eq!(refused(&LOGIN.token(&claims(signed_out))), Refusal::Kind);
+    for plain in [json!(null), json!("jwt"), json!("application/JWT")] {
+        let header = LOGIN.header(json!({ "typ": plain }));
+        let token = LOGIN.token_with(&header, &claims(json!({})));
+        assert!(check(&request(&token), &keys, &options(), NOW).is_ok());
     }
 
     assert_eq!(refused(&LOGIN.token(&claims(json!({ "iss": "https://evil.example" })))), {
@@ -266,6 +304,17 @@ fn sessions_end() {
     let later = LOGIN.token(&claims(json!({ "nbf": NOW + HOUR })));
     assert_eq!(at(&request(&later), NOW), Err(Refusal::NotYet));
 
+    // The login server may have dropped the key of a token that has expired. Signing in again
+    // helps then, which it does not for a key that was never there.
+    let dropped = Signer::new(Algorithm::ES256, "dropped").token(&claims(json!({ "iat": NOW })));
+    let dropped = Request { token: &dropped, ..from_proxy };
+    assert_eq!(at(&dropped, expired - 1), Err(Refusal::UnknownKey));
+    assert_eq!(at(&dropped, expired), Err(Refusal::Expired));
+
+    // Neither the token nor the secret is in what is written about a request.
+    let written = format!("{from_proxy:?}");
+    assert!(!written.contains(SECRET) && !written.contains(&token), "{written}");
+
     // A server without a secret does not take a header for one.
     options.proxy_secret = None;
     assert_eq!(check(&from_proxy, &keys, &options, expired), Err(Refusal::Expired));
@@ -296,8 +345,10 @@ fn groups_are_known_or_not() {
     assert_eq!(groups(json!({ "_claim_names": { "groups": "src1" } })), too_many);
     assert_eq!(groups(json!({ "hasgroups": true })), too_many);
     // What is said of another claim is not about this one.
-    assert_eq!(groups(json!({ "_claim_names": { "roles": "src1" } })), Ok(none));
-    for odd in [json!("a,b"), json!(["a", 1]), json!({ "a": true })] {
+    assert_eq!(groups(json!({ "_claim_names": { "roles": "src1" } })), Ok(none.clone()));
+    // A single name is one group, whatever is in it.
+    assert_eq!(groups(json!({ "groups": "a,b" })), Ok(Groups::Known(vec!["a,b".into()])));
+    for odd in [json!(7), json!(["a", 1]), json!({ "a": true })] {
         assert_eq!(groups(json!({ "groups": odd })), Err(Refusal::Claim("groups".into())));
     }
 
@@ -306,6 +357,8 @@ fn groups_are_known_or_not() {
     let roles = json!({ "roles": ["designer"], "groups": ["a"], "hasgroups": true });
     let identity = checked(roles, &options).unwrap();
     assert_eq!(identity.groups, Groups::Known(vec!["designer".into()]));
+    // Entra only says this of its groups.
+    assert_eq!(checked(json!({ "hasgroups": true }), &options).unwrap().groups, none);
 }
 
 #[test]
@@ -324,7 +377,7 @@ fn groups_from_the_proxy_need_its_secret() {
     let unknown = Ok(Groups::Unknown(WhyUnknown::NotFromProxy));
     assert_eq!(groups(&made_up, &options), unknown);
     let from_proxy =
-        Request { proxy_secret: Some(SECRET), proxy_groups: Some("b,,a,b"), ..made_up };
+        Request { proxy_secret: Some(SECRET), proxy_groups: Some("b,, a ,b"), ..made_up };
     assert_eq!(groups(&from_proxy, &options), Ok(Groups::Known(vec!["a".into(), "b".into()])));
     // The proxy leaves the header out for somebody who is in no group.
     let in_none = Request { proxy_groups: None, ..from_proxy };
@@ -335,6 +388,13 @@ fn groups_from_the_proxy_need_its_secret() {
     for request in [&made_up, &from_proxy] {
         assert_eq!(groups(request, &options), Ok(Groups::Known(vec!["from-the-token".into()])));
     }
+    assert_eq!(options.problem(), None);
+
+    // Without a secret, nobody's groups would ever be known, so the server should not start.
+    options.groups = GroupsFrom::Proxy;
+    options.proxy_secret = None;
+    assert_eq!(options.problem(), Some(BadOptions::GroupsWithoutSecret));
+    assert_eq!(Options::new(ISSUER, "").problem(), Some(BadOptions::Empty));
 }
 
 #[test]
@@ -358,6 +418,9 @@ fn addresses_count_if_they_are_verified() {
     }
     let google = checked(json!({ "hd": "example.com" }), &options).unwrap();
     assert_eq!(google.domain.as_deref(), Some("example.com"));
+    // An empty name is none, so the next best is used.
+    let unnamed = json!({ "name": "", "preferred_username": "ada" });
+    assert_eq!(checked(unnamed, &options).unwrap().name.as_deref(), Some("ada"));
 }
 
 #[test]
@@ -382,8 +445,20 @@ fn key_sets_can_have_keys_that_are_of_no_use_here() {
     for_encryption["kid"] = json!("enc");
     let mut for_signing = curve.public();
     for_signing["use"] = json!("sig");
+    for_signing["key_ops"] = json!(["verify"]);
+    let mut for_wrapping = LOGIN.public();
+    for_wrapping["key_ops"] = json!(["wrapKey"]);
+    // RSA with 1024 bits can be broken. The others are not points on their curves.
+    let short = URL_SAFE_NO_PAD.encode([0xff; 128]);
+    let (x, y) = (curve.public()["x"].clone(), curve.public()["y"].clone());
     let set = json!({ "keys": [
         for_encryption,
+        for_wrapping,
+        { "kty": "RSA", "kid": "short", "n": short, "e": "AQAB" },
+        { "kty": "EC", "kid": "no-point", "crv": "P-256", "x": "AA", "y": "AA" },
+        { "kty": "EC", "kid": "other-curve", "crv": "P-384", "x": x, "y": y },
+        { "kty": "OKP", "kid": "no-point", "crv": "Ed25519", "x": "AA" },
+        { "kty": "OKP", "kid": "not-edwards", "crv": "P-256", "x": x },
         { "kty": "oct", "kid": "shared", "k": "c2VjcmV0" },
         { "kty": "EC", "kid": "p521", "crv": "P-521", "x": "AA", "y": "AA" },
         { "kty": "from-the-future", "kid": "new" },
@@ -408,22 +483,34 @@ fn key_sets_can_have_keys_that_are_of_no_use_here() {
     assert!(Keys::from_jwks(br#"{"keys": []}"#).unwrap().is_empty());
 }
 
-/// A token does not have to say which key it is signed with, if only one can be meant.
+/// A token does not have to say which key it is signed with, and several keys can have the
+/// same name. Then it can be any of those that fit.
 #[test]
 fn tokens_without_the_name_of_a_key() {
-    let curve = Signer::new(Algorithm::ES256, "p256");
-    let unnamed =
-        |signer: &Signer| signer.token_with(&Header::new(signer.algorithm), &claims(json!({})));
+    let unnamed = |signer: &Signer| {
+        signer.token_with(&signer.header(json!({ "kid": null })), &claims(json!({})))
+    };
     let check = |token: &str, keys: &Keys| check(&request(token), keys, &options(), NOW);
-    let both = keys(&[&LOGIN, &curve]);
-    assert!(check(&unnamed(&LOGIN), &both).is_ok());
-    assert!(check(&unnamed(&curve), &both).is_ok());
-
+    let first = Signer::new(Algorithm::ES256, "first");
     let second = Signer::new(Algorithm::ES256, "second");
-    let two_curves = keys(&[&curve, &second]);
-    assert_eq!(check(&unnamed(&curve), &two_curves), Err(Refusal::UnknownKey));
-    assert!(check(&curve.token(&claims(json!({}))), &two_curves).is_ok());
-    assert_eq!(check(&unnamed(&LOGIN), &two_curves), Err(Refusal::UnknownKey));
+    let all = keys(&[&LOGIN, &first, &second]);
+    for signer in [&*LOGIN, &first, &second] {
+        assert!(check(&unnamed(signer), &all).is_ok());
+    }
+    // Nothing says which key it was, so it may be one that the login server has by now.
+    let other = Signer::new(Algorithm::ES256, "other");
+    let refusal = check(&unnamed(&other), &all).unwrap_err();
+    assert!(refusal.may_need_new_keys() && !refusal.is_sign_in_again(), "{refusal}");
+    assert_eq!(check(&unnamed(&LOGIN), &keys(&[&first])), Err(Refusal::UnknownKey));
+
+    // Two keys with the same name, as while a login server changes its key.
+    let newer = Signer { id: "first", ..Signer::new(Algorithm::ES256, "") };
+    let same_name = keys(&[&first, &newer]);
+    for signer in [&first, &newer] {
+        assert!(check(&signer.token(&claims(json!({}))), &same_name).is_ok());
+    }
+    let another = Signer { id: "first", ..Signer::new(Algorithm::ES256, "") };
+    assert_eq!(check(&another.token(&claims(json!({}))), &same_name), Err(Refusal::Signature));
 }
 
 /// A step of a fixed sequence of numbers that look random.

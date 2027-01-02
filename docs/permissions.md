@@ -217,8 +217,15 @@ reads the headers.
   refused whatever the keys are. Otherwise, somebody could sign one with the public key as the
   secret, which everybody has.
 - **A key is only for what it says.** One for encryption checks no signature, and one that names a
-  way to sign is for no other. A token that names no key is accepted if only one key can be
-  meant. If none has the name, the login server may have new keys, and the answer says so.
+  way to sign is for no other. Keys that cannot check a signature here are left out when the set is
+  read, also RSA keys with fewer than 2048 bits.
+- **Several keys can have the same name, or a token can name none.** Then it can be signed with
+  any of them that fit. If none has the name, the login server may have new keys, and the answer
+  says so. If that token has expired, the answer is to sign in again: the login server may have
+  dropped the key since, and a new token is signed with one that it has.
+- **Only a token that says who signed in counts.** A login server signs other things with the same
+  keys, such as access tokens, and the word that somebody has signed out. One that says it is
+  something else (`typ`), or has what only the second has (`events`), is refused.
 - **The token has to be for the proxy,** by its client ID (`aud`). If it is for several, it has to
   say that the proxy asked for it (`azp`), or another application could use one that it got for
   itself and for us.
@@ -226,9 +233,11 @@ reads the headers.
   it expires, is refused.
 - **A wrong secret of the proxy is an error, and not the same as none.** Otherwise, nobody would
   notice that the proxy and the server were told different ones. The secret has at least 32 bytes.
-- **Groups are a list in the token, or none.** Anything else in that claim is an error. If the
-  token says that they have to be asked for elsewhere (`_claim_names`, or `hasgroups` for Entra),
-  they are [unknown](#groups).
+- **Groups are a list in the token, a single name, or none.** Anything else in that claim is an
+  error. A single name is one group, also with a comma in it. If the token says that they have to
+  be asked for elsewhere (`_claim_names`, or `hasgroups` for Entra), they are [unknown](#groups).
+- **Groups from the proxy need its secret in the configuration.** The crate says so when asked,
+  and the server asks before it starts.
 - **An address counts** if the token says that it is verified, or if its domain is one that the
   configuration believes this login server for.
 
@@ -399,7 +408,12 @@ Groups are whatever the token says. Our server does not ask LDAP or any other di
 
 Some login servers, such as Google, do not put groups in the token. Then the proxy can look them up,
 and send them in a header. A header is not signed, so there is a second one with a secret that only
-the proxy and our server know. **Without the right secret, our server ignores the groups.**
+the proxy and our server know. **Without the secret, our server does not know the groups** of that
+request, which is not the same as no groups. With a wrong one, it refuses the request.
+
+The secret shows that a request came through the proxy. It does not show that the proxy wrote the
+header with the groups. So the proxy has to replace or remove that header on every request, also
+for somebody who is signed in and in no group. The test of the containers has a case for that.
 
 This was tried with oauth2-proxy and a stand-in for the login server:
 

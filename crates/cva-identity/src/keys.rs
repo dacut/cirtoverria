@@ -2,6 +2,7 @@
 
 use {
     crate::{ALGORITHMS, Refusal},
+    base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
     jsonwebtoken::{
         Algorithm, AlgorithmFamily, DecodingKey,
         jwk::{AlgorithmParameters, EllipticCurve, Jwk, KeyOperations, PublicKeyUse},
@@ -37,6 +38,18 @@ enum Kind {
     Ed25519,
 }
 
+/// The sizes of RSA keys that signatures are checked with. Smaller ones can be broken.
+const MIN_RSA_BITS: usize = 2048;
+const MAX_RSA_BITS: usize = 8192;
+
+/// How many bits a number in Base64 has, or 0 if it is not one.
+fn bits(number: &str) -> usize {
+    let bytes = URL_SAFE_NO_PAD.decode(number).unwrap_or_default();
+    let used = bytes.iter().skip_while(|byte| **byte == 0);
+    let first = used.clone().next().map_or(0, |byte| byte.leading_zeros() as usize);
+    (used.count() * 8).saturating_sub(first)
+}
+
 /// What was given as a key set is not one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NotAKeySet;
@@ -54,7 +67,8 @@ impl Keys {
     ///
     /// Keys that cannot check a signature here are left out, as a set can have keys for other
     /// uses and of kinds that come later: those for encryption, shared secrets, curves that are
-    /// not supported, and whatever else does not read as a key. So the result can be empty.
+    /// not supported, RSA keys with fewer than 2048 bits, and whatever else does not read as a
+    /// key. So the result can be empty.
     pub fn from_jwks(json: &[u8]) -> Result<Self, NotAKeySet> {
         let set: Value = serde_json::from_slice(json).map_err(|_| NotAKeySet)?;
         let keys = set.get("keys").and_then(Value::as_array).ok_or(NotAKeySet)?;
@@ -71,20 +85,21 @@ impl Keys {
         self.0.is_empty()
     }
 
-    /// The key for a token that names `id` and is signed with `algorithm`.
-    pub(crate) fn find(
+    /// The keys that a token can be signed with that names `id` and is signed with
+    /// `algorithm`. There is at least one. Without a name, it can be any key of the right kind.
+    pub(crate) fn fitting(
         &self,
         id: Option<&str>,
         algorithm: Algorithm,
-    ) -> Result<&DecodingKey, Refusal> {
+    ) -> Result<Vec<&DecodingKey>, Refusal> {
         let mut named = self.0.iter().filter(|key| id.is_none() || key.id.as_deref() == id);
-        let mut fitting = named.clone().filter(|key| key.fits(algorithm));
-        match (id, fitting.next(), fitting.next()) {
-            // Without a name, it has to be clear which one is meant.
-            (None, Some(_), Some(_)) | (None, None, _) => Err(Refusal::UnknownKey),
-            (_, Some(key), _) => Ok(&key.key),
-            (Some(_), None, _) if named.next().is_some() => Err(Refusal::Algorithm),
-            (Some(_), None, _) => Err(Refusal::UnknownKey),
+        let fitting = named.clone().filter(|key| key.fits(algorithm));
+        let fitting: Vec<_> = fitting.map(|key| &key.key).collect();
+        match (fitting.is_empty(), id) {
+            (false, _) => Ok(fitting),
+            // The key is there, and is for something else.
+            (true, Some(_)) if named.next().is_some() => Err(Refusal::Algorithm),
+            (true, _) => Err(Refusal::UnknownKey),
         }
     }
 }
@@ -106,14 +121,25 @@ impl Key {
         if common.key_operations.as_ref().is_some_and(|all| !all.contains(&KeyOperations::Verify)) {
             return None;
         }
+        // A key of another size would be kept, and then refuse every token as one with a
+        // wrong signature.
+        let has_bytes = |number: &str, bytes: usize| {
+            URL_SAFE_NO_PAD.decode(number).is_ok_and(|number| number.len() == bytes)
+        };
         let kind = match &jwk.algorithm {
-            AlgorithmParameters::RSA(_) => Kind::Rsa,
+            AlgorithmParameters::RSA(key)
+                if (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits(&key.n)) =>
+            {
+                Kind::Rsa
+            }
             AlgorithmParameters::EllipticCurve(key) => match key.curve {
-                EllipticCurve::P256 => Kind::P256,
-                EllipticCurve::P384 => Kind::P384,
+                EllipticCurve::P256 if has_bytes(&key.x, 32) && has_bytes(&key.y, 32) => Kind::P256,
+                EllipticCurve::P384 if has_bytes(&key.x, 48) && has_bytes(&key.y, 48) => Kind::P384,
                 _ => return None,
             },
-            AlgorithmParameters::OctetKeyPair(key) if key.curve == EllipticCurve::Ed25519 => {
+            AlgorithmParameters::OctetKeyPair(key)
+                if key.curve == EllipticCurve::Ed25519 && has_bytes(&key.x, 32) =>
+            {
                 Kind::Ed25519
             }
             _ => return None,

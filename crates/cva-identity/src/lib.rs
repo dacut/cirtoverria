@@ -15,7 +15,11 @@
 //! token), section 5.6.2 (claims that are somewhere else), and section 5.7 (which claims
 //! identify a user), of RFC 7515 and RFC 7519 (signed tokens), and of RFC 7517 (key sets).
 //! Microsoft's reference for the claims of ID tokens says how Entra tells that a user is in too
-//! many groups to list.
+//! many groups to list. RFC 7518, section 3.3, has the smallest RSA key. A login server signs
+//! other things with the same keys, which must not pass for an ID token: RFC 8725, sections 3.11
+//! and 3.12, says to tell them apart by `typ` and by what only they have, RFC 9068 has the `typ`
+//! of an access token, and OpenID Connect Back-Channel Logout 1.0, section 2.4, has the `events`
+//! of a token that says that somebody signed out.
 //!
 //! Signatures are checked by `jsonwebtoken` with AWS-LC. Only signatures with a public key are
 //! accepted: RSA with 2048 bits or more, ECDSA with P-256 or P-384, and Ed25519. A token that
@@ -31,11 +35,12 @@ mod proxy;
 use {
     crate::claims::Claims,
     base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD},
-    jsonwebtoken::{Algorithm, crypto::aws_lc::DEFAULT_PROVIDER, decode_header},
+    jsonwebtoken::{Algorithm, DecodingKey, crypto::aws_lc::DEFAULT_PROVIDER},
     serde_json::{Map, Value},
     std::{
         error::Error,
-        fmt::{self, Display, Formatter},
+        fmt::{self, Debug, Display, Formatter},
+        str::FromStr as _,
     },
 };
 
@@ -110,6 +115,21 @@ impl Options {
             proxy_secret: None,
         }
     }
+
+    /// Says what is wrong with these, if they can never work. The server should ask before it
+    /// starts, as [`check`] does not.
+    pub fn problem(&self) -> Option<BadOptions> {
+        let claim = match &self.groups {
+            GroupsFrom::Token { claim } => Some(claim),
+            GroupsFrom::Proxy if self.proxy_secret.is_none() => {
+                return Some(BadOptions::GroupsWithoutSecret);
+            }
+            GroupsFrom::Proxy => None,
+        };
+        let mut texts =
+            [&self.issuer, &self.audience, &self.subject_claim].into_iter().chain(claim);
+        texts.any(|text| text.is_empty()).then_some(BadOptions::Empty)
+    }
 }
 
 /// Where the groups of a user are.
@@ -124,11 +144,39 @@ pub enum GroupsFrom {
     /// In a header that the proxy adds, with commas in between. This only counts together with
     /// the [secret](Options::proxy_secret). It must not be used where the name of a group can
     /// have a comma, as in LDAP.
+    ///
+    /// The secret shows that the request came through the proxy, and not that the proxy wrote
+    /// this header. So the proxy has to replace or remove one that a client made up, also for
+    /// a user who is in no group.
     Proxy,
 }
 
+/// Why [`Options`] cannot be used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BadOptions {
+    /// The issuer, the audience, or the name of a claim is empty.
+    Empty,
+
+    /// Groups are to come from the proxy, and there is no secret that shows that they do. So
+    /// nobody's groups would ever be known.
+    GroupsWithoutSecret,
+}
+
+impl Display for BadOptions {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "the issuer, the audience, and the names of claims cannot be empty",
+            Self::GroupsWithoutSecret => {
+                "groups from the proxy need a secret that shows that they are from the proxy"
+            }
+        })
+    }
+}
+
+impl Error for BadOptions {}
+
 /// What a request has that says who it is from.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     /// The signed token.
     pub token: &'a str,
@@ -138,6 +186,19 @@ pub struct Request<'a> {
 
     /// What the header for the groups has, if it is there.
     pub proxy_groups: Option<&'a str>,
+}
+
+// Whoever has the token or the secret can be the user, or make up groups. So neither ends up in
+// a log.
+impl Debug for Request<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let hidden = |secret: Option<&str>| secret.map(|_| "..");
+        f.debug_struct("Request")
+            .field("token", &"..")
+            .field("proxy_secret", &hidden(self.proxy_secret))
+            .field("proxy_groups", &self.proxy_groups)
+            .finish()
+    }
 }
 
 /// Who a request is from.
@@ -204,7 +265,10 @@ pub enum Refusal {
     /// It is signed in a way that is not accepted, or that does not fit its key.
     Algorithm,
 
-    /// The key set has no key for it, or several that it could be.
+    /// It is something else that the login server signs, and not what says who signed in.
+    Kind,
+
+    /// The key set has no key for it.
     UnknownKey,
 
     /// The signature is not one of its key.
@@ -253,6 +317,7 @@ impl Display for Refusal {
             Self::Algorithm => {
                 f.write_str("the token is signed in a way that is not accepted or not its key's")
             }
+            Self::Kind => f.write_str("the token is not one that says who signed in"),
             Self::UnknownKey => f.write_str("the login server's keys have none for the token"),
             Self::Signature => f.write_str("the signature of the token is not that of its key"),
             Self::Issuer => f.write_str("the token is from another login server"),
@@ -289,7 +354,16 @@ pub fn check(
         (Some(_), Some(_)) => return Err(Refusal::ProxySecret),
         _ => false,
     };
-    let claims = Claims(verified(request.token, keys)?);
+    let claims = match verified(request.token, keys) {
+        Ok(claims) => Claims(claims),
+        // An expired token still counts for the proxy, for hours, and the login server may
+        // have dropped its key since. A new token is signed with a key that it has, so this
+        // is not the mistake in the configuration that it is otherwise.
+        Err(Refusal::UnknownKey) if says_expired(request.token, now, options.leeway) => {
+            return Err(Refusal::Expired);
+        }
+        Err(refusal) => return Err(refusal),
+    };
 
     if claims.text("iss") != Some(options.issuer.as_str()) {
         return Err(Refusal::Issuer);
@@ -319,15 +393,17 @@ pub fn check(
     let groups = match &options.groups {
         GroupsFrom::Token { claim } => claims.groups(claim)?,
         GroupsFrom::Proxy if is_from_proxy => {
-            Groups::Known(sorted(request.proxy_groups.unwrap_or_default().split(',')))
+            let names = request.proxy_groups.unwrap_or_default().split(',');
+            Groups::Known(sorted(names.map(str::trim)))
         }
         GroupsFrom::Proxy => Groups::Unknown(WhyUnknown::NotFromProxy),
     };
-    let name = claims.text("name").or_else(|| claims.text("preferred_username"));
+    let named = |claim| claims.text(claim).filter(|name| !name.is_empty());
+    let name = named("name").or_else(|| named("preferred_username"));
     Ok(Identity {
         issuer: options.issuer.clone(),
         subject: subject.to_owned(),
-        name: name.filter(|name| !name.is_empty()).map(str::to_owned),
+        name: name.map(str::to_owned),
         email: claims.email(&options.trusted_email_domains).map(str::to_owned),
         domain: claims.text("hd").map(str::to_owned),
         groups,
@@ -345,25 +421,68 @@ fn verified(token: &str, keys: &Keys) -> Result<Map<String, Value>, Refusal> {
     else {
         return Err(Refusal::Malformed);
     };
-    let header = decode_header(token).map_err(|_| Refusal::Malformed)?;
+    let header = decoded(head)?;
     // Nothing that a header can say has to be understood (`crit`) is understood here, and
     // neither is a body that is not encoded (`b64`, RFC 7797), which needs the first.
-    if header.crit.is_some() || header.extras.inner().contains_key("b64") {
+    if header.contains_key("crit") || header.contains_key("b64") {
         return Err(Refusal::Malformed);
     }
-    if !ALGORITHMS.contains(&header.alg) {
+    // A login server signs other things with the same keys, such as the word that somebody has
+    // signed out. Those that say what they are must not pass for somebody who signed in. The
+    // kind is a media type, which can be without its "application/" (RFC 7515, section 4.1.9).
+    let is_plain = match header.get("typ") {
+        None => true,
+        Some(kind) => kind.as_str().is_some_and(|kind| {
+            kind.eq_ignore_ascii_case("JWT") || kind.eq_ignore_ascii_case("application/jwt")
+        }),
+    };
+    if !is_plain {
+        return Err(Refusal::Kind);
+    }
+    let algorithm = header.get("alg").and_then(Value::as_str).ok_or(Refusal::Malformed)?;
+    let algorithm = Algorithm::from_str(algorithm).map_err(|_| Refusal::Algorithm)?;
+    if !ALGORITHMS.contains(&algorithm) {
         return Err(Refusal::Algorithm);
     }
-    let key = keys.find(header.kid.as_deref(), header.alg)?;
+    let id = match header.get("kid") {
+        None => None,
+        Some(id) => Some(id.as_str().ok_or(Refusal::Malformed)?),
+    };
     let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| Refusal::Malformed)?;
     // What is signed is the text as it came, not what it decodes to.
     let signed = &token.as_bytes()[..head.len() + 1 + body.len()];
-    let verifier =
-        (DEFAULT_PROVIDER.verifier_factory)(&header.alg, key).map_err(|_| Refusal::Algorithm)?;
-    verifier.verify(signed, &signature).map_err(|_| Refusal::Signature)?;
+    let is_signed_with = |key: &DecodingKey| {
+        let verifier = (DEFAULT_PROVIDER.verifier_factory)(&algorithm, key);
+        verifier.is_ok_and(|verifier| verifier.verify(signed, &signature).is_ok())
+    };
+    // Several keys can have the same name, or none.
+    if !keys.fitting(id, algorithm)?.into_iter().any(is_signed_with) {
+        return Err(match id {
+            Some(_) => Refusal::Signature,
+            // Nothing says which key it was, so it may be one that is not here yet.
+            None => Refusal::UnknownKey,
+        });
+    }
+    let claims = decoded(body)?;
+    if claims.contains_key("events") {
+        return Err(Refusal::Kind);
+    }
+    Ok(claims)
+}
 
-    let body = URL_SAFE_NO_PAD.decode(body).map_err(|_| Refusal::Malformed)?;
-    serde_json::from_slice(&body).map_err(|_| Refusal::Malformed)
+/// A part of a token, which is a JSON object in Base64. If a name is there twice, the last one
+/// counts, which RFC 7515 allows. Nothing else reads the part, so nothing can read it otherwise.
+fn decoded(part: &str) -> Result<Map<String, Value>, Refusal> {
+    let json = URL_SAFE_NO_PAD.decode(part).map_err(|_| Refusal::Malformed)?;
+    serde_json::from_slice(&json).map_err(|_| Refusal::Malformed)
+}
+
+/// Whether a token says that it has expired. Nobody has checked who says so, so this is only
+/// good for choosing between two ways to refuse it.
+fn says_expired(token: &str, now: u64, leeway: u64) -> bool {
+    let claims = token.split('.').nth(1).and_then(|body| decoded(body).ok()).map(Claims);
+    let expires = claims.and_then(|claims| claims.time("exp").ok().flatten());
+    expires.is_some_and(|expires| now >= expires.saturating_add(leeway))
 }
 
 fn missing(claim: &str) -> Refusal {

@@ -11,7 +11,7 @@ use {
 /// A secret that only the proxy and the server know. The proxy sends it in a header with each
 /// request. Nothing else shows that headers which are not signed, such as the groups of a
 /// user, are the proxy's and not made up.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct ProxySecret(Vec<u8>);
 
 /// A secret for the proxy is too short to be one.

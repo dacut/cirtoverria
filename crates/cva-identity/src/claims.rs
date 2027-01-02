@@ -64,9 +64,11 @@ impl Claims {
         (is_verified || is_trusted).then_some(email)
     }
 
-    /// The groups in `claim`, which is a list of names.
+    /// The groups in `claim`, which is a list of names. Some login servers write a single name
+    /// without a list, for somebody who is in one group.
     pub(crate) fn groups(&self, claim: &str) -> Result<Groups, Refusal> {
         match self.0.get(claim) {
+            Some(Value::String(name)) => Ok(Groups::Known(sorted([name.as_str()].into_iter()))),
             Some(Value::Array(names)) => {
                 let names: Option<Vec<_>> = names.iter().map(Value::as_str).collect();
                 let names = names.ok_or_else(|| missing(claim))?;
