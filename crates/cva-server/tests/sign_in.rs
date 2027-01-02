@@ -621,6 +621,9 @@ async fn a_connection_ends_unless_it_is_renewed() {
     // sooner than it lasted above, and the server says why first.
     let mut lost = 0;
     let last = loop {
+        // The page can have sent something just before. The reason still has to arrive, and
+        // not only that the connection broke.
+        socket.send(Message::Pong(Vec::new().into())).await.unwrap();
         pass(every).await;
         match next(&mut socket).await {
             None => lost += 1,
