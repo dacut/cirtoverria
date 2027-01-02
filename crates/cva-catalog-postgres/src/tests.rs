@@ -32,8 +32,9 @@ use {
     },
     cva_access::{Action, Actions, Bundle, Grant, Principal, UserId},
     cva_catalog::{
-        Actor, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId, ItemKind,
-        MAX_DEPTH, MemoryCatalog, NewItem, Result,
+        Actor, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Identity, Item, ItemId,
+        ItemKind, MAX_DEPTH, MAX_PRINCIPAL_BYTES, MAX_USER_GROUPS, MemoryCatalog, NewItem, Result,
+        SignIn, User,
     },
     std::{
         cell::Cell,
@@ -82,10 +83,15 @@ impl Database {
     }
 
     async fn remove(self) {
-        for table in ["grants", "changes", "items", "versions"] {
-            self.0.alone(&format!("DROP TABLE @.{table}")).await.unwrap();
-        }
+        drop_tables(&self.0).await;
         self.0.alone("DROP SCHEMA @").await.unwrap();
+    }
+}
+
+/// Removes the tables, those that refer to others first.
+async fn drop_tables(catalog: &PostgresCatalog) {
+    for table in ["user_groups", "identities", "users", "grants", "changes", "items", "versions"] {
+        catalog.alone(&format!("DROP TABLE @.{table}")).await.unwrap();
     }
 }
 
@@ -129,6 +135,9 @@ on_each_database!(
     nothing_is_created_in_a_folder_that_goes_to_the_trash,
     two_grants_are_not_taken_away_at_the_same_time,
     two_items_do_not_get_the_same_name,
+    users_are_who_signed_in,
+    users_can_be_blocked,
+    two_who_sign_in_first_at_the_same_time_are_one_user,
     changes_that_are_refused_for_others_are_made_again,
     tables_of_others_can_change_meanwhile,
 );
@@ -153,6 +162,8 @@ in_memory!(
     the_trash_gives_up_names,
     moves_keep_the_folders_a_tree,
     grants_are_kept_and_recorded,
+    users_are_who_signed_in,
+    users_can_be_blocked,
 );
 
 const ROOT: ItemId = ItemId::ROOT;
@@ -230,9 +241,7 @@ async fn tables_are_made_once(catalog: &PostgresCatalog) {
 /// it wrote still means the same after the tables are brought up to date, and new grants can be
 /// made next to it.
 async fn tables_of_version_1_are_brought_up_to_date(catalog: &PostgresCatalog) {
-    for table in ["grants", "changes", "items", "versions"] {
-        catalog.alone(&format!("DROP TABLE @.{table}")).await.unwrap();
-    }
+    drop_tables(catalog).await;
     catalog.update_tables_to(1).await.unwrap();
     assert!(catalog.check().await.unwrap_err().message.contains("cva-admin tables"));
     // A grant as its creator got it, and one for a group: the permissions `list` and
@@ -271,6 +280,9 @@ async fn tables_of_version_1_are_brought_up_to_date(catalog: &PostgresCatalog) {
     let new = Grant { actions: Actions::NONE.with(Action::ProjectMove), ..admin(user(8)) };
     catalog.grant(ROOT, &new, &change(2)).await.unwrap();
     assert!(catalog.path(ROOT).await.unwrap()[0].grants.contains(&new));
+    // Version 1 had no users.
+    let user = catalog.sign_in(&session(1, "ada", 0)).await.unwrap();
+    assert_eq!(catalog.users().await.unwrap(), [user]);
 }
 
 async fn items_have_names_and_places(catalog: &dyn Catalog) {
@@ -534,6 +546,206 @@ async fn grants_are_kept_and_recorded(catalog: &dyn Catalog) {
     let last = record.last().unwrap();
     assert_eq!((last.item, &last.what, &last.change), (id(2), &Changed::Inherits(false), &why));
     assert_eq!(record.len(), 5);
+}
+
+const LOGIN: &str = "https://login.example";
+
+fn user_id(number: u128) -> UserId {
+    UserId(Uuid::from_u128(number))
+}
+
+fn time(seconds: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds)
+}
+
+/// A session of `subject` at [`LOGIN`] that began at `seconds`, with nothing else said about
+/// them. `number` is for the ID that they get if they are new.
+fn session(number: u128, subject: &str, seconds: u64) -> SignIn {
+    SignIn {
+        new_id: user_id(number),
+        identity: Identity { issuer: LOGIN.to_owned(), subject: subject.to_owned() },
+        name: None,
+        address: None,
+        at: time(seconds),
+        groups: None,
+    }
+}
+
+fn groups(names: &[&str]) -> Option<Vec<String>> {
+    Some(names.iter().map(|name| (*name).to_owned()).collect())
+}
+
+async fn users_are_who_signed_in(catalog: &dyn Catalog) {
+    assert_eq!(catalog.users().await.unwrap(), []);
+    assert_eq!(catalog.user(user_id(2)).await.unwrap(), None);
+
+    // Groups that no grant can be for are not kept, and neither is a name that a database
+    // cannot keep. Nobody is kept out for those.
+    let too_long = "g".repeat(MAX_PRINCIPAL_BYTES + 1);
+    let first = SignIn {
+        name: Some("Ada\0".to_owned()),
+        address: Some("Ada@Example.com".to_owned()),
+        groups: groups(&["b", "a", "", "b", &too_long, "with\0"]),
+        ..session(2, "ada", 10)
+    };
+    let ada = catalog.sign_in(&first).await.unwrap();
+    let expected = User {
+        id: user_id(2),
+        identities: vec![first.identity.clone()],
+        name: None,
+        address: first.address.clone(),
+        signed_in: time(10),
+        signed_in_with: LOGIN.to_owned(),
+        groups: groups(&["a", "b"]),
+        blocked_since: None,
+    };
+    assert_eq!(ada, expected);
+    assert_eq!(catalog.user(user_id(2)).await.unwrap(), Some(expected.clone()));
+    // The same again, as when the answer was lost.
+    assert_eq!(catalog.sign_in(&first).await.unwrap(), expected);
+
+    // The next session is of the same user, whatever ID it brings, and says what is known of
+    // them from then on. That the login server does not say the groups is not that there are none.
+    let second = SignIn {
+        name: Some("Ada L.".to_owned()),
+        address: Some("not an address".to_owned()),
+        ..session(3, "ada", 20)
+    };
+    let later = catalog.sign_in(&second).await.unwrap();
+    assert_eq!((later.id, later.signed_in), (ada.id, time(20)));
+    assert_eq!(
+        (later.name.as_deref(), &later.address, &later.groups),
+        (Some("Ada L."), &None, &None)
+    );
+    let in_none = SignIn { groups: groups(&[]), ..second.clone() };
+    assert_eq!(catalog.sign_in(&in_none).await.unwrap().groups, groups(&[]));
+    // A session from before says nothing new, so one that is still open changes nothing.
+    assert_eq!(catalog.sign_in(&first).await.unwrap().signed_in, time(20));
+    assert_eq!(catalog.user(ada.id).await.unwrap().unwrap().name.as_deref(), Some("Ada L."));
+
+    // Somebody else, and the same name at another login server, which is somebody else too.
+    let grace = catalog.sign_in(&session(1, "grace", 30)).await.unwrap();
+    let elsewhere = SignIn {
+        identity: Identity { issuer: "https://other.example".to_owned(), subject: "ada".into() },
+        groups: groups(&["a"]),
+        ..session(4, "", 30)
+    };
+    let other = catalog.sign_in(&elsewhere).await.unwrap();
+    assert_eq!((grace.id, other.id), (user_id(1), user_id(4)));
+    assert_eq!(other.signed_in_with, "https://other.example");
+    let all = catalog.users().await.unwrap();
+    let ids: Vec<_> = all.iter().map(|user| user.id).collect();
+    assert_eq!(ids, [user_id(1), user_id(2), user_id(4)]);
+    assert_eq!(all[2], other);
+
+    // Two can have the same address, however it is written. Whoever had it before has not.
+    let with = async |address: &str| {
+        let users = catalog.users_with_address(address).await.unwrap();
+        users.into_iter().map(|user| user.id).collect::<Vec<_>>()
+    };
+    assert_eq!(with("ada@example.com").await, []);
+    let grace_again =
+        SignIn { address: Some("Shared@Example.com".into()), ..session(1, "grace", 50) };
+    let other_again =
+        SignIn { address: Some("shared@example.COM".into()), at: time(50), ..elsewhere.clone() };
+    for session in [&grace_again, &other_again] {
+        catalog.sign_in(session).await.unwrap();
+    }
+    assert_eq!(with("SHARED@example.com").await, [user_id(1), user_id(4)]);
+    assert_eq!(with("other@example.com").await, []);
+    // Lower case has two ways to write a sigma, and upper case has one. They are the same
+    // letter, wherever they are.
+    let greek =
+        SignIn { address: Some("\u{3bf}\u{3b4}\u{3bf}\u{3c3}@example.com".into()), ..grace_again };
+    catalog.sign_in(&greek).await.unwrap();
+    assert_eq!(with("\u{39f}\u{394}\u{39f}\u{3a3}@example.com").await, [user_id(1)]);
+
+    // Too many groups to keep are not known, and not some of them as if that were all.
+    let many: Vec<String> =
+        (0..=MAX_USER_GROUPS).map(|number| format!("group {number:04}")).collect();
+    let in_many = SignIn { groups: Some(many.clone()), ..session(1, "grace", 60) };
+    assert_eq!(catalog.sign_in(&in_many).await.unwrap().groups, None);
+    let in_fewer = SignIn { groups: Some(many[1..].to_vec()), ..in_many };
+    assert_eq!(catalog.sign_in(&in_fewer).await.unwrap().groups.as_deref(), Some(&many[1..]));
+    // As many others in their place is the most that a sign-in changes. Aurora DSQL has a limit
+    // for that.
+    let others: Vec<String> =
+        (0..MAX_USER_GROUPS).map(|number| format!("other {number:04}")).collect();
+    let in_others = SignIn { groups: Some(others.clone()), ..in_fewer };
+    assert_eq!(catalog.sign_in(&in_others).await.unwrap().groups, Some(others));
+
+    // Nobody becomes a user who is there already, and no user is made of what cannot be kept.
+    let taken = catalog.sign_in(&session(1, "new", 40)).await;
+    assert_eq!(kind(taken), Some(CatalogErrorKind::IdTaken));
+    for (issuer, subject) in [("", "a"), (LOGIN, ""), (LOGIN, &*too_long), (LOGIN, "a\0")] {
+        let identity = Identity { issuer: issuer.to_owned(), subject: subject.to_owned() };
+        let refused = catalog.sign_in(&SignIn { identity, ..session(5, "", 40) }).await;
+        assert_eq!(kind(refused), Some(CatalogErrorKind::InvalidPrincipal), "{subject}");
+    }
+    // Neither of a time that cannot be kept.
+    let far = SystemTime::UNIX_EPOCH + Duration::from_secs(400_000_000_000);
+    for at in [far, SystemTime::UNIX_EPOCH - Duration::from_secs(1)] {
+        let refused = catalog.sign_in(&SignIn { at, ..session(5, "new", 0) }).await;
+        assert_eq!(kind(refused), Some(CatalogErrorKind::InvalidTime));
+        let refused = catalog.set_blocked(user_id(1), Some(at)).await;
+        assert_eq!(kind(refused), Some(CatalogErrorKind::InvalidTime));
+    }
+    assert_eq!(catalog.users().await.unwrap().len(), 3);
+    assert_eq!(catalog.user(user_id(1)).await.unwrap().unwrap().blocked_since, None);
+}
+
+async fn users_can_be_blocked(catalog: &dyn Catalog) {
+    let ada = catalog.sign_in(&session(1, "ada", 0)).await.unwrap();
+    let grace = catalog.sign_in(&session(2, "grace", 0)).await.unwrap();
+    let blocked_since = async |id: UserId| catalog.user(id).await.unwrap().unwrap().blocked_since;
+
+    catalog.set_blocked(ada.id, Some(time(10))).await.unwrap();
+    assert_eq!(blocked_since(ada.id).await, Some(time(10)));
+    assert_eq!(blocked_since(grace.id).await, None);
+    // To block again does not make it look as if it had just happened, and to sign in again
+    // does not undo it.
+    catalog.set_blocked(ada.id, Some(time(20))).await.unwrap();
+    assert_eq!(blocked_since(ada.id).await, Some(time(10)));
+    let again = catalog.sign_in(&session(3, "ada", 30)).await.unwrap();
+    assert_eq!((again.id, again.blocked_since), (ada.id, Some(time(10))));
+
+    catalog.set_blocked(ada.id, None).await.unwrap();
+    assert_eq!(blocked_since(ada.id).await, None);
+    let nobody = catalog.set_blocked(user_id(9), Some(time(40))).await;
+    assert_eq!(kind(nobody), Some(CatalogErrorKind::NotFound));
+}
+
+/// A page asks for several things when it opens, so the first requests of somebody new arrive
+/// together.
+async fn two_who_sign_in_first_at_the_same_time_are_one_user(catalog: &PostgresCatalog) {
+    let sessions = [session(1, "ada", 0), session(2, "ada", 0)];
+    let made = at_the_same_time(catalog, Op::SignIn(&sessions[0]), Op::SignIn(&sessions[1])).await;
+    one_was_refused(&made, &[CatalogErrorKind::Busy]);
+
+    // The catalog tries the one that was refused again, and it finds the user of the other.
+    let mut ids = Vec::new();
+    for session in &sessions {
+        ids.push(catalog.sign_in(session).await.unwrap().id);
+    }
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(catalog.users().await.unwrap().len(), 1);
+
+    // The server notes a session once for each of these requests, with the same new ID. That
+    // is not an ID that somebody else has.
+    let same = session(3, "grace", 0);
+    let made = at_the_same_time(catalog, Op::SignIn(&same), Op::SignIn(&same)).await;
+    one_was_refused(&made, &[CatalogErrorKind::Busy]);
+    let other = session(4, "edsger", 0);
+    let again = session(5, "edsger", 0);
+    let (one, two, three, four) = tokio::join!(
+        catalog.sign_in(&other),
+        catalog.sign_in(&other),
+        catalog.sign_in(&again),
+        catalog.sign_in(&other)
+    );
+    let ids = [one, two, three, four].map(|user| user.unwrap().id);
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
+    assert_eq!(catalog.users().await.unwrap().len(), 3);
 }
 
 /// Makes two changes in transactions that are open at the same time, and gives what came of each.

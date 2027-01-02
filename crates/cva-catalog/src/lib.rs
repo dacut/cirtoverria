@@ -1,4 +1,5 @@
-//! The catalog of a shared server: its folders, its projects, and who was granted what on them.
+//! The catalog of a shared server: its folders, its projects, who was granted what on them, and
+//! who has signed in.
 //!
 //! [`Catalog`] is the interface. It is asynchronous but needs no particular runtime.
 //! `cva-catalog-postgres` has the one for PostgreSQL, and [`MemoryCatalog`] is for tests.
@@ -18,11 +19,19 @@
 //! ([`name_key`]). An item in the trash keeps its place, but gives up its name, so that another can
 //! have it.
 //!
+//! # Users
+//!
+//! A catalog cannot list who could sign in, but it remembers who has: each [`User`] with an
+//! [ID](UserId) of our own, what login servers know them by ([`Identity`]), and what the login
+//! server said when their latest session began. The server tells it with
+//! [`sign_in`](Catalog::sign_in).
+//!
 //! # What a catalog does not do
 //!
 //! It keeps [grants](Grant), and does not ask whether whoever makes a change is allowed to. That is
-//! for `cva-access` and the server. It also takes the IDs of new items and the times of changes
-//! from its caller.
+//! for `cva-access` and the server. It also takes the IDs of new items and users and the times
+//! of changes from its caller. And it believes what it is told about who signed in: checking that
+//! is for `cva-identity`.
 //!
 //! # Changes at the same time
 //!
@@ -32,6 +41,7 @@
 
 mod memory;
 mod name;
+mod users;
 
 use {
     cva_access::{Grant, Principal, UserId},
@@ -48,6 +58,10 @@ pub use {
     cva_access::ItemKind,
     memory::MemoryCatalog,
     name::{MAX_NAME_BYTES, name_key},
+    users::{
+        Identity, MAX_ADDRESS_BYTES, MAX_USER_GROUPS, MAX_USER_NAME_BYTES, SignIn, User,
+        address_key, check_time,
+    },
 };
 
 /// The most folders that anything can be in, one inside the other. With this, a mistake in the
@@ -205,7 +219,7 @@ pub struct CatalogError {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum CatalogErrorKind {
-    /// There is no such item, or no such grant.
+    /// There is no such item, no such grant, or no such user.
     NotFound,
 
     /// The item is a project, where only a folder will do.
@@ -229,7 +243,7 @@ pub enum CatalogErrorKind {
     /// Another item in the folder has the name.
     NameTaken,
 
-    /// There is an item or a change with the ID already.
+    /// There is an item, a change, or a user with the ID already.
     IdTaken,
 
     /// A folder cannot be moved into itself, or into something that is in it.
@@ -238,8 +252,12 @@ pub enum CatalogErrorKind {
     /// It would be in more than [`MAX_DEPTH`] folders, or something in it would.
     TooDeep,
 
-    /// The issuer or the ID of a group is empty or too long.
+    /// The issuer or the ID of a group is empty or too long, or the issuer or the subject of a
+    /// user is.
     InvalidPrincipal,
+
+    /// The time is not one that a catalog can keep.
+    InvalidTime,
 
     /// Others kept changing the same things. The same may work later.
     Busy,
@@ -269,7 +287,7 @@ impl Error for CatalogError {}
 /// What the methods of [`Catalog`] give.
 pub type Result<T> = std::result::Result<T, CatalogError>;
 
-/// Where a shared server keeps its folders, its projects, and the grants on them.
+/// Where a shared server keeps its folders, its projects, the grants on them, and its users.
 pub trait Catalog: Send + Sync {
     /// The item with this ID, or `Ok(None)` if there is none.
     fn item(&self, id: ItemId) -> BoxFuture<'_, Result<Option<Item>>>;
@@ -335,4 +353,30 @@ pub trait Catalog: Send + Sync {
 
     /// The record of the changes to the grants and the switch of an item, the oldest first.
     fn changes(&self, item: ItemId) -> BoxFuture<'_, Result<Vec<Recorded>>>;
+
+    /// Notes that somebody has signed in, and gives the user that they are.
+    ///
+    /// Whoever has the [identity](SignIn::identity) is that user. If nobody has, they are a new
+    /// one with [`new_id`](SignIn::new_id), also when two ask at the same time. The user gets the
+    /// name, the address, and the groups of this session in place of what was known, as far as
+    /// a catalog [keeps](SignIn::kept) them. But if a later session of theirs is known already,
+    /// nothing changes.
+    ///
+    /// To do the same again changes nothing, so this can be tried again when the answer was lost.
+    /// Somebody who is blocked stays so.
+    fn sign_in<'a>(&'a self, sign_in: &'a SignIn) -> BoxFuture<'a, Result<User>>;
+
+    /// The user with this ID, or `Ok(None)` if there is none.
+    fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>>;
+
+    /// Everybody who has signed in, in the order of their IDs.
+    fn users(&self) -> BoxFuture<'_, Result<Vec<User>>>;
+
+    /// The users who have this address, in the order of their IDs. Addresses that only differ in
+    /// case are the same ([`address_key`]).
+    fn users_with_address<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<Vec<User>>>;
+
+    /// Blocks a user from `since` on, or no longer with `None`. Whoever is blocked already stays
+    /// so since when they were. Fails if the [time](check_time) cannot be kept.
+    fn set_blocked(&self, id: UserId, since: Option<SystemTime>) -> BoxFuture<'_, Result<()>>;
 }

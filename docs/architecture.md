@@ -84,7 +84,7 @@ UUIDs from their caller, so that the same input always gives the same result.
 | `cva-access`              | What somebody can do, worked out from grants and folders                                                                                                   |
 | `cva-identity`            | Who somebody is, worked out from the signed token that the proxy of a shared server sends                                                                  |
 | `cva-catalog`             | The async interface for folders, grants, and users, with PostgreSQL in a crate of its own                                                                  |
-| `cva-admin`               | The command of whoever runs a shared server: the tables of the catalog, its folders and projects, and the first grants                                    |
+| `cva-admin`               | The command of whoever runs a shared server: the tables of the catalog, its folders and projects, the first grants, and its users                         |
 | `cva-protocol`            | What the server and its viewers send each other, with examples that both sides are tested with                                                               |
 | `cva-server`              | HTTP and live updates, checking who sent a request, and permissions                                                                                          |
 | `web/`                      | The TypeScript UI, including an embeddable viewer                                                                                                            |

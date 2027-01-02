@@ -2,14 +2,16 @@
 
 use {
     crate::{
-        BoxFuture, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId,
-        ItemKind, MAX_DEPTH, NewItem, Node, Recorded, Result, check_principal, name_key,
+        BoxFuture, Catalog, CatalogError, CatalogErrorKind, Change, Changed, Identity, Item,
+        ItemId, ItemKind, MAX_DEPTH, NewItem, Node, Recorded, Result, SignIn, User, address_key,
+        check_principal, check_time, name_key,
     },
-    cva_access::{Grant, Principal},
+    cva_access::{Grant, Principal, UserId},
     std::{
-        collections::{HashMap, HashSet},
+        collections::{BTreeMap, HashMap, HashSet},
         future::ready,
         sync::{Mutex, MutexGuard, PoisonError},
+        time::SystemTime,
     },
     uuid::Uuid,
 };
@@ -35,6 +37,10 @@ struct State {
     changes: Vec<Recorded>,
     change_ids: HashSet<Uuid>,
 
+    /// Who has signed in, and the user that each identity is.
+    users: BTreeMap<UserId, User>,
+    identities: HashMap<Identity, UserId>,
+
     /// What every call fails with, if so.
     error: Option<CatalogError>,
 
@@ -56,6 +62,10 @@ fn refused<T>(kind: CatalogErrorKind, message: impl Into<String>) -> Result<T> {
 
 fn not_found<T>(id: ItemId) -> Result<T> {
     refused(CatalogErrorKind::NotFound, format!("there is no item {id}"))
+}
+
+fn no_user(id: UserId) -> CatalogError {
+    CatalogError::new(CatalogErrorKind::NotFound, format!("there is no user {id}"))
 }
 
 fn too_deep<T>() -> Result<T> {
@@ -86,6 +96,8 @@ impl MemoryCatalog {
             grants: HashMap::new(),
             changes: Vec::new(),
             change_ids: HashSet::new(),
+            users: BTreeMap::new(),
+            identities: HashMap::new(),
             error: None,
             loses_answer: false,
         }))
@@ -127,9 +139,14 @@ impl MemoryCatalog {
         &self,
         change: impl FnOnce(&mut State) -> Result<()>,
     ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(ready(self.changed(change)))
+    }
+
+    /// The same, when there is more to do before the answer.
+    fn changed(&self, change: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
         let mut state = self.state();
         if let Some(error) = &state.error {
-            return Box::pin(ready(Err(error.clone())));
+            return Err(error.clone());
         }
         let mut changed = state.clone();
         let mut result = change(&mut changed);
@@ -141,7 +158,7 @@ impl MemoryCatalog {
             }
             *state = changed;
         }
-        Box::pin(ready(result))
+        result
     }
 }
 
@@ -381,6 +398,44 @@ impl State {
         changes.sort_by_key(|recorded| (recorded.change.at, recorded.change.id));
         changes
     }
+
+    /// `new` is what a catalog [keeps](SignIn::kept).
+    fn sign_in(&mut self, new: SignIn) -> Result<()> {
+        let SignIn { new_id, identity, name, address, at, groups } = new;
+        let signed_in_with = identity.issuer.clone();
+        if let Some(id) = self.identities.get(&identity) {
+            let user = self.users.get_mut(id).ok_or_else(|| no_user(*id))?;
+            if at >= user.signed_in {
+                (user.name, user.address, user.groups) = (name, address, groups);
+                (user.signed_in, user.signed_in_with) = (at, signed_in_with);
+            }
+            return Ok(());
+        }
+        if self.users.contains_key(&new_id) {
+            return refused(CatalogErrorKind::IdTaken, "there is something with this ID already");
+        }
+        self.identities.insert(identity.clone(), new_id);
+        let user = User {
+            id: new_id,
+            identities: vec![identity],
+            name,
+            address,
+            signed_in: at,
+            signed_in_with,
+            groups,
+            blocked_since: None,
+        };
+        self.users.insert(new_id, user);
+        Ok(())
+    }
+
+    fn set_blocked(&mut self, id: UserId, since: Option<SystemTime>) -> Result<()> {
+        since.map_or(Ok(()), check_time)?;
+        let user = self.users.get_mut(&id).ok_or_else(|| no_user(id))?;
+        // Whoever is blocked already stays so since then.
+        user.blocked_since = since.map(|since| user.blocked_since.unwrap_or(since));
+        Ok(())
+    }
 }
 
 impl Catalog for MemoryCatalog {
@@ -453,5 +508,34 @@ impl Catalog for MemoryCatalog {
 
     fn changes(&self, item: ItemId) -> BoxFuture<'_, Result<Vec<Recorded>>> {
         self.read(|state| Ok(state.changes(item)))
+    }
+
+    fn sign_in<'a>(&'a self, sign_in: &'a SignIn) -> BoxFuture<'a, Result<User>> {
+        let user = sign_in.kept().and_then(|new| {
+            let identity = new.identity.clone();
+            self.changed(|state| state.sign_in(new))?;
+            let state = self.state();
+            let user = state.identities.get(&identity).and_then(|id| state.users.get(id));
+            user.cloned().ok_or_else(|| no_user(sign_in.new_id))
+        });
+        Box::pin(ready(user))
+    }
+
+    fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>> {
+        self.read(|state| Ok(state.users.get(&id).cloned()))
+    }
+
+    fn users(&self) -> BoxFuture<'_, Result<Vec<User>>> {
+        self.read(|state| Ok(state.users.values().cloned().collect()))
+    }
+
+    fn users_with_address<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<Vec<User>>> {
+        let key = address_key(address);
+        let has_it = |user: &&User| user.address.as_deref().map(address_key).as_ref() == Some(&key);
+        self.read(|state| Ok(state.users.values().filter(has_it).cloned().collect()))
+    }
+
+    fn set_blocked(&self, id: UserId, since: Option<SystemTime>) -> BoxFuture<'_, Result<()>> {
+        self.change(|state| state.set_blocked(id, since))
     }
 }

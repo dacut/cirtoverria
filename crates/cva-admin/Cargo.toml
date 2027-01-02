@@ -24,6 +24,7 @@ cva-catalog-postgres.workspace = true
 cva-storage.workspace = true
 cva-storage-disk.workspace = true
 getrandom.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 uuid.workspace = true
 
