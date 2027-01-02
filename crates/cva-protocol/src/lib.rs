@@ -84,7 +84,7 @@ use {
 };
 
 /// The version of the protocol. Viewers only work with servers of the same version.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// The header with the [instance](Position::instance) of a scene.
 pub const INSTANCE_HEADER: &str = "cirtoverria-instance";
@@ -98,6 +98,12 @@ pub const REVISION_HEADER: &str = "cirtoverria-revision";
 pub struct SessionInfo {
     /// The server's [`PROTOCOL_VERSION`].
     pub protocol_version: u32,
+
+    /// Whether a project keeps its ID for good. If it does not, the server gives it another one
+    /// when it is started again, and a viewer finds it by its [path](ProjectEntry::path) then.
+    /// If it does, an ID that the server does not know is of a project that is gone, and what
+    /// is at its path is another project.
+    pub project_ids_last: bool,
 
     /// What the user can do.
     pub permissions: Vec<Permission>,

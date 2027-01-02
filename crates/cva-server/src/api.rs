@@ -111,7 +111,8 @@ pub(crate) async fn session(State(server): State<Server>) -> Json<SessionInfo> {
     if server.can_edit {
         permissions.extend([Permission::Edit, Permission::Save]);
     }
-    Json(SessionInfo { protocol_version: PROTOCOL_VERSION, permissions })
+    let project_ids_last = server.ids_last;
+    Json(SessionInfo { protocol_version: PROTOCOL_VERSION, project_ids_last, permissions })
 }
 
 pub(crate) async fn projects(State(server): State<Server>) -> Result<Response, ApiError> {

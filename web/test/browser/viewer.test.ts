@@ -527,6 +527,45 @@ test("the page connects again after the server was away", async () => {
   expectNoErrors();
 });
 
+test("a project that is gone is not taken for another where IDs last", async () => {
+  // The servers of these tests have no catalog, so this one gives the project another ID when it
+  // is started again. The page is told that IDs last, as a server with a catalog says. To the
+  // page, the project is then gone, and the one at its path is another.
+  await page.route("**/api/session", async (route) => {
+    try {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), projectIdsLast: true } });
+    } catch {
+      // There is no server just now.
+      await route.abort();
+    }
+  });
+  const lists: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/projects") lists.push(request.url());
+  });
+  await open();
+  await page.locator(".connection.live").waitFor();
+  await expectColor(100, 50, RED);
+  const before = await projectId();
+  await loseServer();
+  write("demo.kicad_sch", schematic(1, 80));
+  await returnServer();
+  assert.notEqual(await projectId(), before);
+
+  await page.getByText("The server no longer has this project.").waitFor();
+  // It asks again, as the project can be back. It does not ask what else is there.
+  await page.waitForResponse((response) => /\/api\/project\?/.test(response.url()));
+  await page.waitForResponse((response) => /\/api\/project\?/.test(response.url()));
+  assert.equal(new URL(page.url()).searchParams.get("project"), before);
+  assert.deepEqual(lists, []);
+  assert.ok(await page.locator(".connection.live").isHidden());
+  // What it shows is still the project from before, whose wire is elsewhere.
+  await expectColor(100, 50, RED);
+  assert.ok(!isNear(await colorAt(100, 80), RED));
+  expectNoErrors();
+});
+
 test("problems are shown", async () => {
   // An ID that the server does not know, and nothing that says where the project is.
   await page.goto(`${address}/?project=none`);

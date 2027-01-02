@@ -45,6 +45,8 @@ async fn requests() {
         (session.protocol_version, session.permissions),
         (PROTOCOL_VERSION, vec![Permission::View])
     );
+    // It gives a project another ID each time that it is started.
+    assert!(!session.project_ids_last);
 
     let projects: Vec<ProjectEntry> = get(&server, "/api/projects").await;
     let projects: Vec<_> = projects.iter().map(|p| (p.path.as_str(), p.name.as_str())).collect();

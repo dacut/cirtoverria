@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import {
+  GONE_PROJECT,
   type Network,
   ProjectClient,
   UNKNOWN_PROJECT,
@@ -90,6 +91,8 @@ class FakeServer implements Network {
   isDown = false;
   /** The ID that it knows the project by. It is another one after it was started again. */
   id = PROJECT;
+  /** Whether it says that a project keeps its ID for good. */
+  idsLast = false;
   project = info(1, "a", "b");
   revision = 1;
   sceneError: string | null = null;
@@ -102,7 +105,11 @@ class FakeServer implements Network {
     this.requests.push(path);
     if (this.isDown) throw new TypeError("fetch failed");
     if (path === "/api/session") {
-      return Response.json({ protocolVersion: this.version, permissions: ["view"] });
+      return Response.json({
+        protocolVersion: this.version,
+        projectIdsLast: this.idsLast,
+        permissions: ["view"],
+      });
     }
     if (path.startsWith("/api/item")) {
       if (!path.endsWith("item=x")) return Response.json({ error: "none" }, { status: 404 });
@@ -491,6 +498,34 @@ test("a project goes on with the ID that the server gives it after it was starte
   await settle();
   assert.deepEqual([server.sockets.length, seen.unknown], [2, 2]);
   assert.ok(server.requests.at(-1)!.includes(other));
+});
+
+test("a project that is gone from a server whose IDs last is not looked for elsewhere", async (context) => {
+  const server = new FakeServer();
+  server.idsLast = true;
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  server.socket.open();
+
+  // The project is gone, and another one is where it was.
+  server.id = "0b2f6a52-52a1-4a0e-a2f4-3c4d1d4f6a10";
+  server.socket.close();
+  context.mock.timers.tick(625);
+  await settle();
+  assert.deepEqual(seen.connections.at(-1), [false, GONE_PROJECT]);
+  assert.equal(seen.unknown, 0);
+
+  // It can be back, such as from the trash, so the server is asked again.
+  const asked = server.requests.length;
+  server.id = PROJECT;
+  context.mock.timers.tick(1_250);
+  await settle();
+  assert.ok(server.requests.length > asked);
+  assert.deepEqual([server.sockets.length, seen.unknown], [2, 0]);
+  server.socket.open();
+  assert.deepEqual(seen.connections.at(-1), [true, null]);
+  client.close();
 });
 
 test("problems are told", async (context) => {

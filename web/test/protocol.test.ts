@@ -59,7 +59,11 @@ const project: ProjectInfo = {
 
 test("responses are as the types say", () => {
   const permissions = ["view", "edit", "save"];
-  const session: SessionInfo = { protocolVersion: PROTOCOL_VERSION, permissions };
+  const session: SessionInfo = {
+    protocolVersion: PROTOCOL_VERSION,
+    projectIdsLast: false,
+    permissions,
+  };
   assert.deepEqual(example("session"), session);
   const projects: ProjectEntry[] = [
     { id: "8a4b2c1e-3d5f-4a6b-9c7d-0e1f2a3b4c5d", path: "demo/demo.kicad_pro", name: "demo" },

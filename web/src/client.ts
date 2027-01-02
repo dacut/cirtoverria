@@ -32,10 +32,16 @@ const MAX_USELESS = 3;
  */
 const SIGN_OF_LIFE = 30_000;
 
-/** What to say if the server has no project with the ID that the page has. */
+/**
+ * What to say if the server has no project with the ID that the page has, and gives projects
+ * another ID when it is started again.
+ */
 export const UNKNOWN_PROJECT =
   "The server has no such project. If the server was started again, open the project from the " +
   "list of projects.";
+
+/** What to say if it has none, and its IDs last. */
+export const GONE_PROJECT = "The server no longer has this project. It may have been deleted.";
 
 /** How many drawings to keep, so that they are shown at once when the user goes back. */
 const KEPT_DRAWINGS = 8;
@@ -134,9 +140,13 @@ export interface ProjectEvents {
   drawingProblem(id: string, problem: string): void;
 
   /**
-   * The server has no project with the ID. This comes after {@link connection} says so, each time
-   * before the server is asked again. Whoever knows what the server calls the project by now can
+   * The server has no project with the ID, and gives projects another one when it is started
+   * again. This comes after {@link connection} says so, each time before the server is asked
+   * again. Whoever knows what the server calls the project by now can
    * {@link ProjectClient.moveTo | go on} with that.
+   *
+   * It does not come from a server whose IDs last. The project is gone there, and whatever is
+   * where it was is another one.
    */
   unknown(): void;
 }
@@ -306,8 +316,10 @@ export class ProjectClient {
   private async connect() {
     const attempt = ++this.attempt;
     const isOutdated = () => this.isClosed || attempt !== this.attempt;
+    let idsLast = false;
     try {
-      const { permissions } = await fetchSession(this.network);
+      const { permissions, projectIdsLast } = await fetchSession(this.network);
+      idsLast = projectIdsLast;
       // Unlike this, a WebSocket would not say why it failed.
       const info = await this.fetchInfo();
       if (isOutdated()) return;
@@ -316,10 +328,12 @@ export class ProjectClient {
     } catch (error) {
       if (isOutdated()) return;
       // A server without a catalog only knows the ID until it stops. The project can also be gone
-      // for now, and then the ID is good again once it is back.
+      // for now, and then the ID is good again once it is back, so the server is asked again.
       const isUnknown = error instanceof ServerError && error.status === 404;
-      this.connectLater(isUnknown ? UNKNOWN_PROJECT : messageOf(error));
-      if (isUnknown) this.events.unknown();
+      const unknown = idsLast ? GONE_PROJECT : UNKNOWN_PROJECT;
+      this.connectLater(isUnknown ? unknown : messageOf(error));
+      // Where IDs last, nobody knows the project by another one.
+      if (isUnknown && !idsLast) this.events.unknown();
       return;
     }
 

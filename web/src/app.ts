@@ -279,7 +279,8 @@ class ProjectPage {
 
   /**
    * Looks for the project where it was, and goes on with the ID that it has there now. The server
-   * has given it another one if it was started again.
+   * has given it another one if it was started again. A server whose IDs last never asks for
+   * this: what is where the project was is another one there.
    */
   private async findAgain() {
     if (this.at === null || this.isLooking) return;
