@@ -1185,6 +1185,8 @@ be in the tree several times, which makes most of the difficult parts of this fo
 
 - `uuid` is the ID of this **file**. That of the root file is the first part of all instance paths.
 - `net_chain`, `sheet_instances`, `embedded_fonts`, and `embedded_files` are only in the root file.
+  KiCad also reads the last two from other files: it keeps the first embedded file of a name, and
+  goes by the `embedded_fonts` of the last file that it reads.
 - `symbol_instances` is from before `20221002`. `bus_alias` was moved to the project file with
   `20250925`, but is still read.
 
@@ -4623,7 +4625,7 @@ Before a file is written, some of its content has to be brought in line with the
 | `sheet_instances` | Only in root files, with only the root page: `(path "/" (page "1"))` |
 | `symbol_instances` | Never |
 | `bus_alias` | Never. They are in the project file |
-| `embedded_fonts`, `embedded_files` | Only in the first root file |
+| `embedded_fonts`, `embedded_files` | Only in the first root file. If writing can stop before that file, also leave them in the sheets that had them, with the same `embedded_fonts`, since KiCad reads them there too |
 | `meta.filename` of the project file | The current name of the file |
 | `schematic.top_level_sheets` | The current root files |
 

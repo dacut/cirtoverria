@@ -1055,6 +1055,41 @@ async fn old_projects_that_others_change_between_saves() {
     }
 }
 
+/// The files of a new project do not belong together, also if what is stored looks like an old
+/// project since somebody else has replaced the root. So one that was saved when another could
+/// not be is saved, and is a file with changes again once somebody undoes what was saved.
+#[tokio::test]
+async fn new_projects_that_are_stored_as_old_ones() {
+    let files = two_sheets();
+    let later = r#"(sheet (at 200 100) (size 20 20) (uuid "00000000-0000-0000-0000-000000000008")
+        (property "Sheetname" "Later" (at 0 0 0))
+        (property "Sheetfile" "later.kicad_sch" (at 0 0 0))) (sheet_instances"#;
+    files.insert(ROOT, read_text(&*files, ROOT).await.replace("(sheet_instances", later));
+    files.insert(LATER, schematic(&[10, 20]));
+    let storage = Failing::new(files.clone(), LATER, false);
+    let server = router(storage.clone(), editable(&directory("new-as-old")));
+    let address = listen(server.clone()).await;
+    let mut client = Client::new(&server, &address, ROOT, 1).await;
+    client.run(shift(ROOT, 1, 100)).await.unwrap();
+    let later_drawing = format!("{ROOT}/00000000-0000-0000-0000-000000000008");
+    client.run(shift(&later_drawing, 1, 50)).await.unwrap();
+    client.run(shift(&child_drawing(), 1, 50)).await.unwrap();
+
+    files.insert(ROOT, read_text(&*files, ROOT).await.replace("20261123", "20220914"));
+    let root = [ROOT_NAME.to_owned()];
+    client.wait(|info| info.conflicts == root).await;
+    let error = client.run(Command::Save { overwrite: root.to_vec() }).await.unwrap_err();
+    assert!(error.contains("The rest was not tried"), "{error}");
+    assert!(!error.contains("only count as saved"), "{error}");
+    assert_eq!(stored_height(&*storage, CHILD, 1).await, Some(51));
+    let unsaved = client.info().await.unsaved;
+    assert!(!unsaved.iter().any(|name| name == CHILD_NAME), "{unsaved:?}");
+
+    client.run(Command::Undo).await.unwrap();
+    let unsaved = client.info().await.unsaved;
+    assert!(unsaved.iter().any(|name| name == CHILD_NAME), "{unsaved:?}");
+}
+
 /// A file of an old project can be stored as it would be saved without the server knowing: the
 /// storage said that it failed, or the server stopped before it could take note. It still counts
 /// as not saved while others are not saved, as in [`old_projects_that_others_change_between_saves`].
@@ -1084,7 +1119,8 @@ async fn old_projects_with_files_that_were_written_after_all() {
     let project = [PROJECT_NAME.to_owned()];
     files.insert(PROJECT, before);
     client.wait(|info| info.conflicts == project).await;
-    assert!(client.run(save()).await.is_err());
+    let error = client.run(save()).await.unwrap_err();
+    assert!(error.contains("somebody else has changed"), "{error}");
     assert!(has_aliases(&*storage).await);
 
     // The root is the last.

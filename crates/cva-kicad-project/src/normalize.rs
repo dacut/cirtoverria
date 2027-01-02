@@ -115,11 +115,16 @@ impl Project {
     /// Does what [`normalize`](Self::normalize) does, for files that are then written one after
     /// the other in their [order](Self::save_order), where that can stop after any of them.
     ///
-    /// Embedded fonts and files go to the first top-level schematic here too, but they also stay
-    /// in the schematics that had them. KiCad takes them out there. That top-level schematic is
+    /// Embedded fonts and files go to the first top-level schematic here too, but the files also
+    /// stay in the schematics that had them, and a schematic that said whether fonts are embedded
+    /// says what that one says. KiCad takes all of this out there. That top-level schematic is
     /// among the last to be written, though, and if writing stops before it, they would be in no
-    /// file at all. KiCad reads them from every schematic, so a project is the same to it with
-    /// them in both, and it takes them out the next time that it saves.
+    /// file at all.
+    ///
+    /// KiCad reads embedded files from every schematic and keeps the first of a name, and it
+    /// goes by what the last schematic that it reads says of the fonts. So a project is the same
+    /// to it with all of this in several files, and it takes it out of the others the next time
+    /// that it saves.
     pub fn normalize_to_save_in_order(&mut self) {
         self.normalize_and_keep(true);
     }
@@ -225,7 +230,9 @@ impl Project {
                     schematic.embedded_fonts = None;
                     schematic.embedded_files = EmbeddedFiles::default();
                 }
-                Some(_) | None => {}
+                // KiCad goes by the last that it reads, so all of them have to say the same.
+                Some(_) => schematic.embedded_fonts = schematic.embedded_fonts.map(|_| fonts),
+                None => {}
             }
         }
     }

@@ -863,6 +863,8 @@ symbols in all sheets, also in those that were saved.
 The files of such a project only count as saved once all of them are, since things have moved
 between them. Those that were written stay in `unsaved` until then, and are written again with the
 rest. If somebody else changes one of them in the meantime, it is in `conflicts` like any other.
+What had moved to that file is then only in the changes that are not saved, so `discard` would lose
+it.
 
 ### `discard`
 

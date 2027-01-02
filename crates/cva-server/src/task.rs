@@ -559,8 +559,9 @@ impl Task {
         }
 
         let (mut written, mut errors) = (Vec::new(), Vec::new());
-        // Whether the files belong together, which matters once one of them is not saved.
-        let mut is_together = None;
+        // The project file only has changes if the project had to be saved as a whole when it was
+        // edited. Then things have moved between the files, so they belong together.
+        let is_whole = edited.contains_key(&self.path);
         let mut writes = writes.into_iter();
         while let Some((path, text, was)) = writes.next() {
             match self.storage.write(path, text.as_bytes().to_vec(), was.as_ref()).await {
@@ -575,15 +576,11 @@ impl Task {
                 }
                 Err(error) => errors.push(error.to_string()),
             }
-            // The project file only has changes if the project had to be saved as a whole when it
-            // was edited, whatever others have made of it since.
-            let together = match is_together {
-                Some(together) => together,
-                None => edited.contains_key(&self.path) || self.is_stored_as_a_whole().await,
-            };
-            is_together = Some(together);
-            // What is stored of the others may have something that was to move to this file.
-            if together && writes.len() > 0 {
+            // What is stored of the others may have something that was to move to this file, also
+            // if others have made an old project of what is stored since it was edited.
+            if writes.len() > 0
+                && (is_whole || errors.len() == 1 && self.is_stored_as_a_whole().await)
+            {
                 errors.push(
                     "The rest was not tried, since files can depend on each other in projects from \
                      old versions of KiCad"
@@ -592,19 +589,19 @@ impl Task {
                 break;
             }
         }
-        let is_together = is_together == Some(true);
+        // The others may need what has moved to those that were written. Until they are saved
+        // too, it is a conflict if somebody else changes one of these.
+        let is_in_part = is_whole && !errors.is_empty();
         if let Some(editing) = &mut self.editing {
             for path in &written {
-                if is_together {
-                    // The others may need what has moved to these. Until they are saved too, it
-                    // is a conflict if somebody else changes one of these.
+                if is_in_part {
                     editing.saved_in_part(path, &self.files);
                 } else {
                     editing.saved(path, &self.files);
                 }
             }
         }
-        if is_together && !written.is_empty() {
+        if is_in_part && !written.is_empty() {
             errors.push(
                 "The files of a project from an old version of KiCad only count as saved once all \
                  of them are, so these are saved again with the rest"

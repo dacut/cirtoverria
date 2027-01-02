@@ -1661,11 +1661,12 @@ fn embedded_data_is_in_a_file_wherever_saving_stops() {
     let embedded = r#"(embedded_fonts yes)
         (embedded_files (file (name "note.txt") (type other) (data |KLUv/SAFKQAAaGVsbG8=|)
             (checksum "5d41402abc4b2a76b9719d911017c592")))"#;
-    let old = schematic(1, &sheet(2, 10, "A", "a.kicad_sch", &[])).replace("20261123", "20220914");
+    let sheets = sheet(2, 10, "A", "a.kicad_sch", &[]) + &sheet(4, 40, "B", "b.kicad_sch", &[]);
     let mut stored = MemoryFiles::new();
     stored.insert("demo.kicad_pro", "{}");
-    stored.insert("demo.kicad_sch", old);
+    stored.insert("demo.kicad_sch", schematic(1, &sheets).replace("20261123", "20220914"));
     stored.insert("a.kicad_sch", schematic(3, embedded));
+    stored.insert("b.kicad_sch", schematic(5, "(embedded_fonts no)"));
 
     let has_embedded = |project: &Project| {
         let schematics = || project.schematics.values();
@@ -1679,6 +1680,8 @@ fn embedded_data_is_in_a_file_wherever_saving_stops() {
     let root = &project.schematics["demo.kicad_sch"];
     assert_eq!(root.embedded_fonts, Some(true));
     assert_eq!(root.embedded_files, project.schematics["a.kicad_sch"].embedded_files);
+    // KiCad goes by the last file that it reads, so none of them says otherwise.
+    assert!(project.schematics.values().all(|schematic| schematic.embedded_fonts != Some(false)));
 
     let written = project.to_kicad_files().unwrap();
     assert_eq!(written.last().unwrap().0, "demo.kicad_sch");

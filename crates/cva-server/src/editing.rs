@@ -368,6 +368,8 @@ impl Editing {
         if let Some(file) = now.unsaved.files.get_mut(path) {
             file.base = version;
         }
+        // Whatever is undone, it does not become a file without changes.
+        now.saved_states.insert(path.to_owned(), NOT_SAVED);
         now.is_recoverable = false;
     }
 

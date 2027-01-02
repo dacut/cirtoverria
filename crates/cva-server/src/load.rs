@@ -202,7 +202,8 @@ struct Reader<'a> {
     /// How many bytes each of them has.
     sizes: BTreeMap<String, usize>,
 
-    /// The files that are not saved, unless what is stored is the same.
+    /// The files that are not saved. One that is stored as it would be saved, but was not when
+    /// it was edited, is no longer among them, unless they are [together](Self::is_together).
     edited: Option<EditedFiles>,
 
     /// Whether those only count as saved once all of them are. That is so if the project file is
