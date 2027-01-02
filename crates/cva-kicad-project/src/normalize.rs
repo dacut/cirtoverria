@@ -109,6 +109,23 @@ impl Project {
     /// Reference suffixes from a sheet's `Sheet reference suffix` field are not applied; such
     /// references are kept as written.
     pub fn normalize(&mut self) {
+        self.normalize_and_keep(false);
+    }
+
+    /// Does what [`normalize`](Self::normalize) does, for files that are then written one after
+    /// the other in their [order](Self::save_order), where that can stop after any of them.
+    ///
+    /// Embedded fonts and files go to the first top-level schematic here too, but they also stay
+    /// in the schematics that had them. KiCad takes them out there. That top-level schematic is
+    /// among the last to be written, though, and if writing stops before it, they would be in no
+    /// file at all. KiCad reads them from every schematic, so a project is the same to it with
+    /// them in both, and it takes them out the next time that it saves.
+    pub fn normalize_to_save_in_order(&mut self) {
+        self.normalize_and_keep(true);
+    }
+
+    /// `embedded` is whether embedded fonts and files also stay where they were.
+    fn normalize_and_keep(&mut self, embedded: bool) {
         let hierarchy: BTreeSet<Vec<Uuid>> =
             self.hierarchy.iter().map(|path| path.path.0.clone()).collect();
         let parents =
@@ -128,7 +145,7 @@ impl Project {
             .collect();
 
         self.move_bus_aliases();
-        self.move_schematic_data();
+        self.move_schematic_data(embedded);
 
         for (file, schematic) in &mut self.schematics {
             normalize_schematic(schematic, ordinal.get(file), &ctx);
@@ -162,8 +179,8 @@ impl Project {
     }
 
     /// Writes the data KiCad keeps once for the whole schematic in the files KiCad's `Format`
-    /// writes it to.
-    fn move_schematic_data(&mut self) {
+    /// writes it to. With `keep_embedded`, embedded fonts and files also stay in the others.
+    fn move_schematic_data(&mut self, keep_embedded: bool) {
         // The first top-level sheet that loaded (KiCad's `GetTopLevelSheet( 0 )`, as it has only
         // those).
         let first = self.top_level.iter().find(|file| self.schematics.contains_key(*file)).cloned();
@@ -204,11 +221,11 @@ impl Project {
                     schematic.embedded_fonts = Some(fonts);
                     schematic.embedded_files = embedded.clone();
                 }
-                Some(_) => {
+                Some(_) if !keep_embedded => {
                     schematic.embedded_fonts = None;
                     schematic.embedded_files = EmbeddedFiles::default();
                 }
-                None => {}
+                Some(_) | None => {}
             }
         }
     }

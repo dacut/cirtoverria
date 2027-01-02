@@ -1654,6 +1654,47 @@ fn board_paths() {
     }
 }
 
+/// A sheet of a newer version in an old project can have embedded fonts and files. They go to
+/// the root, which is written last. Wherever writing stops, some file still has them.
+#[test]
+fn embedded_data_is_in_a_file_wherever_saving_stops() {
+    let embedded = r#"(embedded_fonts yes)
+        (embedded_files (file (name "note.txt") (type other) (data |KLUv/SAFKQAAaGVsbG8=|)
+            (checksum "5d41402abc4b2a76b9719d911017c592")))"#;
+    let old = schematic(1, &sheet(2, 10, "A", "a.kicad_sch", &[])).replace("20261123", "20220914");
+    let mut stored = MemoryFiles::new();
+    stored.insert("demo.kicad_pro", "{}");
+    stored.insert("demo.kicad_sch", old);
+    stored.insert("a.kicad_sch", schematic(3, embedded));
+
+    let has_embedded = |project: &Project| {
+        let schematics = || project.schematics.values();
+        schematics().any(|schematic| schematic.embedded_fonts == Some(true))
+            && schematics().any(|schematic| schematic.embedded_files.files.contains_key("note.txt"))
+    };
+    let mut project = load(&stored);
+    assert!(project.is_saved_as_a_whole() && has_embedded(&project), "{:?}", project.problems);
+    project.normalize_to_save_in_order();
+    // The root has them as KiCad would write them, and the sheet still has its own.
+    let root = &project.schematics["demo.kicad_sch"];
+    assert_eq!(root.embedded_fonts, Some(true));
+    assert_eq!(root.embedded_files, project.schematics["a.kicad_sch"].embedded_files);
+
+    let written = project.to_kicad_files().unwrap();
+    assert_eq!(written.last().unwrap().0, "demo.kicad_sch");
+    for count in 0..=written.len() {
+        let mut files = stored.clone();
+        for (path, text) in &written[..count] {
+            files.insert(path, text.as_str());
+        }
+        assert!(has_embedded(&load(&files)), "after {count} files");
+    }
+
+    // Doing it again changes nothing.
+    project.normalize_to_save_in_order();
+    assert_eq!(project.to_kicad_files().unwrap(), written);
+}
+
 /// Only the versions of the roots matter, since those are what KiCad goes by.
 #[test]
 fn projects_that_are_saved_as_a_whole() {

@@ -558,16 +558,15 @@ impl Task {
             return Err(format!("somebody else has changed these files: {conflicts}"));
         }
 
-        let (mut saved, mut errors) = (0, Vec::new());
+        let (mut written, mut errors) = (Vec::new(), Vec::new());
+        // Whether the files belong together, which matters once one of them is not saved.
+        let mut is_together = None;
         let mut writes = writes.into_iter();
         while let Some((path, text, was)) = writes.next() {
             match self.storage.write(path, text.as_bytes().to_vec(), was.as_ref()).await {
                 Ok(Written::Done(version)) => {
                     self.files.set(path, Ok(Some(version)));
-                    if let Some(editing) = &mut self.editing {
-                        editing.saved(path, &self.files);
-                    }
-                    saved += 1;
+                    written.push(path);
                     continue;
                 }
                 Ok(Written::Changed) => {
@@ -576,12 +575,15 @@ impl Task {
                 }
                 Err(error) => errors.push(error.to_string()),
             }
-            // What is stored of the others may have something that was to move to this file. The
-            // project file only has changes if the project had to be saved as a whole when it was
-            // edited, whatever others have made of it since.
-            if writes.len() > 0
-                && (*path == self.path || errors.len() == 1 && self.is_stored_as_a_whole().await)
-            {
+            // The project file only has changes if the project had to be saved as a whole when it
+            // was edited, whatever others have made of it since.
+            let together = match is_together {
+                Some(together) => together,
+                None => edited.contains_key(&self.path) || self.is_stored_as_a_whole().await,
+            };
+            is_together = Some(together);
+            // What is stored of the others may have something that was to move to this file.
+            if together && writes.len() > 0 {
                 errors.push(
                     "The rest was not tried, since files can depend on each other in projects from \
                      old versions of KiCad"
@@ -590,6 +592,26 @@ impl Task {
                 break;
             }
         }
+        let is_together = is_together == Some(true);
+        if let Some(editing) = &mut self.editing {
+            for path in &written {
+                if is_together {
+                    // The others may need what has moved to these. Until they are saved too, it
+                    // is a conflict if somebody else changes one of these.
+                    editing.saved_in_part(path, &self.files);
+                } else {
+                    editing.saved(path, &self.files);
+                }
+            }
+        }
+        if is_together && !written.is_empty() {
+            errors.push(
+                "The files of a project from an old version of KiCad only count as saved once all \
+                 of them are, so these are saved again with the rest"
+                    .into(),
+            );
+        }
+        let saved = written.len();
         let result = if errors.is_empty() {
             // If this is sent again, others may have changed the same files again.
             if let Some(editing) = &mut self.editing {

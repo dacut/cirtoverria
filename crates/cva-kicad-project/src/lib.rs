@@ -454,9 +454,11 @@ impl Project {
     /// loses these when it is saved. If two such roots are sheets of each other, no order is right
     /// for both, and the first can lose what it has for the other.
     ///
-    /// Embedded fonts and files go the other way, from the sheets to the first root. If a sheet of
-    /// such a project has some, which takes a newer version, they are lost if that root is not
-    /// saved.
+    /// Embedded fonts and files go the other way, from the sheets to the first root. A sheet of
+    /// such a project can have some if it is of a newer version. After
+    /// [`normalize`](Self::normalize), they are lost if that root is not saved. So use
+    /// [`normalize_to_save_in_order`](Self::normalize_to_save_in_order), which also leaves them
+    /// in the sheets.
     pub fn save_order<'a>(&self, files: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
         let mut depths: BTreeMap<&str, usize> = BTreeMap::new();
         for sheet in &self.hierarchy {
@@ -483,7 +485,9 @@ impl Project {
     /// Writes the project file and every schematic to `store`, as KiCad writes them. Nothing is
     /// written unless every file can be formatted.
     ///
-    /// Call [`normalize`](Self::normalize) first to apply KiCad's project-wide save rules.
+    /// Call [`normalize`](Self::normalize) first to apply KiCad's project-wide save rules, or
+    /// [`normalize_to_save_in_order`](Self::normalize_to_save_in_order) if the store can fail
+    /// after it wrote some of the files.
     pub fn save(&self, store: &mut dyn FileStore) -> Result<(), SaveError> {
         let files =
             self.formatted_files().map_err(|(file, error)| SaveError::Encode { file, error })?;

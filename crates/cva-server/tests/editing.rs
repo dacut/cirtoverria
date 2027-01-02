@@ -889,6 +889,9 @@ async fn old_projects() {
 /// A file that is saved after [`ROOT`] if they are in the order of their names.
 const LATER: &str = "demo/later.kicad_sch";
 
+/// A sheet that a newer version of KiCad saved, with an embedded font and file.
+const NEWER: &str = "demo/newer.kicad_sch";
+
 /// Saving an old project moves things between its files. Whichever of them cannot be written, all
 /// of that is still there after the changes are discarded.
 #[tokio::test]
@@ -905,6 +908,9 @@ async fn old_projects_that_are_saved_halfway() {
         r#"(sheet (at 200 100) (size 20 20) (uuid "00000000-0000-0000-0000-000000000008")
             (property "Sheetname" "Later" (at 0 0 0))
             (property "Sheetfile" "later.kicad_sch" (at 0 0 0)))
+        (sheet (at 300 100) (size 20 20) (uuid "00000000-0000-0000-0000-000000000007")
+            (property "Sheetname" "Newer" (at 0 0 0))
+            (property "Sheetfile" "newer.kicad_sch" (at 0 0 0)))
         (symbol_instances
             (path "/00000000-0000-0000-0000-000000000009/{of_child}"
                 (reference "R42") (unit 1) (value "10k") (footprint ""))
@@ -913,8 +919,12 @@ async fn old_projects_that_are_saved_halfway() {
         (sheet_instances"#
     );
     let alias = |name: &str| format!(r#"(lib_symbols) (bus_alias "{name}" (members "D0" "D1"))"#);
+    let embedded = r#"(embedded_fonts yes)
+        (embedded_files (file (name "note.txt") (type other) (data |KLUv/SAFKQAAaGVsbG8=|)
+            (checksum "5d41402abc4b2a76b9719d911017c592")))
+        (sheet_instances"#;
 
-    for failing in [PROJECT, CHILD, ROOT, LATER] {
+    for failing in [PROJECT, CHILD, ROOT, LATER, NEWER] {
         let files = two_sheets();
         let root = read_text(&*files, ROOT).await.replace("(sheet_instances", &in_root);
         files.insert(ROOT, root.replace("(lib_symbols)", &alias("ZDATA")));
@@ -925,6 +935,7 @@ async fn old_projects_that_are_saved_halfway() {
         for path in [ROOT, CHILD, LATER] {
             files.insert(path, read_text(&*files, path).await.replace("20261123", "20220914"));
         }
+        files.insert(NEWER, schematic(&[10, 20]).replace("(sheet_instances", embedded));
         let storage = Failing::new(files, failing, false);
         let server = router(storage.clone(), editable(&directory("old-halfway")));
         let address = listen(server.clone()).await;
@@ -944,12 +955,16 @@ async fn old_projects_that_are_saved_halfway() {
 
         let check = async || {
             let mut stored = MemoryFiles::new();
-            for path in [PROJECT, ROOT, CHILD, LATER] {
+            for path in [PROJECT, ROOT, CHILD, LATER, NEWER] {
                 stored.insert(path, read_text(&*storage, path).await);
             }
             let project = Project::load(&stored, PROJECT, &LoadOptions::default()).unwrap();
             let aliases = project.bus_aliases(&Budget::unlimited()).unwrap();
             assert!(aliases.keys().eq(["ZDATA", CHILD, LATER]), "{failing}: {aliases:?}");
+            let schematics = || project.schematics.values();
+            assert!(schematics().any(|s| s.embedded_fonts == Some(true)), "{failing}");
+            let has_file = |s: &Schematic| s.embedded_files.files.contains_key("note.txt");
+            assert!(schematics().any(has_file), "{failing}");
             for (path, reference) in [(CHILD, "R42"), (LATER, "R43")] {
                 let symbol = project.schematics[path].symbols().next().unwrap();
                 let mut instances = symbol.instances.iter().flat_map(|project| &project.paths);
@@ -965,6 +980,128 @@ async fn old_projects_that_are_saved_halfway() {
         assert!(client.info().await.unsaved.is_empty());
         check().await;
     }
+}
+
+/// An old project with a bus alias in each of its schematics, as [`two_sheets`].
+async fn old_with_aliases() -> Arc<MemoryStorage> {
+    let files = two_sheets();
+    let alias = r#"(lib_symbols) (bus_alias "ZDATA" (members "D0" "D1"))"#;
+    for path in [ROOT, CHILD] {
+        let text = read_text(&*files, path).await.replace("20261123", "20220914");
+        files.insert(path, text.replace("(lib_symbols)", alias));
+    }
+    files
+}
+
+/// Whether the project of [`old_with_aliases`] still has its aliases, as it is stored.
+async fn has_aliases(storage: &dyn Storage) -> bool {
+    let mut stored = MemoryFiles::new();
+    for path in [PROJECT, ROOT, CHILD] {
+        stored.insert(path, read_text(storage, path).await);
+    }
+    let project = Project::load(&stored, PROJECT, &LoadOptions::default()).unwrap();
+    project.bus_aliases(&Budget::unlimited()).unwrap().contains_key("ZDATA")
+}
+
+/// The files of an old project that were saved when another could not be still count as not
+/// saved. What has moved to them, such as the aliases to the project file, is only in them by
+/// then. So if somebody else puts back the old project file, that is a conflict, and the aliases
+/// are not lost with the next save. The same if the project was closed in between.
+#[tokio::test]
+async fn old_projects_that_others_change_between_saves() {
+    for is_closed in [false, true] {
+        let files = old_with_aliases().await;
+        let before = read_text(&*files, PROJECT).await;
+        let storage = Failing::new(files.clone(), CHILD, false);
+        let mut options = editable(&directory("old-between"));
+        options.idle_time = Duration::from_millis(20);
+        let server = router(storage.clone(), options);
+        let address = listen(server.clone()).await;
+        let mut client = Client::new(&server, &address, ROOT, 1).await;
+        client.run(shift(ROOT, 1, 100)).await.unwrap();
+        let error = client.run(save()).await.unwrap_err();
+        assert!(error.contains("1 of 3 files were saved"), "{error}");
+        assert!(error.contains("only count as saved once all of them are"), "{error}");
+        // The aliases are in the project file now, and it is not what was there before.
+        assert_ne!(read_text(&*storage, PROJECT).await, before);
+        assert_eq!(client.info().await.unsaved, [CHILD_NAME, PROJECT_NAME, ROOT_NAME]);
+
+        let project = [PROJECT_NAME.to_owned()];
+        storage.is_failing.store(false, Ordering::Relaxed);
+        if is_closed {
+            drop(client);
+            sleep(Duration::from_millis(300)).await;
+            files.insert(PROJECT, before.clone());
+            client = Client::new(&server, &address, ROOT, 2).await;
+            let info = client.info().await;
+            assert_eq!(info.set_aside, [CHILD_NAME, PROJECT_NAME, ROOT_NAME], "{info:?}");
+            client.run(Command::Restore).await.unwrap();
+            assert_eq!(client.info().await.conflicts, project);
+        } else {
+            files.insert(PROJECT, before.clone());
+            client.wait(|info| info.conflicts == project).await;
+        }
+        let error = client.run(save()).await.unwrap_err();
+        assert!(error.contains("somebody else has changed") && error.contains(PROJECT_NAME));
+        // Nothing was written, so the schematics still have the aliases.
+        assert_eq!(read_text(&*storage, PROJECT).await, before);
+        assert!(!read(&*storage, CHILD).await.bus_aliases.is_empty());
+        assert!(has_aliases(&*storage).await);
+
+        client.run(Command::Save { overwrite: project.to_vec() }).await.unwrap();
+        assert!(client.info().await.unsaved.is_empty());
+        assert!(read(&*storage, CHILD).await.bus_aliases.is_empty());
+        assert!(has_aliases(&*storage).await);
+    }
+}
+
+/// A file of an old project can be stored as it would be saved without the server knowing: the
+/// storage said that it failed, or the server stopped before it could take note. It still counts
+/// as not saved while others are not saved, as in [`old_projects_that_others_change_between_saves`].
+/// Once the last of them is stored so, all of them are saved.
+#[tokio::test]
+async fn old_projects_with_files_that_were_written_after_all() {
+    // The project file is the first. The others are not tried after it.
+    let files = old_with_aliases().await;
+    let before = read_text(&*files, PROJECT).await;
+    let storage = Failing::new(files.clone(), PROJECT, true);
+    let mut options = editable(&directory("old-written"));
+    options.idle_time = Duration::from_millis(20);
+    let server = router(storage.clone(), options);
+    let address = listen(server.clone()).await;
+    let mut client = Client::new(&server, &address, ROOT, 1).await;
+    client.run(shift(ROOT, 1, 100)).await.unwrap();
+    let error = client.run(save()).await.unwrap_err();
+    assert!(error.contains("0 of 3 files were saved"), "{error}");
+    assert_ne!(read_text(&*storage, PROJECT).await, before);
+    // When the project is opened again, the server finds the file as it would save it.
+    drop(client);
+    sleep(Duration::from_millis(300)).await;
+    let mut client = Client::new(&server, &address, ROOT, 2).await;
+    let info = client.info().await;
+    assert_eq!(info.unsaved, [CHILD_NAME, PROJECT_NAME, ROOT_NAME], "{info:?}");
+    assert!(info.conflicts.is_empty() && info.set_aside.is_empty(), "{info:?}");
+    let project = [PROJECT_NAME.to_owned()];
+    files.insert(PROJECT, before);
+    client.wait(|info| info.conflicts == project).await;
+    assert!(client.run(save()).await.is_err());
+    assert!(has_aliases(&*storage).await);
+
+    // The root is the last.
+    let storage = Failing::new(old_with_aliases().await, ROOT, true);
+    let server = router(storage.clone(), editable(&directory("old-written-last")));
+    let address = listen(server.clone()).await;
+    let mut client = Client::new(&server, &address, ROOT, 1).await;
+    client.run(shift(ROOT, 1, 100)).await.unwrap();
+    let error = client.run(save()).await.unwrap_err();
+    assert!(error.contains("2 of 3 files were saved"), "{error}");
+    client.wait(|info| info.unsaved.is_empty()).await;
+    assert!(client.info().await.conflicts.is_empty());
+    assert_eq!(stored_height(&*storage, ROOT, 1).await, Some(101));
+    assert!(has_aliases(&*storage).await);
+    // The project is a new one now.
+    client.run(shift(ROOT, 1, 1)).await.unwrap();
+    assert_eq!(client.info().await.unsaved, [ROOT_NAME]);
 }
 
 /// If there is no room for what is not saved, everybody is told, and the project stays open.
