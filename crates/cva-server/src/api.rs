@@ -15,14 +15,14 @@ use {
         Json,
         body::Bytes,
         extract::{Query, Request, State, rejection::QueryRejection},
-        http::{HeaderMap, StatusCode, header},
+        http::{Extensions, HeaderMap, StatusCode, header},
         middleware::Next,
         response::{IntoResponse, Response},
     },
     cva_live::LiveProject,
     cva_protocol::{
         DrawingInfo, DrawingKind, INSTANCE_HEADER, ItemInfo, NewItem, PROTOCOL_VERSION, Permission,
-        Position, ProjectEntry, ProjectInfo, REVISION_HEADER, SessionInfo,
+        Position, ProjectEntry, ProjectInfo, REVISION_HEADER, SessionInfo, UserInfo,
     },
     serde::{Deserialize, Serialize},
     std::io,
@@ -106,13 +106,18 @@ pub(crate) async fn method_not_allowed() -> ApiError {
     ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "this can only be read")
 }
 
-pub(crate) async fn session(State(server): State<Server>) -> Json<SessionInfo> {
+pub(crate) async fn session(
+    State(server): State<Server>,
+    extensions: Extensions,
+) -> Json<SessionInfo> {
     let mut permissions = vec![Permission::View];
     if server.can_edit {
         permissions.extend([Permission::Edit, Permission::Save]);
     }
     let project_ids_last = server.ids_last;
-    Json(SessionInfo { protocol_version: PROTOCOL_VERSION, project_ids_last, permissions })
+    // Where users sign in, whoever let the request through said who sent it.
+    let user = extensions.get::<UserInfo>().cloned();
+    Json(SessionInfo { protocol_version: PROTOCOL_VERSION, project_ids_last, permissions, user })
 }
 
 pub(crate) async fn projects(State(server): State<Server>) -> Result<Response, ApiError> {

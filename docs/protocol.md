@@ -260,14 +260,15 @@ JSON.
 | Status | Meaning | Trying again |
 |---|---|---|
 | 400 | A parameter is missing, twice there, or malformed | Does not help |
-| 403 | The server may not read a file, or the WebSocket is asked for by [another site](#11-security) | Does not help |
+| 401 | Nobody is signed in, or their session has ended. Only a server where [users sign in](#11-security) says this, and for nothing else | After signing in |
+| 403 | The server may not read a file, the WebSocket is asked for by [another site](#11-security), or the user is blocked on this server | Does not help |
 | 404 | There is no such project, drawing, item, library, symbol, or address, or nothing can be edited here. The server also says this for the ID of a project that it [no longer knows](#projects-and-their-files) | Once the project changes, or with the ID that the project has now |
 | 405 | Not a `GET` (or `HEAD`) request | Does not help |
 | 413 | The project or library is larger than the server allows | Once the files change |
 | 421 | The server does not go by the name in the `Host` header | Does not help |
 | 422 | The project, library, or item was found but makes no sense | Once the files change |
-| 500 | A mistake or problem in the server | May help |
-| 503 | Too many projects or viewers, or the storage is gone for now | Later |
+| 500 | A mistake or problem in the server, also in how its sign-in is set up | May help |
+| 503 | Too many projects or viewers, or the storage, the catalog, or the login server is gone for now | Later |
 
 A project is opened by the first request that names it, and that request waits until it is loaded.
 For large projects, this can take many seconds.
@@ -277,7 +278,12 @@ For large projects, this can take many seconds.
 What the server is, and what the user can do.
 
 ```json
-{ "protocolVersion": 4, "projectIdsLast": false, "permissions": ["view", "edit", "save"] }
+{
+  "protocolVersion": 4,
+  "projectIdsLast": false,
+  "permissions": ["view", "edit", "save"],
+  "user": null
+}
 ```
 
 | Member | Type | Meaning |
@@ -285,6 +291,27 @@ What the server is, and what the user can do.
 | `protocolVersion` | `u32` | The version. If a viewer has another, it must stop here |
 | `projectIdsLast` | boolean | Whether a project [keeps its ID](#projects-and-their-files) for good. If not, the server gives it another one when it is started again |
 | `permissions` | list of strings | What the user can do |
+| `user` | object or `null` | Who the user is, on a server where [users sign in](#11-security). `null` where nobody does. Servers from before January 2027 leave it out |
+
+Where users sign in, only somebody who is signed in gets this response, and `user` says who:
+
+```json
+{
+  "id": "5f0c6a1e-9b2d-4c3e-8f4a-1b2c3d4e5f60",
+  "name": "Ada Lovelace",
+  "address": null,
+  "sessionEnds": 1800028800,
+  "groupsKnown": true
+}
+```
+
+| Member | Type | Meaning |
+|---|---|---|
+| `id` | string | What tells the user from all others on this server, for good |
+| `name` | string or `null` | What they are called, if the login server says so |
+| `address` | string or `null` | Their address, if the login server says that it is theirs |
+| `sessionEnds` | `u64` | When they have to sign in again, in seconds since 1970 |
+| `groupsKnown` | boolean | Whether the server knows which groups they are in. If not, what is shared with a group is not for them, and the viewer should say so |
 
 | Permission | Allows |
 |---|---|
@@ -1175,10 +1202,18 @@ These are the reference server's, and others can have different ones:
 
 ## 11. Security
 
-The protocol has no sign-in. Whoever can reach the server has the permissions that it gives. If that
-is not enough, something in front of it has to check who is there, such as a proxy that asks for a
-password before it passes on requests. This works for the WebSocket too, as it starts with an
+The protocol has no way to sign in. Whoever can reach the server has the permissions that it gives.
+If that is not enough, something in front of it has to check who is there, such as a proxy that asks
+for a password before it passes on requests. This works for the WebSocket too, as it starts with an
 ordinary request.
+
+The reference server can also be told that such a proxy adds the signed token of a login server to
+the requests of whoever is signed in. It then checks the token of every request under `/api`, and
+says in [`/api/session`](#get-apisession) who that is. Without a token, or with one of a session
+that has ended, the status is 401. That is the only meaning of 401, so a viewer can send the user
+to sign in when it gets one, and must not for any other status: a token that is wrong in another
+way gets 500, as signing in again would not change it. How the proxy signs users in is not part of
+the protocol.
 
 A server on somebody's own computer can also be reached by every web page that they visit. So a
 server must check two headers:
@@ -1321,7 +1356,7 @@ back. `→` is from the viewer, and `←` from the server. Long IDs are cut shor
 
 ```
 → GET /api/session
-← 200 {"protocolVersion":4,"projectIdsLast":false,"permissions":["view","edit","save"]}
+← 200 {"protocolVersion":4,"projectIdsLast":false,"permissions":["view","edit","save"],"user":null}
 
 → GET /api/project?project=8a4b…
 ← 200 {"instance":"a649…","revision":1,"name":"demo","error":null,"problems":[],"unsaved":[],
@@ -1372,7 +1407,12 @@ in [The scene format](scene-protocol.md#appendix-b-test-data).
 `/api/session`:
 
 ```json
-{ "protocolVersion": 4, "projectIdsLast": false, "permissions": ["view", "edit", "save"] }
+{
+  "protocolVersion": 4,
+  "projectIdsLast": false,
+  "permissions": ["view", "edit", "save"],
+  "user": null
+}
 ```
 
 `/api/projects`:

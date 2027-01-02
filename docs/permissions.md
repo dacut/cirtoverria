@@ -1,8 +1,8 @@
 # Permissions
 
 This is the plan for step 6 of [the architecture](architecture.md#order-of-work): who can see and
-change what on a shared server. Only the first three parts of the [order of work](#9-order-of-work)
-are built. Nobody signs in yet, and the server looks at no grant.
+change what on a shared server. The first three parts of the [order of work](#9-order-of-work) are
+built, and some of the fourth: the server can tell who sent a request, but looks at no grant yet.
 
 1. [What is decided](#1-what-is-decided)
 2. [What the server does today](#2-what-the-server-does-today)
@@ -243,6 +243,31 @@ reads the headers.
   and the server asks before it starts.
 - **An address counts** if the token says that it is verified, or if its domain is one that the
   configuration believes this login server for.
+
+**The server does this for every request for data,** when it is started with `--issuer`, and built
+with the feature `sign-in`. `cva-server --help` has the options, which are the name of the header,
+the issuer, the audience, where the keys are, and what the points above can be set to.
+
+- **Only who is signed in gets data.** Everybody gets the page itself, which has to be there to say
+  that somebody has to sign in. The group [Everyone](#built-in-groups) comes with the permissions.
+- **The keys are fetched** when the server starts, every hour, and when a token names a key that
+  is not among them, but for that not more than once a minute. They have to be at an address with
+  HTTPS, or on the same computer, as whoever can change them on the way can be anybody. Nothing is
+  followed to another address.
+- **Without keys, nobody is let in, and nobody is sent away.** The answer is 503, as for a storage
+  that is gone for now, and not 401 or 500: signing in again would not help, and nothing is set up
+  wrongly.
+- **A token that is wrong gets 500,** and a line in the log that says why, at most once a minute
+  for the same reason. No token and no secret is ever in the log, and users are named by their IDs.
+- **The catalog is told once for each session,** which is the subject of a token and when it was
+  issued. It is asked every few seconds whether the user is blocked. Somebody who is gets 403, with
+  the name that they are signed in with, until [Everyone](#built-in-groups) is there to be treated
+  as.
+- **`/api/session` says who is signed in,** when their session ends, and whether their groups are
+  known, so that the page can say so.
+
+Not built yet: [ending connections](#what-is-left-for-our-server), which stay open after a session
+has ended, and [who can use the server](#who-can-use-the-server).
 
 ### How it goes
 
@@ -1308,6 +1333,9 @@ the server starts, it makes a file in its directory, looks for it in another cas
 run if it finds it. This only says something about that one directory, since each can be different.
 That is enough until contents are in S3, which tells upper from lower case.
 
+_Done:_ a server that is started with `--issuer` is in shared mode. It needs `--catalog`, which
+keeps who has signed in, and a directory that it can make that file in.
+
 On Windows or macOS, shared mode can run in a container or a virtual machine with Linux, with its
 directory inside. That is also how to develop it there.
 
@@ -1345,7 +1373,9 @@ file system. Two things to be careful about:
 - **"Off" has to be said, and not be what happens without configuration.** A shared server whose
   configuration is missing must not let everybody in. So there is an explicit choice between sign-in
   and none, and without sign-in the server refuses addresses that others can reach, unless it is
-  told otherwise. Today, `--listen` is enough.
+  told otherwise. _Done:_ with `--listen` for an address of more than its own computer, or with
+  `--host`, the server only starts if it is also told `--no-sign-in` or how users sign in
+  (`--issuer`).
 - **File system permissions only protect the files.** The desktop application's server reads them as
   the user who runs it, and hands them to whatever program connects. On a computer with several
   users, the others can do that too. So the secret that the page needs, now in step 8, has to be
@@ -1426,10 +1456,12 @@ Each part is useful on its own and can be a pull request of its own, or several.
    the login server. From here on, there is a [shared mode](#shared-mode), which refuses to run where
    it should not. _Started:_ [checking tokens](#what-is-left-for-our-server) is in `cva-identity`,
    with tests that sign tokens of their own. [Users are in the catalog](#the-tables), and
-   [the command](#the-command-on-the-server) shows and blocks them. Nothing calls either yet, so
-   nobody signs in, and there are no users. Still to do, in this order: the server (its
-   configuration, fetching keys, who sent a request, shared mode, and renewing connections), the
-   page, and the containers with their test.
+   [the command](#the-command-on-the-server) shows and blocks them.
+   [The server](#what-is-left-for-our-server) has its configuration, fetches the keys, tells who
+   sent each request, keeps them in the catalog, and only runs shared where it should. So far, this
+   is only tested with tokens and a stand-in for the login server that the tests make themselves.
+   Still to do, in this order: renewing and ending connections, the page, which cannot send anybody
+   to sign in yet, and the containers with their test.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And

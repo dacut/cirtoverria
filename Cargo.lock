@@ -1602,9 +1602,13 @@ dependencies = [
 name = "cva-server"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
+ "base64 0.22.1",
+ "cva-access",
  "cva-catalog",
  "cva-catalog-postgres",
+ "cva-identity",
  "cva-kicad-board",
  "cva-kicad-common",
  "cva-kicad-design",
@@ -1622,8 +1626,12 @@ dependencies = [
  "cva-storage-disk",
  "futures-util",
  "getrandom 0.4.3",
+ "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
+ "jsonwebtoken",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

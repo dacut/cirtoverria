@@ -1,0 +1,12 @@
+{
+  "protocolVersion": 4,
+  "projectIdsLast": true,
+  "permissions": ["view", "edit", "save"],
+  "user": {
+    "id": "5f0c6a1e-9b2d-4c3e-8f4a-1b2c3d4e5f60",
+    "name": "Ada Lovelace",
+    "address": null,
+    "sessionEnds": 1800028800,
+    "groupsKnown": true
+  }
+}

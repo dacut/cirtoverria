@@ -15,6 +15,7 @@ version = "0.1.0"
 cva-access = { path = "crates/cva-access", version = "0.1.0" }
 cva-catalog = { path = "crates/cva-catalog", version = "0.1.0" }
 cva-catalog-postgres = { path = "crates/cva-catalog-postgres", version = "0.1.0" }
+cva-identity = { path = "crates/cva-identity", version = "0.1.0" }
 cva-image-header = { path = "crates/cva-image-header", version = "0.1.0" }
 cva-kicad-annotate = { path = "crates/cva-kicad-annotate", version = "0.1.0" }
 cva-kicad-board = { path = "crates/cva-kicad-board", version = "0.1.0" }
@@ -76,6 +77,13 @@ futures-util = { version = "0.3.34", default-features = false, features = [
     "std",
 ] }
 getrandom = "0.4.3"
+http-body-util = "0.1.5"
+hyper-rustls = { version = "0.27.11", default-features = false, features = [
+    "aws-lc-rs",
+    "http1",
+    "native-tokio",
+    "tls12",
+] }
 hyper = { version = "1.12.0", default-features = false, features = [
     "http1",
     "server",
@@ -95,6 +103,11 @@ regex-automata = { version = "0.4.19", default-features = false, features = [
     "meta",
     "std",
     "unicode",
+] }
+rustls = { version = "0.23.49", default-features = false, features = [
+    "aws_lc_rs",
+    "std",
+    "tls12",
 ] }
 serde = { version = "1.0.228", default-features = false, features = [
     "std",

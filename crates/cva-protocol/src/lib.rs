@@ -109,6 +109,31 @@ pub struct SessionInfo {
 
     /// What the user can do.
     pub permissions: Vec<Permission>,
+
+    /// Who the user is, on a server where users sign in. There, only somebody who is signed in
+    /// gets this at all. `None` on a server where nobody signs in.
+    pub user: Option<UserInfo>,
+}
+
+/// Somebody who is signed in.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserInfo {
+    /// What tells them from the other users of the server, for good.
+    pub id: String,
+
+    /// What they are called, if the login server says so.
+    pub name: Option<String>,
+
+    /// Their address, if the login server says that it is theirs.
+    pub address: Option<String>,
+
+    /// When their session ends, in seconds since 1970. They have to sign in again then.
+    pub session_ends: u64,
+
+    /// Whether the server knows which groups they are in. If not, what is shared with a group is
+    /// not for them, though they may be in it.
+    pub groups_known: bool,
 }
 
 /// Something that a user can be allowed to do.
