@@ -484,6 +484,11 @@ async fn grants_are_kept_and_recorded(catalog: &dyn Catalog) {
         (id(1), below.clone()),
     ];
     assert_eq!(shared, expected);
+    // A login server can name a group twice. What is shared with it is still found once.
+    let twice = [hardware.clone(), user(7), hardware.clone(), user(7)];
+    let mut again = catalog.shared_with(&twice).await.unwrap();
+    again.sort_by_key(|(item, grant)| (*item, grant.below, grant.principal.clone()));
+    assert_eq!(again, expected);
     let of_everyone = catalog.shared_with(&[Principal::Everyone, user(8)]).await.unwrap();
     assert_eq!(of_everyone, [(id(2), more.clone())]);
     assert_eq!(catalog.shared_with(&[]).await.unwrap(), []);
