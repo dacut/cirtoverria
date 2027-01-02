@@ -23,7 +23,8 @@ does with the token.
 - Docker with Compose, on Linux. On a Mac or on Windows, Docker runs Linux for you, which is fine
   for trying this out.
 - A name for the server, and a certificate for it: `fullchain.pem` and `privkey.pem` in one
-  directory, as Let's Encrypt makes them.
+  directory, as certbot makes them for Let's Encrypt. `example.env` says how to name that
+  directory.
 - A login server that speaks OpenID Connect, such as Microsoft Entra, Okta, Google or Keycloak.
   Register an application there, of the kind for web servers, with the redirect address
   `https://NAME/oauth2/callback`. It gives you a client ID and a client secret.
@@ -44,6 +45,9 @@ does with the token.
        admin import /import --storage /data/projects
    ```
 
+   The containers run as a user of their own, so the directory and its files have to be ones
+   that everybody can read.
+
    `admin` is `cva-admin`, which also lists projects, shows who has signed in, and blocks users:
    `docker compose run --rm admin --help`.
 
@@ -56,7 +60,13 @@ does with the token.
   proxy and the server together. Do not turn on `cookie_refresh` in `oauth2-proxy.cfg`: renewing
   starts the time again, and the server ends the connections of a session anyway.
 - **Only Nginx may be reachable.** The server believes the proxy about who somebody is. Do not
-  publish the ports of the other containers.
+  publish the ports of the other containers. Nginx listens on port 443 only: nothing answers on
+  port 80, or sends browsers on from there.
+- **When the certificate is renewed,** Nginx has to read it again:
+  `docker compose exec nginx nginx -s reload`. With certbot, that can be its `--deploy-hook`.
+- **Everybody who can sign in at the login server is let in,** also without an address, or with
+  one that the login server did not check. The server takes an address that was not checked for
+  none.
 - **The proxy secret** (`CVA_PROXY_SECRET`) shows the server that a request came through the
   proxies. With it, the server takes a token that has expired until the session ends. Tokens
   often expire after an hour, and oauth2-proxy goes on sending the one from signing in.
@@ -66,11 +76,15 @@ does with the token.
 - **For Microsoft Entra,** add `--subject-claim oid` there.
 - **Many groups make large tokens.** oauth2-proxy keeps the token in its cookie, and the groups
   once more, so the cookie is more than twice as large as the token. Nginx is set up for headers
-  of up to 64 KB, which is enough for a token of about 20 KB. Beyond that, have oauth2-proxy keep
-  its sessions in Redis and not in cookies, or raise the buffers of Nginx.
+  of up to 64 KB, which is enough for a token of about 20 KB. Beyond that, signing in ends with
+  the status 502 at `/oauth2/callback`. Then have oauth2-proxy keep its sessions in Redis and not
+  in cookies, or raise the buffers of Nginx.
 - **Nothing is backed up.** The volumes `projects`, `unsaved` and `catalog` have everything.
-- **Logs** have no cookies, tokens or addresses with codes in them. Nginx writes down who asked
-  for what path, and oauth2-proxy who signed in.
+- **Logs** have no cookies, tokens or addresses with codes in them. Nginx writes down what
+  computer asked for what path, and what status it got. oauth2-proxy writes down who signed in:
+  what the login server names them by, and their groups. Nginx does not write down why a request
+  went wrong, as it would do so with the whole address. To see why, raise `error_log` in
+  `nginx/cirtoverria.conf.template` for a while.
 
 ## The test
 
@@ -78,4 +92,5 @@ does with the token.
 server, and uses it in a browser. It needs Docker, and Chromium from Playwright. It reaches the
 containers as `cirtoverria.localhost`, which most computers know as a name of their own. Where
 that is not so, the tests say that they were skipped, until the name is in the file of hosts
-with `127.0.0.1`.
+with `127.0.0.1`. A test that is killed leaves its containers behind. Their names start with
+`cirtoverria-test-`.

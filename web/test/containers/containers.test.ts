@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { createServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
@@ -35,13 +35,16 @@ async function isThisComputer(name: string): Promise<boolean> {
   }
 }
 
-/** What is missing to run this, if anything. */
+/** What is missing to run this, if anything. `docker info` asks Docker itself, which can be off. */
 const missing =
-  spawnSync("docker", ["compose", "version"]).status !== 0
+  spawnSync("docker", ["compose", "version"]).status !== 0 ||
+  spawnSync("docker", ["info"]).status !== 0
     ? "Docker with Compose is not there, or does not run"
     : (await isThisComputer(HOST))
       ? false
       : `this computer does not know ${HOST} as a name of its own`;
+// Where this has to run, as in CI, something missing is a failure, and no reason to skip.
+if (missing && process.env["CVA_CONTAINERS_MUST_RUN"]) throw new Error(missing);
 
 let directory: string;
 let environment: NodeJS.ProcessEnv;
@@ -110,6 +113,7 @@ before(
       CVA_PORT: `127.0.0.1:${port}`,
       CVA_PUBLIC_PORT: `:${port}`,
       CVA_CERTIFICATES: join(directory, "certificates"),
+      CVA_CERTIFICATES_IN: `live/${HOST}`,
       CVA_ISSUER: issuer,
       // The server shares the network of the stand-in, so that this is on its own computer.
       CVA_KEYS: `http://127.0.0.1:${loginPort}/keys`,
@@ -118,34 +122,46 @@ before(
       CVA_COOKIE_SECRET: secret(16),
       CVA_PROXY_SECRET: secret(32),
       CVA_DATABASE_PASSWORD: secret(16),
-      CVA_UPSTREAMS: `http://login:8017/,http://login:${loginPort}/echo/`,
       CVA_TEST_LOGIN_PORT: String(loginPort),
       CVA_TEST_LOGIN_SERVER: join(import.meta.dirname, "login-server.ts"),
     };
 
-    // A certificate for Nginx, which nobody has signed. Nginx's image has what makes one.
-    mkdirSync(join(directory, "certificates"));
+    // A certificate for Nginx, which nobody has signed. Nginx's image has what makes one. The
+    // files are laid out as certbot has them: those that Nginx is told of are links to others.
+    const kept = join(directory, "certificates", "archive", HOST);
+    const live = join(directory, "certificates", "live", HOST);
+    mkdirSync(kept, { recursive: true });
+    mkdirSync(live, { recursive: true });
     const { uid, gid } = userInfo();
     const made = run("docker", [
-      ...["run", "--rm", "--user", `${uid}:${gid}`],
-      ...["--volume", `${join(directory, "certificates")}:/out`, NGINX],
+      ...["run", "--rm", "--user", `${uid}:${gid}`, "--volume", `${kept}:/out`, NGINX],
       ...["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"],
       ...["-subj", `/CN=${HOST}`, "-addext", `subjectAltName=DNS:${HOST}`],
-      ...["-keyout", "/out/privkey.pem", "-out", "/out/fullchain.pem"],
+      ...["-keyout", "/out/privkey1.pem", "-out", "/out/fullchain1.pem"],
     ]);
     assert.equal(made.status, 0, made.stderr);
+    for (const name of ["privkey", "fullchain"]) {
+      symlinkSync(`../../archive/${HOST}/${name}1.pem`, join(live, `${name}.pem`));
+    }
 
     compose("up", "--build", "--detach");
     // The server has no program but its own, so the stand-in, which is with it, asks it.
     const ask = "fetch('http://127.0.0.1:8017/api/session').then(() => process.exit(0))";
     await eventually("the server starting", () => compose("exec", "login", "node", "-e", ask));
 
-    // A project with two sheets, which the user of the containers can read.
+    // A project with two sheets, which the user of the containers can read, whatever this
+    // computer gives to files that are new.
     const files = join(directory, "demo");
     mkdirSync(files);
-    writeFileSync(join(files, "demo.kicad_pro"), "{}");
-    writeFileSync(join(files, "demo.kicad_sch"), schematic(1, 50, CHILD));
-    writeFileSync(join(files, "child.kicad_sch"), schematic(4, 80));
+    const sheets = {
+      "demo.kicad_sch": schematic(1, 50, CHILD),
+      "child.kicad_sch": schematic(4, 80),
+    };
+    for (const [name, text] of Object.entries({ "demo.kicad_pro": "{}", ...sheets })) {
+      writeFileSync(join(files, name), text);
+      chmodSync(join(files, name), 0o644);
+    }
+    chmodSync(files, 0o755);
     chmodSync(directory, 0o755);
     const storage = ["--storage", "/data/projects"];
     compose(
@@ -328,6 +344,24 @@ test(
   },
 );
 
+test(
+  "somebody without an address, or with one that nobody checked, is let in",
+  { skip: missing },
+  async () => {
+    for (const name of ["Joan", "Katherine"]) {
+      const context = await newContext();
+      await signIn(await context.newPage(), address, name);
+      const session = (await (
+        await context.request.get(`${address}/api/session`)
+      ).json()) as SessionInfo;
+      assert.equal(session.user?.name, name);
+      // The server does not take an address that nobody checked to be theirs.
+      assert.equal(session.user?.address, null);
+      await context.close();
+    }
+  },
+);
+
 test("somebody in many groups, whose token is large, gets through", { skip: missing }, async () => {
   const context = await newContext();
   const page = await context.newPage();
@@ -349,10 +383,14 @@ test(
     const context = await newContext();
     await signIn(await context.newPage(), address, "Ida");
     const token = (await echo(context, {}))["authorization"]?.replace(/^Bearer /, "") ?? "";
-    const expires = Number(claimsOf(token)["exp"]);
-    // The server allows for clocks that differ by a minute.
-    const wait = (expires + 62) * 1000 - Date.now();
-    await new Promise((resolve) => setTimeout(resolve, wait));
+    // The server allows for clocks that differ by a minute, and then does not take the token
+    // from somebody who asks it without the proxies. The stand-in, which is with it, asks it so.
+    const alone =
+      "fetch('http://127.0.0.1:8017/api/session', { headers: { authorization: process.argv[1] } })" +
+      ".then(({ status }) => process.exit(status === 401 ? 0 : 1))";
+    await eventually("the token expiring", () =>
+      compose("exec", "login", "node", "-e", alone, `Bearer ${token}`),
+    );
     // The proxy goes on sending the token that it got when she signed in. The server takes it,
     // as the secret shows that it is from the proxy.
     const response = await context.request.get(`${address}/api/session`);
@@ -376,15 +414,24 @@ test("no log has a session, a token, or a secret in it", { skip: missing }, asyn
   const cookies = (await context.cookies()).map(({ value }) => value);
   const token = arrived["authorization"]?.replace(/^Bearer /, "");
   assert.ok(token && cookies.length > 0);
+  // What goes wrong is not written down with its address either. Here, Nginx gets more from
+  // behind it than it takes.
+  const wrong = secret(16);
+  const refused = await context.request.get(`${address}/echo/too-large?code=${wrong}`);
+  assert.equal(refused.status(), 502);
   const secrets = ["CVA_CLIENT_SECRET", "CVA_COOKIE_SECRET", "CVA_PROXY_SECRET"];
-  const hidden = [...cookies, token, sent, code, ...secrets.map((name) => environment[name] ?? "")];
+  const made = [...secrets.map((name) => environment[name] ?? ""), sent, wrong];
+  const hidden = [...cookies, token, code, ...made];
 
   const logs = compose("logs", "--no-color", "--no-log-prefix");
-  // They do have something in them: that somebody asked for the page.
+  // They do have something in them: that somebody asked for the page, and who signed in.
   assert.match(logs, /GET \/api\/session/);
+  assert.match(logs, /ada-1/);
   for (const value of hidden) {
     assert.ok(value.length >= 16);
     assert.ok(!logs.includes(value), "a log has something in it that it must not have");
   }
+  // Nor her address: the logs name her as the login server does.
+  assert.doesNotMatch(logs, /ada@example\.com/);
   await context.close();
 });

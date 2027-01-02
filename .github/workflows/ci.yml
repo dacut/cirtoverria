@@ -163,11 +163,14 @@ jobs:
       - run: npx playwright install --with-deps chromium-headless-shell
         working-directory: web
 
-      # The test reaches the containers by this name, and skips itself where the name is unknown.
+      # The test reaches the containers by this name.
       - run: echo "127.0.0.1 cirtoverria.localhost" | sudo tee -a /etc/hosts
 
+      # Elsewhere, the test skips itself without Docker or without the name. Here, it has to run.
       - run: npm run test:containers
         working-directory: web
+        env:
+          CVA_CONTAINERS_MUST_RUN: "1"
 
   desktop:
     name: Desktop application

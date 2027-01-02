@@ -1,8 +1,9 @@
 # Permissions
 
 This is the plan for step 6 of [the architecture](architecture.md#order-of-work): who can see and
-change what on a shared server. The first three parts of the [order of work](#9-order-of-work) are
-built, and some of the fourth: the server can tell who sent a request, but looks at no grant yet.
+change what on a shared server. The first four parts of the [order of work](#9-order-of-work) are
+built, but for what [signing in](#3-signing-in) says is not built yet: users sign in, and the
+server can tell who sent a request, but looks at no grant yet.
 
 1. [What is decided](#1-what-is-decided)
 2. [What the server does today](#2-what-the-server-does-today)
@@ -350,7 +351,17 @@ certificates to check those of a login server with.
   send them, it passed on what the client sent, as [above](#what-is-left-for-our-server).
   `pass_basic_auth` is off, as it sends the same headers whatever the other option says.
 - **Logs have paths, and no more of an address.** What follows the `?` can be the code that the
-  login server sends somebody back with.
+  login server sends somebody back with. Nginx writes the whole address down when a request goes
+  wrong, so its log of errors is only for what stops Nginx itself. That a request went wrong is
+  in its other log, as the status. oauth2-proxy does not write requests down at all.
+- **oauth2-proxy lets nobody in without an address, or with one that was not checked,** unless
+  told otherwise. It is told otherwise (`oidc_email_claim`, `insecure_oidc_allow_unverified_email`),
+  as [everybody who can sign in is let in](#1-what-is-decided), and our server looks at addresses
+  itself. Its log then names users as the login server does, and has no addresses.
+- **oauth2-proxy is not told that a proxy is in front of it** (`reverse_proxy`). It would then
+  believe headers about where a request is from, which a client can send too.
+- **The certificates of certbot are links** to files elsewhere in its directory, so Nginx gets
+  that directory as a whole.
 
 The test (`npm run test:containers` in `web`) starts all of it, with a stand-in for the login
 server in another container, and signs in with a browser. It checks that:
@@ -361,10 +372,16 @@ server in another container, and signs in with a browser. It checks that:
 - a made-up token, made-up groups, and a made-up secret do not get past the proxies, also from
   somebody who is in no group,
 - somebody whose session ended signs in with another window and goes on,
+- somebody without an address, or with one that nobody checked, is let in, and the server takes
+  the second for no address,
 - a token as large as Nginx does not take as it comes gets through, with its cookie, which is
   larger still,
-- a token that has expired is still good while the session lasts, and
-- no log has a cookie, a token, or a secret in it, nor a token that a client sent.
+- a token that has expired, which the server does not take from anybody else, is still good
+  from the proxy while the session lasts, and
+- no log has a cookie, a token, a secret, or the address of a user in it, nor a token that a
+  client sent, nor the code in the address of a request, also of one that went wrong.
+
+The certificate of the test is laid out as certbot has it.
 
 The server only takes keys from an address with HTTPS, or from its own computer. In the test, it
 shares the network of the stand-in, so that it is the second. Keys over HTTPS from another
@@ -1538,8 +1555,8 @@ Each part is useful on its own and can be a pull request of its own, or several.
    [The page sends whoever is not signed in to the proxy](#how-it-goes), and somebody whose
    session ended signs in with another window and goes on.
    [The containers](#the-containers) are in `deploy`, and their test uses the server in a browser
-   through a real Nginx and a real oauth2-proxy. _Done,_ but for what this section says is not
-   built yet.
+   through a real Nginx and a real oauth2-proxy. _Done,_ but for what
+   [signing in](#3-signing-in) says is not built yet.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And

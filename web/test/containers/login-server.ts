@@ -16,16 +16,24 @@ const port = Number(process.env["PORT"]);
 interface User {
   readonly sub: string;
   readonly name: string;
-  readonly email: string;
+  readonly email?: string;
+  /** Whether the login server checked that the address is theirs. */
+  readonly email_verified?: boolean;
   readonly groups?: readonly string[];
   /** How long their token is good for, in seconds, if not for an hour. */
   readonly lasts?: number;
 }
 
 const USERS: Record<string, User> = {
-  ada: { sub: "ada-1", name: "Ada", email: "ada@example.com", groups: ["designers", "reviewers"] },
+  ada: {
+    sub: "ada-1",
+    name: "Ada",
+    email: "ada@example.com",
+    email_verified: true,
+    groups: ["designers", "reviewers"],
+  },
   // In no group.
-  grace: { sub: "grace-2", name: "Grace", email: "grace@example.com" },
+  grace: { sub: "grace-2", name: "Grace", email: "grace@example.com", email_verified: true },
   // In so many that her token does not fit where small ones do: 200 groups with identifiers for
   // names, which is the most that Microsoft Entra puts in a token. The names have nothing in
   // common, as oauth2-proxy packs what it keeps in its cookie, and names that are alike would
@@ -34,6 +42,7 @@ const USERS: Record<string, User> = {
     sub: "hedy-3",
     name: "Hedy",
     email: "hedy@example.com",
+    email_verified: true,
     groups: Array.from({ length: 200 }, (_, index) =>
       createHash("sha256")
         .update(`group ${index}`)
@@ -41,8 +50,17 @@ const USERS: Record<string, User> = {
         .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5"),
     ),
   },
-  // With a token that expires at once, as those of real login servers do after an hour.
-  ida: { sub: "ida-4", name: "Ida", email: "ida@example.com", lasts: 2 },
+  // With a token that expires soon, as those of real login servers do after an hour.
+  ida: { sub: "ida-4", name: "Ida", email: "ida@example.com", email_verified: true, lasts: 5 },
+  // Without an address, as an account without a mailbox is.
+  joan: { sub: "joan-5", name: "Joan" },
+  // With an address that the login server did not check.
+  katherine: {
+    sub: "katherine-6",
+    name: "Katherine",
+    email: "katherine@example.com",
+    email_verified: false,
+  },
 };
 
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -89,6 +107,11 @@ function json(response: ServerResponse, value: unknown, status = 200) {
 async function answer(request: IncomingMessage, response: ServerResponse) {
   const url = new URL(request.url ?? "/", issuer);
   const route = `${request.method} ${url.pathname}`;
+  if (url.pathname === "/echo/too-large") {
+    // More than Nginx takes, so that Nginx has something that went wrong.
+    response.writeHead(200, { "x-large": "x".repeat(100_000) });
+    return response.end();
+  }
   if (url.pathname.startsWith("/echo/")) return json(response, request.headers);
   switch (route) {
     case "GET /.well-known/openid-configuration":
@@ -137,7 +160,6 @@ async function answer(request: IncomingMessage, response: ServerResponse) {
         exp: now + lasts,
         ...(nonce === null ? {} : { nonce }),
         ...user,
-        email_verified: true,
       };
       return json(response, {
         access_token: randomUUID(),

@@ -1,5 +1,5 @@
-# Nginx in front of oauth2-proxy and the server. The image fills in ${CVA_HOST} and
-# ${CVA_PROXY_SECRET} from the environment when it starts.
+# Nginx in front of oauth2-proxy and the server. The image fills in ${CVA_HOST},
+# ${CVA_CERTIFICATES_IN} and ${CVA_PROXY_SECRET} from the environment when it starts.
 
 # Without the address, which can have what is only for the user in it: the code that the login
 # server sends them back with, and the names of connections. Cookies and other headers are not
@@ -16,9 +16,15 @@ server {
     http2 on;
     server_name ${CVA_HOST};
     access_log /var/log/nginx/access.log cirtoverria;
+    # When a request goes wrong, Nginx writes its whole address down here, with the code or the
+    # name of a connection in it. So this is only for what stops Nginx itself. That a request
+    # went wrong is in the other log, as its status.
+    error_log  /var/log/nginx/error.log crit;
 
-    ssl_certificate     /etc/nginx/certificates/fullchain.pem;
-    ssl_certificate_key /etc/nginx/certificates/privkey.pem;
+    # The directory of certificates is here as a whole, as the two files can be links to others
+    # in it: certbot makes them so.
+    ssl_certificate     /etc/nginx/certificates/${CVA_CERTIFICATES_IN}/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certificates/${CVA_CERTIFICATES_IN}/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
 
     # A token with many groups is large. The cookie of oauth2-proxy is larger still: it has the
@@ -39,7 +45,8 @@ server {
         proxy_set_header X-Forwarded-For   $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # For WebSockets. A page sends something every 30 seconds, so they are not idle for long.
+        # For WebSockets. The server asks every 20 seconds whether a page is still there, so they
+        # are not idle for long.
         proxy_set_header Upgrade    $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 

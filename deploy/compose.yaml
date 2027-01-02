@@ -18,10 +18,11 @@ services:
       - "${CVA_PORT:-443}:443"
     environment:
       CVA_HOST: ${CVA_HOST:?the name that browsers reach the server by}
+      CVA_CERTIFICATES_IN: ${CVA_CERTIFICATES_IN:-.}
       CVA_PROXY_SECRET: ${CVA_PROXY_SECRET:?a secret that only the proxy and the server know}
     volumes:
       - ./nginx/cirtoverria.conf.template:/etc/nginx/templates/default.conf.template:ro
-      # fullchain.pem and privkey.pem, for CVA_HOST.
+      # fullchain.pem and privkey.pem for CVA_HOST are in CVA_CERTIFICATES_IN of this.
       - ${CVA_CERTIFICATES:?the directory with the certificate}:/etc/nginx/certificates:ro
 
   oauth2-proxy:
@@ -35,7 +36,7 @@ services:
       OAUTH2_PROXY_CLIENT_SECRET: ${CVA_CLIENT_SECRET:?the client secret that the login server gave}
       OAUTH2_PROXY_COOKIE_SECRET: ${CVA_COOKIE_SECRET:?a secret that sessions are kept with}
       OAUTH2_PROXY_REDIRECT_URL: https://${CVA_HOST}${CVA_PUBLIC_PORT:-}/oauth2/callback
-      OAUTH2_PROXY_UPSTREAMS: ${CVA_UPSTREAMS:-http://server:8017/}
+      OAUTH2_PROXY_UPSTREAMS: http://server:8017/
       # The longest time for a session. The server gets the same below.
       OAUTH2_PROXY_COOKIE_EXPIRE: ${CVA_SESSION_HOURS:-8}h
     volumes:
@@ -112,7 +113,9 @@ services:
       POSTGRES_DB: cirtoverria
       POSTGRES_PASSWORD: ${CVA_DATABASE_PASSWORD}
     healthcheck:
-      test: [CMD, pg_isready, --username=cirtoverria, --dbname=cirtoverria]
+      # By its address, and not by its socket, which answers for a moment before the database is
+      # there, the first time that it starts.
+      test: [CMD, pg_isready, --host=127.0.0.1, --username=cirtoverria, --dbname=cirtoverria]
       interval: 2s
       timeout: 5s
       retries: 30
