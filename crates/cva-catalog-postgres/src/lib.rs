@@ -470,7 +470,11 @@ impl PostgresCatalog {
         principals: &[Principal],
     ) -> std::result::Result<Vec<(ItemId, Grant)>, Failure> {
         let (mut kinds, mut issuers, mut ids) = (Vec::new(), Vec::new(), Vec::new());
-        for principal in principals {
+        for (at, principal) in principals.iter().enumerate() {
+            // One that was given before would find its grants again.
+            if principals[..at].contains(principal) {
+                continue;
+            }
             // A group that no grant can be for has none.
             if let Ok((kind, issuer, id)) = principal_columns(principal) {
                 kinds.push(kind);

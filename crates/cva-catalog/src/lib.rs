@@ -283,7 +283,8 @@ pub trait Catalog: Send + Sync {
     fn path(&self, id: ItemId) -> BoxFuture<'_, Result<Vec<Node>>>;
 
     /// The grants for any of `principals`, each with the item that it is on, in no particular
-    /// order. Items in the trash are among them.
+    /// order. Each is there once, also if a principal is given more than once. Items in the trash
+    /// are among them.
     fn shared_with<'a>(
         &'a self,
         principals: &'a [Principal],
