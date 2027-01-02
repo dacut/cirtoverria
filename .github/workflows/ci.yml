@@ -21,6 +21,8 @@ env:
 # raising it is the only change needed here, and code needing anything newer fails.
 #
 # The desktop application needs the development files of WebKitGTK, so it has a job of its own.
+#
+# The containers of `deploy` are started with Docker, which the runner has.
 jobs:
   fmt:
     name: Formatting
@@ -140,6 +142,35 @@ jobs:
         working-directory: web
         env:
           CIRTOVERRIA_BROWSER: webkit
+
+  # The image of the server is built here from nothing, which takes most of the time.
+  containers:
+    name: Containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+        working-directory: web
+
+      - run: npx playwright install --with-deps chromium-headless-shell
+        working-directory: web
+
+      # The test reaches the containers by this name.
+      - run: echo "127.0.0.1 cirtoverria.localhost" | sudo tee -a /etc/hosts
+
+      # Elsewhere, the test skips itself without Docker or without the name. Here, it has to run.
+      - run: npm run test:containers
+        working-directory: web
+        env:
+          CVA_CONTAINERS_MUST_RUN: "1"
 
   desktop:
     name: Desktop application

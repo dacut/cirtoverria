@@ -1,8 +1,9 @@
 # Permissions
 
 This is the plan for step 6 of [the architecture](architecture.md#order-of-work): who can see and
-change what on a shared server. The first three parts of the [order of work](#9-order-of-work) are
-built, and some of the fourth: the server can tell who sent a request, but looks at no grant yet.
+change what on a shared server. The first four parts of the [order of work](#9-order-of-work) are
+built, but for what [signing in](#3-signing-in) says is not built yet: users sign in, and the
+server can tell who sent a request, but looks at no grant yet.
 
 1. [What is decided](#1-what-is-decided)
 2. [What the server does today](#2-what-the-server-does-today)
@@ -320,17 +321,73 @@ Not built yet: the warning shortly before a session ends. A page that waits for 
 in only hears of it from that small window, not if they sign in elsewhere. The address that starts
 signing in is the one of oauth2-proxy, and the other proxies in the table above have other ones.
 
-What to watch out for in the configuration, which we should provide and test:
+What to watch out for in the configuration, which [the containers](#the-containers) have, and
+their test checks:
 
 - **`Host` has to be `$http_host` in Nginx.** With `$host`, which has no port, our server refused
   WebSockets unless the port is the usual one.
 - **oauth2-proxy keeps sessions for 168 hours** unless told otherwise. Set `cookie-expire` to the
   [longest time for a session](#how-long-a-session-lasts), and leave `cookie-refresh` off.
 - **The session cookie reaches our server too.** It must not be in any log.
-- **Tokens with many groups are large.** Nginx needs larger buffers for headers then, and
-  oauth2-proxy should keep its sessions in Redis, not in cookies.
+- **Tokens with many groups are large.** The cookie of oauth2-proxy is more than twice as large,
+  as it has the token in it and the groups once more. Nginx needs larger buffers for headers
+  then, and beyond those, oauth2-proxy should keep its sessions in Redis, not in cookies.
 - **Only the proxy may reach the server.** Checking tokens protects who somebody is, but not against
   somebody who reads the traffic or skips the limits.
+
+### The containers
+
+`deploy` has a Compose file with Nginx, oauth2-proxy, the server, and PostgreSQL, and says how to
+start them. The image of the server has nothing in it but the two programs, the page, and
+certificates to check those of a login server with.
+
+- **Requests that the page makes in the background get 401 from the proxy,** and no login page
+  (`api_routes`). Otherwise the page could not tell a session that ended from a server that is
+  away. Everything else is sent to the login server.
+- **Nginx adds the secret of the proxy,** in place of whatever a client sent under that name.
+  oauth2-proxy can only add such a header with a kind of configuration that it calls alpha.
+- **oauth2-proxy always sends its headers about the user** (`pass_user_headers`). Then they are
+  from the proxy, also for somebody in no group, and never from a client. When it was told not to
+  send them, it passed on what the client sent, as [above](#what-is-left-for-our-server).
+  `pass_basic_auth` is off, as it sends the same headers whatever the other option says.
+- **Logs have paths, and no more of an address.** What follows the `?` can be the code that the
+  login server sends somebody back with. Nginx writes the whole address down when a request goes
+  wrong, so its log of errors is only for what stops Nginx itself. That a request went wrong is
+  in its other log, as the status. oauth2-proxy does not write requests down at all.
+- **oauth2-proxy lets nobody in without an address, or with one that was not checked.** So it
+  is told to take what the login server names somebody by for their address (`oidc_email_claim`),
+  of which it asks nothing more: [everybody who can sign in is let in](#1-what-is-decided), and
+  our server looks at addresses itself. Its log then names users as the login server does, and
+  has no addresses.
+- **oauth2-proxy is not told that a proxy is in front of it** (`reverse_proxy`). It would then
+  believe headers about where a request is from, which a client can send too.
+- **The certificates of certbot are links** to files elsewhere in its directory, so Nginx gets
+  that directory as a whole.
+
+The test (`npm run test:containers` in `web`) starts all of it, with a stand-in for the login
+server in another container, and signs in with a browser. It checks that:
+
+- somebody who is not signed in comes back to the drawing that they asked for, with a connection
+  for changes, on a port that is not the usual one,
+- the catalog then has them, so the server is in [shared mode](#shared-mode) for real,
+- a made-up token, made-up groups, and a made-up secret do not get past the proxies, also from
+  somebody who is in no group,
+- somebody whose session ended signs in with another window and goes on,
+- somebody without an address, or with one that nobody checked, is let in, and the server takes
+  the second for no address,
+- a token as large as Nginx does not take as it comes gets through, with its cookie, which is
+  larger still,
+- a token that has expired, which the server does not take from anybody else, is still good
+  from the proxy while the session lasts, and
+- no log has a cookie, a token, a secret, or the address of a user in it, nor a token that a
+  client sent, nor the code in the address of a request, also of one that went wrong.
+
+The certificate of the test is laid out as certbot has it.
+
+The server only takes keys from an address with HTTPS, or from its own computer. In the test, it
+shares the network of the stand-in, so that it is the second. Keys over HTTPS from another
+computer are not tested. Nor is the end of a session after its longest time, which would take the
+test that long.
 
 ### Without signing in
 
@@ -1497,9 +1554,10 @@ Each part is useful on its own and can be a pull request of its own, or several.
    [Connections have to be renewed](#what-is-left-for-our-server), and end with their sessions. The
    page renews them, and stops when somebody may no longer use the server.
    [The page sends whoever is not signed in to the proxy](#how-it-goes), and somebody whose
-   session ended signs in with another window and goes on. So far, this is only tested with
-   tokens and a stand-in for the login server that the tests make themselves, and in a browser
-   with a stand-in for the proxy. Still to do: the containers with their test.
+   session ended signs in with another window and goes on.
+   [The containers](#the-containers) are in `deploy`, and their test uses the server in a browser
+   through a real Nginx and a real oauth2-proxy. _Done,_ but for what
+   [signing in](#3-signing-in) says is not built yet.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And

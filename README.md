@@ -34,14 +34,15 @@ cargo run --release -p cva-server -- --web web/dist --edit path/to/unsaved \
 Projects can only use files in their own directories, unless the server is started with
 `--share-files`. Symbolic links are treated as if they were not there.
 
-It has no sign-in yet, so by default only the computer it runs on can reach it. See `--help` for
+Nobody signs in there, so by default only the computer it runs on can reach it. See `--help` for
 other options.
 
 A server for several people will keep its projects in folders, with permissions, in a PostgreSQL
 database. The start of that is there: `cva-admin` makes the tables, adds folders and projects, and
 makes grants, and `cva-server --catalog` (built with `--features catalog`) serves those projects.
-Nobody can sign in yet, so the grants do nothing so far.
-[docs/permissions.md](docs/permissions.md) has the plan.
+Users can sign in, through a proxy in front of the server: [deploy](deploy/README.md) has
+containers for that. The server does not look at the grants yet, so whoever signs in sees every
+project. [docs/permissions.md](docs/permissions.md) has the plan.
 
 `cva-desktop` is a trial of the same in a window of its own:
 

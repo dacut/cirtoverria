@@ -1,0 +1,10 @@
+# Only what the image is built from.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!web
+web/dist
+web/node_modules
+web/test
+crates/cva-desktop/gen
