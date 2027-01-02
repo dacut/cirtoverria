@@ -73,6 +73,8 @@ does with the token.
 - **Groups** are read from the token (`groups`). If your login server does not put them there, as
   Google does not, have oauth2-proxy look them up, and add `--groups-header X-Forwarded-Groups`
   to the command of `server` in `compose.yaml`. Names of groups must not have commas in them then.
+  oauth2-proxy looks groups up by the address of a user, so take `oidc_email_claim` out of
+  `oauth2-proxy.cfg` for that. This was not tried with Google.
 - **For Microsoft Entra,** add `--subject-claim oid` there.
 - **Many groups make large tokens.** oauth2-proxy keeps the token in its cookie, and the groups
   once more, so the cookie is more than twice as large as the token. Nginx is set up for headers
