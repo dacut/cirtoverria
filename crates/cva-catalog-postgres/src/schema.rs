@@ -1,7 +1,7 @@
 //! The tables, and how they are made.
 
 /// The version of the tables that this crate works with.
-pub(crate) const VERSION: i32 = 2;
+pub(crate) const VERSION: i32 = 3;
 
 /// The table that says which versions the tables have been brought to.
 pub(crate) const VERSIONS: &str =
@@ -16,7 +16,7 @@ pub(crate) const VERSIONS: &str =
 ///
 /// Indexes are part of their tables here. One that is added later needs `CREATE INDEX ASYNC` in
 /// Aurora DSQL, which PostgreSQL does not have, and is then built in the background.
-pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [VERSION_1, VERSION_2];
+pub(crate) const UPDATES: [&[&str]; VERSION as usize] = [VERSION_1, VERSION_2, VERSION_3];
 
 const VERSION_1: &[&str] = &[
     // Folders and projects. `name_key` is what names are compared by, and is `NULL` in the trash,
@@ -69,6 +69,40 @@ const VERSION_1: &[&str] = &[
 const VERSION_2: &[&str] = &[
     "ALTER TABLE @.grants ADD COLUMN IF NOT EXISTS project smallint",
     "ALTER TABLE @.changes ADD COLUMN IF NOT EXISTS project smallint",
+];
+
+/// Who has signed in. The second key of each table is an index: for the users with an address,
+/// for the identities of a user, and for the users in a group.
+const VERSION_3: &[&str] = &[
+    // `address_key` is what addresses are compared by. `signed_in` is when the latest session
+    // began, and `signed_in_with` is its login server, which the groups are of. Without
+    // `groups_known`, the login server did not say which those are.
+    "CREATE TABLE IF NOT EXISTS @.users (
+        id uuid PRIMARY KEY,
+        name text,
+        address text,
+        address_key text,
+        signed_in timestamptz NOT NULL,
+        signed_in_with text NOT NULL,
+        groups_known boolean NOT NULL,
+        blocked_since timestamptz,
+        CONSTRAINT users_address UNIQUE (address_key, id)
+    )",
+    // What login servers know users by. Each is one user, and a user can have several.
+    "CREATE TABLE IF NOT EXISTS @.identities (
+        issuer text NOT NULL,
+        subject text NOT NULL,
+        user_id uuid NOT NULL REFERENCES @.users,
+        PRIMARY KEY (issuer, subject),
+        CONSTRAINT identities_user UNIQUE (user_id, issuer, subject)
+    )",
+    // The groups that a user was in when their latest session began.
+    "CREATE TABLE IF NOT EXISTS @.user_groups (
+        user_id uuid NOT NULL REFERENCES @.users,
+        name text NOT NULL,
+        PRIMARY KEY (user_id, name),
+        CONSTRAINT user_groups_name UNIQUE (name, user_id)
+    )",
 ];
 
 /// Makes the root, if there is none.

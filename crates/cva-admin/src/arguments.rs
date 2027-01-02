@@ -54,6 +54,15 @@ Commands:
                             single actions for folders, and no bundle.
         --reason TEXT       Why, for the record.
 
+  users
+      Shows who has signed in: each with their ID, who the login server says they are, when
+      their latest session began, and the groups that they were in then.
+
+  block USER
+  unblock USER
+      Blocks the user with this ID, or no longer. Whoever is blocked is treated like somebody
+      who has not signed in, whatever they have grants for.
+
 Bundles: Viewer (project:View), Commenter (also project:Comment), Editor (also project:Edit), and
 Admin (every action, for folders and projects).
 
@@ -67,6 +76,7 @@ ITEM and FOLDER are IDs, or names from the top with a / before each, such as /Bo
 A / alone is the folder that all others are in.
 
 The server does not look at grants yet: until it does, whoever can reach it sees every project.
+It does not ask who somebody is either, so nobody is a user yet, and nobody is kept out.
 ";
 
 /// What the command line asks for.
@@ -120,6 +130,18 @@ pub enum Command {
 
     /// Make a grant.
     Grant(GrantArguments),
+
+    /// Show who has signed in.
+    Users,
+
+    /// Block a user, or no longer.
+    Block {
+        /// Their ID.
+        user: String,
+
+        /// Whether they are blocked from now on.
+        blocked: bool,
+    },
 }
 
 /// A grant to make, as the command line has it.
@@ -282,6 +304,10 @@ pub fn arguments(words: impl Iterator<Item = String>) -> Result<Option<Arguments
                 reason: words.take("--reason"),
             })
         }
+        "users" => Command::Users,
+        "block" | "unblock" => {
+            Command::Block { user: words.next("the ID of the user")?, blocked: name == "block" }
+        }
         other => return Err(format!("unknown command: {other}")),
     };
     words.end(&name)?;
@@ -347,6 +373,11 @@ mod tests {
         assert_eq!((everyone.principal, everyone.bundle), (Principal::Everyone, None));
         assert!(everyone.actions.is_empty() && !everyone.this_folder_only);
 
+        assert_eq!(command(&["users"]), Command::Users);
+        for (word, blocked) in [("block", true), ("unblock", false)] {
+            assert_eq!(command(&[word, "id"]), Command::Block { user: "id".into(), blocked });
+        }
+
         assert!(read(&["grant", "--help"]).unwrap().is_none());
         for bad in [
             &[][..],
@@ -368,6 +399,9 @@ mod tests {
             &["grant", "/", "--everyone", "--allow", "list"],
             &["grant", "/", "--everyone", "--allow", "viewer,editor"],
             &["grant", "/", "--everyone", "--role", "viewer"],
+            &["users", "more"],
+            &["block"],
+            &["unblock", "one", "two"],
         ] {
             assert!(read(bad).is_err(), "{bad:?}");
         }

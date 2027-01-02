@@ -6,7 +6,8 @@
 //! changes, as done by [the command](Actor::Command).
 //!
 //! So far, it makes the tables, shows what there is, creates folders, adds projects from
-//! directories, and makes grants. The server does not look at grants yet.
+//! directories, makes grants, shows who has signed in, and blocks users. The server does not look
+//! at grants yet, and does not ask who somebody is.
 //!
 //! [`run`] does all but the tables, for any [`Catalog`]. The program is for the one in PostgreSQL.
 
@@ -14,11 +15,13 @@ mod arguments;
 mod import;
 
 use {
-    cva_access::{Action, Bundle, Grant, GrantError, Principal},
+    cva_access::{Action, Bundle, Grant, GrantError, Principal, UserId},
     cva_catalog::{
-        Actor, Catalog, CatalogError, Change, Item, ItemId, ItemKind, MAX_DEPTH, NewItem, name_key,
+        Actor, Catalog, CatalogError, Change, Item, ItemId, ItemKind, MAX_DEPTH, NewItem, User,
+        name_key,
     },
     std::time::SystemTime,
+    time::OffsetDateTime,
     uuid::{Builder, Uuid},
 };
 
@@ -30,6 +33,10 @@ pub use {
 /// Says that grants do nothing yet, so that nobody takes a server for protected.
 pub const NOT_CHECKED: &str =
     "The server does not look at grants yet: whoever can reach it sees every project.";
+
+/// Says that nobody is kept out yet, so that nobody takes a user for blocked.
+pub const NOT_ASKED: &str =
+    "The server does not ask who somebody is yet: nobody is kept out by this.";
 
 fn failed(error: CatalogError) -> String {
     error.to_string()
@@ -80,7 +87,56 @@ pub async fn run(catalog: &dyn Catalog, command: &Command) -> Result<String, Str
             let path = path_of(catalog, item.id).await;
             Ok(format!("Granted on {path}: {}\n{NOT_CHECKED}", described(&grant)))
         }
+        Command::Users => {
+            let users = catalog.users().await.map_err(failed)?;
+            if users.is_empty() {
+                return Ok("Nobody has signed in yet.".to_owned());
+            }
+            Ok(users.iter().map(shown).collect::<Vec<_>>().join("\n"))
+        }
+        Command::Block { user, blocked } => {
+            let not_an_id = || format!("{user:?} is not the ID of a user: `users` shows them");
+            let id = UserId(Uuid::try_parse(user).map_err(|_| not_an_id())?);
+            let since = blocked.then(SystemTime::now);
+            catalog.set_blocked(id, since).await.map_err(failed)?;
+            let done = if *blocked { "Blocked" } else { "No longer blocked" };
+            Ok(format!("{done}: the user {id}.\n{NOT_ASKED}"))
+        }
     }
+}
+
+/// A time, for people: to the minute, and in UTC, as a server and whoever reads this can be in
+/// different places.
+fn time(time: SystemTime) -> String {
+    let time = OffsetDateTime::from(time);
+    let (date, month) = (time.date(), u8::from(time.month()));
+    let (year, day, hour, minute) = (date.year(), date.day(), time.hour(), time.minute());
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+/// A user, for people: the ID and the name on a line, and the rest below.
+fn shown(user: &User) -> String {
+    let name = user.name.as_deref().unwrap_or("(no name)");
+    let address = user.address.as_ref().map(|address| format!("  <{address}>"));
+    let mut lines = vec![format!("{}  {name}{}", user.id, address.unwrap_or_default())];
+    let identities = user.identities.iter();
+    lines.extend(
+        identities.map(|identity| format!("    - {:?} at {}", identity.subject, identity.issuer)),
+    );
+    let groups = match &user.groups {
+        None => "the login server did not say".to_owned(),
+        Some(groups) if groups.is_empty() => "none".to_owned(),
+        Some(groups) => {
+            groups.iter().map(|name| format!("{name:?}")).collect::<Vec<_>>().join(", ")
+        }
+    };
+    lines.push(format!(
+        "    latest session: {} at {}; groups then: {groups}",
+        time(user.signed_in),
+        user.signed_in_with
+    ));
+    lines.extend(user.blocked_since.map(|since| format!("    blocked since {}", time(since))));
+    lines.join("\n")
 }
 
 /// The folder or project that the command line names: by its ID, or by names from the top with a

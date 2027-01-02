@@ -6,9 +6,11 @@ use {
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     },
-    cva_access::{Action, Actions, Bundle, Grant, Principal},
-    cva_admin::{Command, GrantArguments, NOT_CHECKED, import, run},
-    cva_catalog::{Actor, Catalog as _, Changed, Item, ItemId, ItemKind, MemoryCatalog},
+    cva_access::{Action, Actions, Bundle, Grant, Principal, UserId},
+    cva_admin::{Command, GrantArguments, NOT_ASKED, NOT_CHECKED, import, run},
+    cva_catalog::{
+        Actor, Catalog as _, Changed, Identity, Item, ItemId, ItemKind, MemoryCatalog, SignIn,
+    },
     cva_protocol::{ProjectEntry, ProjectInfo},
     cva_server::{ServerOptions, router_with_catalog},
     cva_storage::project_directory,
@@ -18,8 +20,10 @@ use {
         fs,
         path::{Path, PathBuf},
         sync::Arc,
+        time::{Duration, SystemTime},
     },
     tower::ServiceExt as _,
+    uuid::Uuid,
 };
 
 /// An empty directory for a test.
@@ -330,4 +334,47 @@ async fn grants_are_made_and_recorded() {
     assert_eq!(grants_on(&catalog, amp.id).await.len(), 2);
 
     assert!(run(&catalog, &Command::Tables).await.is_err());
+}
+
+/// Whoever runs the server sees who has signed in, and can block them.
+#[tokio::test]
+async fn users_are_shown_and_blocked() {
+    let catalog = MemoryCatalog::new();
+    assert!(!run(&catalog, &Command::Users).await.unwrap().is_empty());
+
+    let session = |number: u128, subject: &str, groups: Option<Vec<String>>| SignIn {
+        new_id: UserId(Uuid::from_u128(number)),
+        identity: Identity { issuer: "https://login.example".into(), subject: subject.into() },
+        name: Some(format!("Name of {subject}")),
+        address: Some(format!("{subject}@example.com")),
+        // 2027-01-15 08:00 UTC.
+        at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        groups,
+    };
+    let ada = catalog.sign_in(&session(1, "ada", Some(vec!["hardware".into()]))).await.unwrap();
+    let grace = catalog.sign_in(&session(2, "grace", None)).await.unwrap();
+    let shown = run(&catalog, &Command::Users).await.unwrap();
+    for user in [&ada, &grace] {
+        let told =
+            [&user.id.to_string(), user.name.as_ref().unwrap(), user.address.as_ref().unwrap()];
+        assert!(told.iter().all(|text| shown.contains(*text)), "{shown}");
+    }
+    assert!(shown.contains("hardware") && shown.contains("2027-01-15 08:00"), "{shown}");
+    assert!(!shown.contains("blocked"), "{shown}");
+    // Groups that the login server did not say are not shown as none.
+    let of_grace = shown.split_once(&grace.id.to_string()).unwrap().1;
+    assert!(of_grace.contains("did not say") && !of_grace.contains("none"), "{shown}");
+
+    let block = |user: String, blocked| Command::Block { user, blocked };
+    let done = run(&catalog, &block(ada.id.to_string(), true)).await.unwrap();
+    assert!(done.contains(NOT_ASKED), "{done}");
+    assert!(catalog.user(ada.id).await.unwrap().unwrap().blocked_since.is_some());
+    assert!(catalog.user(grace.id).await.unwrap().unwrap().blocked_since.is_none());
+    assert!(run(&catalog, &Command::Users).await.unwrap().contains("blocked since"));
+    run(&catalog, &block(ada.id.to_string(), false)).await.unwrap();
+    assert!(catalog.user(ada.id).await.unwrap().unwrap().blocked_since.is_none());
+
+    for nobody in [Uuid::from_u128(3).to_string(), "ada".to_owned(), String::new()] {
+        assert!(run(&catalog, &block(nobody.clone(), true)).await.is_err(), "{nobody}");
+    }
 }

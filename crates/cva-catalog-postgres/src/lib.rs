@@ -41,20 +41,23 @@ use {
         columns::{GRANT, ITEM, RECORDED, grant, item, principal_columns, recorded},
         ops::{MAX_STEPS, Op, UP},
     },
-    cva_access::{Grant, Principal},
+    cva_access::{Grant, Principal, UserId},
     cva_catalog::{
-        BoxFuture, Catalog, CatalogError, CatalogErrorKind, Change, Item, ItemId, ItemKind,
-        NewItem, Node, Recorded, Result, name_key,
+        BoxFuture, Catalog, CatalogError, CatalogErrorKind, Change, Identity, Item, ItemId,
+        ItemKind, NewItem, Node, Recorded, Result, SignIn, User, address_key, name_key,
     },
     sqlx::{
         AssertSqlSafe, PgPool, Row as _,
         postgres::{PgPoolOptions, PgRow},
+        types::time::OffsetDateTime,
     },
     std::{
+        collections::BTreeMap,
         hash::{BuildHasher as _, RandomState},
-        time::Duration,
+        time::{Duration, SystemTime},
     },
     tokio::time::sleep,
+    uuid::Uuid,
 };
 
 /// The schema for the tables of the catalog, unless whoever runs the server wants another.
@@ -103,6 +106,16 @@ impl Sql {
         // The name was checked, and all else in statements is written in this crate.
         AssertSqlSafe(text.replace('@', &self.schema))
     }
+}
+
+/// Which users to read.
+#[derive(Clone, Copy, Debug)]
+enum Only<'a> {
+    All,
+    Id(UserId),
+
+    /// Those with an address, by its [key](address_key).
+    Address(&'a str),
 }
 
 /// Why something could not be done in a transaction.
@@ -495,6 +508,91 @@ impl PostgresCatalog {
         shared.collect()
     }
 
+    /// The users, in the order of their IDs: all of them, the one with an ID, or those with an
+    /// address.
+    async fn read_users(&self, only: Only<'_>) -> std::result::Result<Vec<User>, Failure> {
+        let select = |columns: &str, table: &str, id: &str| {
+            let only = match only {
+                Only::All => String::new(),
+                Only::Id(_) => format!("WHERE {id} = $1"),
+                Only::Address(_) => {
+                    format!("WHERE {id} IN (SELECT id FROM @.users WHERE address_key = $1)")
+                }
+            };
+            self.sql.text(&format!("SELECT {columns} FROM @.{table} {only}"))
+        };
+        // In one transaction, so that all three are as they were at one time.
+        let mut transaction = self.pool.begin_with(BEGIN).await?;
+        let mut rows = Vec::new();
+        for (columns, table, id) in [
+            (
+                "id, name, address, signed_in, signed_in_with, groups_known, blocked_since",
+                "users",
+                "id",
+            ),
+            ("user_id, issuer, subject", "identities", "user_id"),
+            ("user_id, name", "user_groups", "user_id"),
+        ] {
+            let query = sqlx::query(select(columns, table, id));
+            let query = match only {
+                Only::All => query,
+                Only::Id(UserId(id)) => query.bind(id),
+                Only::Address(key) => query.bind(key),
+            };
+            rows.push(query.fetch_all(&mut *transaction).await?);
+        }
+        transaction.commit().await?;
+
+        let mut users = BTreeMap::new();
+        for row in &rows[0] {
+            let signed_in: OffsetDateTime = row.try_get(3)?;
+            let blocked_since: Option<OffsetDateTime> = row.try_get(6)?;
+            let user = User {
+                id: UserId(row.try_get(0)?),
+                identities: Vec::new(),
+                name: row.try_get(1)?,
+                address: row.try_get(2)?,
+                signed_in: signed_in.into(),
+                signed_in_with: row.try_get(4)?,
+                groups: row.try_get::<bool, _>(5)?.then(Vec::new),
+                blocked_since: blocked_since.map(SystemTime::from),
+            };
+            users.insert(user.id, user);
+        }
+        // A row without its user is left out.
+        for row in &rows[1] {
+            if let Some(user) = users.get_mut(&UserId(row.try_get::<Uuid, _>(0)?)) {
+                let identity = Identity { issuer: row.try_get(1)?, subject: row.try_get(2)? };
+                user.identities.push(identity);
+            }
+        }
+        for row in &rows[2] {
+            let user = users.get_mut(&UserId(row.try_get::<Uuid, _>(0)?));
+            if let Some(groups) = user.and_then(|user| user.groups.as_mut()) {
+                groups.push(row.try_get(1)?);
+            }
+        }
+        // Here, as the order of texts in a database depends on how it was set up.
+        for user in users.values_mut() {
+            user.identities.sort();
+            if let Some(groups) = &mut user.groups {
+                groups.sort();
+            }
+        }
+        Ok(users.into_values().collect())
+    }
+
+    /// The user who has an identity.
+    async fn read_user_of(&self, identity: &Identity) -> std::result::Result<User, Failure> {
+        let select =
+            self.sql.text("SELECT user_id FROM @.identities WHERE issuer = $1 AND subject = $2");
+        let select = sqlx::query(select).bind(&identity.issuer).bind(&identity.subject);
+        let gone = || columns::damaged("a user who has signed in and cannot be found");
+        let row = select.fetch_optional(&self.pool).await?.ok_or_else(gone)?;
+        let users = self.read_users(Only::Id(UserId(row.try_get(0)?))).await?;
+        users.into_iter().next().ok_or_else(gone)
+    }
+
     async fn read_changes(&self, item: ItemId) -> std::result::Result<Vec<Recorded>, Failure> {
         let select = self
             .sql
@@ -580,5 +678,35 @@ impl Catalog for PostgresCatalog {
 
     fn changes(&self, item: ItemId) -> BoxFuture<'_, Result<Vec<Recorded>>> {
         Box::pin(async move { Ok(self.read(|| self.read_changes(item)).await?) })
+    }
+
+    fn sign_in<'a>(&'a self, sign_in: &'a SignIn) -> BoxFuture<'a, Result<User>> {
+        Box::pin(async move {
+            let kept = sign_in.kept()?;
+            self.change(Op::SignIn(&kept)).await?;
+            Ok(self.read(|| self.read_user_of(&kept.identity)).await?)
+        })
+    }
+
+    fn user(&self, id: UserId) -> BoxFuture<'_, Result<Option<User>>> {
+        Box::pin(async move {
+            let users = self.read(|| self.read_users(Only::Id(id))).await?;
+            Ok(users.into_iter().next())
+        })
+    }
+
+    fn users(&self) -> BoxFuture<'_, Result<Vec<User>>> {
+        Box::pin(async move { Ok(self.read(|| self.read_users(Only::All)).await?) })
+    }
+
+    fn users_with_address<'a>(&'a self, address: &'a str) -> BoxFuture<'a, Result<Vec<User>>> {
+        Box::pin(async move {
+            let key = address_key(address);
+            Ok(self.read(|| self.read_users(Only::Address(&key))).await?)
+        })
+    }
+
+    fn set_blocked(&self, id: UserId, since: Option<SystemTime>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(self.change(Op::SetBlocked(id, since)))
     }
 }

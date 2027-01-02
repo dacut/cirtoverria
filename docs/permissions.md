@@ -798,6 +798,8 @@ what it did, and Admins of the item can see that.
 | `folder` | Creates a folder |
 | `import` | Adds the KiCad project in a directory as a new project, and copies its files to the [storage](#the-layout-of-the-storage) |
 | `grant` | Makes a grant on a folder or project, for everyone, for whoever has signed in, or for a group of a login server. `--allow` names a bundle, single actions, or both |
+| `users` | Shows who has signed in: each with their ID, who the login server says they are, when their latest session began, and their groups then |
+| `block`, `unblock` | Blocks the user with an ID, or no longer |
 
 Folders and projects are named by their IDs, or by names from the top, as in `/Boards/Amplifier`.
 
@@ -810,7 +812,8 @@ Folders and projects are named by their IDs, or by names from the top, as in `/B
   permission `admin` for folders, and a role Admin for projects. They are read as every action
   for folders, and every action for projects, which is what they meant.
 - **The record of changes has its grants, and nothing else so far.** The catalog does not record
-  who created, renamed, or moved something yet.
+  who created, renamed, or moved something yet, or who blocked a user. It only has since when
+  they are blocked.
 - **No grants for single users yet.** There are no users before somebody can sign in, so a grant
   for one would be for nobody.
 - **It says that grants do nothing yet,** each time it makes one.
@@ -987,12 +990,31 @@ Starting it only when somebody comes would save the most, but needs those to be 
 | --- | --- |
 | Items | Folders and projects: ID, parent, name, whether it inherits, whether it is in the trash |
 | Grants | Item, principal, whether it applies below, bundle, single actions |
-| Users and identities | Our own ID and name, when they last signed in, their groups at that time, whether they are blocked or disabled, and the issuers and subjects that belong to them |
+| Users and identities | Our own ID, name and address, when they last signed in, their groups at that time, whether they are blocked or disabled, and the issuers and subjects that belong to them |
 | Invitations | Address, item, the same as in a grant, when it expires |
 | Changes | Who changed which grant or switch, and when |
 
 One query finds the grants that count for an item, and another finds what is shared with a user and
 their groups.
+
+**Users are in the catalog from the third version of the tables on.** The server tells the catalog
+when a session begins, with what the token said then:
+
+- **Whoever has the issuer and subject is that user.** If nobody has, they become a new one. Two
+  requests of somebody new can arrive at the same time, as a page asks for several things when it
+  opens. They still become one user: the database refuses the second, which is tried again and
+  finds the first.
+- **The name, the address, and the groups are those of the latest session.** A request of a
+  session from before changes nothing. "The login server did not say which groups" is kept as
+  that, and not as no groups.
+- **Only what can be kept is kept.** An issuer or a subject with more than 400 bytes is refused.
+  A name or an address that is too long, and a group that [no grant can be for](#groups), is
+  left out, as that is not a reason to keep somebody out.
+- **Addresses are compared without regard to case,** and there is an index for them, for
+  [invitations](#users-and-invitations). An index that is added later is built in the background in
+  Aurora DSQL, which PostgreSQL has no word for.
+- **A blocked user has the time since when.** To block again does not change it, and signing in
+  does not undo it. Whether somebody is disabled comes with [inactive users](#inactive-users).
 
 **Checking first and then writing is not enough.** Two transactions can each check something that
 the other is about to change, and both succeed. These were tried with PostgreSQL 17, and then with
@@ -1353,7 +1375,9 @@ Each part is useful on its own and can be a pull request of its own, or several.
 4. **Signing in:** the containers, their configuration, checking tokens, users, and renewing
    connections. The configuration is tested with a real Nginx and oauth2-proxy, and a stand-in for
    the login server. From here on, there is a [shared mode](#shared-mode), which refuses to run where
-   it should not.
+   it should not. _Started:_ [users are in the catalog](#the-tables), and
+   [the command](#the-command-on-the-server) shows and blocks them. Nobody signs in yet, so there
+   are none.
 5. **Checking permissions** everywhere, including open connections, authors, and limits. A server
    should not be shared before this is done.
 6. **Sharing** in the page: grants, invitations, both switches, moving, and "shared with me". And

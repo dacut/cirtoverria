@@ -11,7 +11,9 @@
 //! - Every change to the grants of an item, or to whether it inherits, writes to the row of the
 //!   item. Two users who each check that the other is still an Admin cannot both remove the other.
 //!
-//! Two items in a folder cannot get the same name because of a unique key.
+//! Two items in a folder cannot get the same name because of a unique key. For the same reason,
+//! two who sign in for the first time with the same identity, at the same time, become one user:
+//! the database refuses the second, which then finds the user that the first made.
 
 use {
     crate::{
@@ -22,12 +24,13 @@ use {
         },
         schema,
     },
-    cva_access::{Grant, Principal},
+    cva_access::{Grant, Principal, UserId},
     cva_catalog::{
         CatalogError, CatalogErrorKind, Change, Changed, Item, ItemId, ItemKind, MAX_DEPTH,
-        NewItem, name_key,
+        NewItem, SignIn, address_key, name_key,
     },
     sqlx::{PgConnection, Row as _, types::time::OffsetDateTime},
+    std::time::SystemTime,
     uuid::Uuid,
 };
 
@@ -74,6 +77,10 @@ pub(crate) enum Op<'a> {
         change: &'a Change,
     },
 
+    /// Somebody signed in. This is what a catalog [keeps](SignIn::kept) of it.
+    SignIn(&'a SignIn),
+    SetBlocked(UserId, Option<SystemTime>),
+
     /// The tables were brought to this version.
     Updated(i32),
 }
@@ -105,6 +112,8 @@ pub(crate) async fn run(
         Op::Revoke { item, principal, below, change } => {
             revoke(connection, sql, item, principal, below, change).await
         }
+        Op::SignIn(new) => sign_in(connection, sql, new).await,
+        Op::SetBlocked(id, since) => set_blocked(connection, sql, id, since).await,
         Op::Updated(version) => updated(connection, sql, version).await,
     }
 }
@@ -407,5 +416,82 @@ async fn record(
     let insert = insert.bind(about.and_then(|grant| bundle_number(grant.bundle)));
     let insert = insert.bind(about.map(|grant| actions_number(grant.actions, ItemKind::Project)));
     insert.execute(connection).await?;
+    Ok(())
+}
+
+/// Notes that somebody signed in: as the user who has the identity, or as a new one.
+async fn sign_in(connection: &mut PgConnection, sql: &Sql, new: &SignIn) -> Result<(), Failure> {
+    let SignIn { new_id, identity, name, address, at, groups } = new;
+    let select = sql.text("SELECT user_id FROM @.identities WHERE issuer = $1 AND subject = $2");
+    let select = sqlx::query(select).bind(&identity.issuer).bind(&identity.subject);
+    let known = select.fetch_optional(&mut *connection).await?;
+    let id: Uuid = match &known {
+        Some(row) => row.try_get(0)?,
+        None => new_id.0,
+    };
+    // For a user who is known, this only counts if no later session of theirs does.
+    let write = sql.text(if known.is_some() {
+        "UPDATE @.users SET name = $2, address = $3, address_key = $4, signed_in = $5,
+            signed_in_with = $6, groups_known = $7
+        WHERE id = $1 AND signed_in <= $5"
+    } else {
+        "INSERT INTO @.users
+            (id, name, address, address_key, signed_in, signed_in_with, groups_known)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)"
+    });
+    let write = sqlx::query(write).bind(id).bind(name.as_deref()).bind(address.as_deref());
+    let write = write.bind(address.as_deref().map(address_key)).bind(OffsetDateTime::from(*at));
+    let write = write.bind(&identity.issuer).bind(groups.is_some());
+    if write.execute(&mut *connection).await?.rows_affected() == 0 {
+        return Ok(());
+    }
+    if known.is_none() {
+        // If somebody else has just made a user for this identity, the database refuses this
+        // here or when it is committed, and it is tried again. Without `ON CONFLICT`, PostgreSQL
+        // would say that there is such a row already, which is not a reason to try again.
+        let insert = sql.text(
+            "INSERT INTO @.identities (issuer, subject, user_id) VALUES ($1, $2, $3)
+            ON CONFLICT (issuer, subject) DO NOTHING",
+        );
+        let insert = sqlx::query(insert).bind(&identity.issuer).bind(&identity.subject).bind(id);
+        if insert.execute(&mut *connection).await?.rows_affected() == 0 {
+            return Err(columns::damaged("an identity that is there and cannot be found"));
+        }
+    }
+
+    // Most of the time, the groups are those of the session before, and nothing is written.
+    let select = sql.text("SELECT name FROM @.user_groups WHERE user_id = $1");
+    let rows = sqlx::query(select).bind(id).fetch_all(&mut *connection).await?;
+    let mut before = rows.iter().map(|row| row.try_get(0)).collect::<Result<Vec<String>, _>>()?;
+    before.sort();
+    let now = groups.as_deref().unwrap_or_default();
+    if before != now {
+        let delete = sql.text("DELETE FROM @.user_groups WHERE user_id = $1");
+        sqlx::query(delete).bind(id).execute(&mut *connection).await?;
+        let insert = sql.text(
+            "INSERT INTO @.user_groups (user_id, name)
+            SELECT $1, g.name FROM unnest($2::text[]) AS g (name)",
+        );
+        sqlx::query(insert).bind(id).bind(now).execute(connection).await?;
+    }
+    Ok(())
+}
+
+async fn set_blocked(
+    connection: &mut PgConnection,
+    sql: &Sql,
+    id: UserId,
+    since: Option<SystemTime>,
+) -> Result<(), Failure> {
+    // Whoever is blocked already stays so since then.
+    let update = sql.text(
+        "UPDATE @.users SET blocked_since = CASE WHEN $2::timestamptz IS NULL THEN NULL
+            ELSE coalesce(blocked_since, $2) END
+        WHERE id = $1",
+    );
+    let update = sqlx::query(update).bind(id.0).bind(since.map(OffsetDateTime::from));
+    if update.execute(connection).await?.rows_affected() == 0 {
+        return Err(refused(CatalogErrorKind::NotFound, format!("there is no user {id}")));
+    }
     Ok(())
 }
