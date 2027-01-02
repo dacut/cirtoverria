@@ -577,23 +577,102 @@ test("a project that is gone is not taken for another where IDs last", async () 
   expectNoErrors();
 });
 
-test("somebody who has to sign in is told so, and not that the page tries again", async () => {
+/**
+ * Stands in for what signs users in, in front of a server. The servers of these tests have nobody
+ * sign in, so this answers for them until somebody went to sign in, which works if `works`. It
+ * gives where they were sent back to, each time.
+ */
+async function requireSignIn(works: boolean): Promise<string[]> {
+  let isSignedIn = false;
+  const wentBackTo: string[] = [];
+  // For all windows, as signing in again is in another one.
+  const context = page.context();
+  await context.route("**/api/**", async (route) => {
+    if (isSignedIn) await route.fallback();
+    else await route.fulfill({ status: 401, json: { error: "sign in to use this server" } });
+  });
+  await context.route("**/oauth2/start?*", async (route) => {
+    const back = new URL(route.request().url()).searchParams.get("rd") ?? "";
+    wentBackTo.push(back);
+    isSignedIn = works;
+    const link = back.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+    const body = `<!doctype html><meta http-equiv="refresh" content="0;url=${link}">`;
+    await route.fulfill({ contentType: "text/html", body });
+  });
+  return wentBackTo;
+}
+
+/** Checks that nothing went wrong in the page but that the server did not know who was asking. */
+function expectOnlySignIn() {
+  errors = errors.filter((error) => !/status of 401/.test(error));
+  expectNoErrors();
+}
+
+test("somebody who is not signed in goes to sign in, and comes back to where they were", async () => {
+  const wentBackTo = await requireSignIn(true);
+  const wanted = new URL(await pageOf("demo/child.kicad_sch"));
+  await page.goto(wanted.href);
+  await page.locator(".connection.live").waitFor();
+  assert.equal(page.url(), wanted.href);
+  assert.deepEqual(wentBackTo, [wanted.pathname + wanted.search]);
+
+  // The list of projects does the same.
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+  const again = await requireSignIn(true);
+  await page.goto(address);
+  await page.getByRole("link", { name: /^demo/ }).waitFor();
+  assert.deepEqual(again, ["/"]);
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+  expectOnlySignIn();
+});
+
+test("signing in that does not help is not tried over and over", async () => {
+  const wentBackTo = await requireSignIn(false);
+  await page.goto(await pageOf());
+  await page
+    .getByText(/^You are not signed in\. Signing in just now did not change that/)
+    .waitFor();
+  assert.match(await page.locator("body").ariaSnapshot(), /status: Not signed in/);
+  await page.getByRole("button", { name: "Sign in" }).waitFor();
+  assert.equal(wentBackTo.length, 1);
+
+  await page.goto(address);
+  const alert = page.getByRole("alert");
+  await alert
+    .getByText(/^You are not signed in\. Signing in just now did not change that/)
+    .waitFor();
+  // Two, with the one before.
+  assert.equal(wentBackTo.length, 2);
+  const link = page.getByRole("link", { name: "Sign in" });
+  assert.equal(await link.getAttribute("href"), "/oauth2/start?rd=%2F");
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+  expectOnlySignIn();
+});
+
+test("somebody whose session ended signs in with another window, and goes on", async () => {
   await open();
   await page.locator(".connection.live").waitFor();
-  // The servers of these tests have nobody sign in. So this answers as one that does, once a
-  // session has ended.
-  await page.route("**/api/session", (route) =>
-    route.fulfill({ status: 401, json: { error: "sign in to use this server" } }),
-  );
+  const wentBackTo = await requireSignIn(true);
   await loseServer();
-  await page.getByText(/^You are not signed in, or your session has ended\./).waitFor();
+  await page.getByText(/^Your session has ended, and nothing is being saved\./).waitFor();
   assert.doesNotMatch((await page.locator(".notices").textContent()) ?? "", /Trying again/);
   // It is said aloud as something else than a lost connection, and not only shown.
   assert.match(await page.locator("body").ariaSnapshot(), /status: Not signed in/);
-  await page.unrouteAll({ behavior: "ignoreErrors" });
   await returnServer();
-  errors = errors.filter((error) => !/status of 401/.test(error));
-  expectNoErrors();
+  // The page stays where it is, with what the user did.
+  assert.equal(wentBackTo.length, 0);
+
+  // With the keyboard alone.
+  await page.getByRole("button", { name: "Sign in" }).focus();
+  const [other] = await Promise.all([page.waitForEvent("popup"), page.keyboard.press("Enter")]);
+  if (!other.isClosed()) await other.waitForEvent("close");
+  assert.deepEqual(wentBackTo, ["/signed-in.html"]);
+  await page.locator(".connection.live").waitFor();
+  assert.ok(await page.getByRole("button", { name: "Sign in" }).isHidden());
+  // The button is gone, and the focus is not lost with it.
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "CANVAS");
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+  expectOnlySignIn();
 });
 
 test("an address that only says where a project is opens what is there, also where IDs last", async () => {

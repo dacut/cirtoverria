@@ -1178,8 +1178,10 @@ Connections are lost, and the viewer then does not know which of its commands ar
 1. Wait. Start with half a second, double it each time up to ten seconds, and vary it by some random
    part, so that not all viewers come back at the same moment.
 2. Request `/api/session`. If the version is another, stop: the page has to be loaded again.
-   Permissions can be others as well. If the status is 401, stop until the user has signed in. If
-   it is 403, stop and tell the user.
+   Permissions can be others as well. If the status is 401, stop until the user has signed in,
+   and keep the commands without an answer. If [`user`](#get-apisession) has another `id` after
+   that, drop them: they would be carried out in the name of somebody else. If the status is 403,
+   stop and tell the user.
 3. Request `/api/project`, and connect. If the status is 404, what to do depends on
    [`projectIdsLast`](#get-apisession) of step 2:
    - `false`: the server may have been started again, and then knows the project by

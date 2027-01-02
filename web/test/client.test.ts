@@ -4,8 +4,8 @@ import { type TestContext, test } from "node:test";
 import {
   GONE_PROJECT,
   type Network,
+  OTHER_USER,
   ProjectClient,
-  SIGN_IN_AGAIN,
   UNKNOWN_PROJECT,
   fetchProjects,
   randomId,
@@ -101,6 +101,8 @@ class FakeServer implements Network {
   sceneError: string | null = null;
   /** What it says about which revision a scene is of. */
   position = () => headersOf(INSTANCE, this.revision);
+  /** The ID of who is signed in, where somebody is. */
+  user: string | null = null;
   /** Whether it may not read the files of the project just now. */
   isUnreadable = false;
   /** What it answers to somebody who renews a connection. */
@@ -114,6 +116,8 @@ class FakeServer implements Network {
     this.requests.push(path);
     if (method !== "GET") this.changes.push(`${method} ${path}`);
     if (this.isDown) throw new TypeError("fetch failed");
+    // A server that does not know who is asking says so to whatever they ask for.
+    if (this.sessionStatus === 401) return Response.json({ error: "sign in" }, { status: 401 });
     if (path.startsWith("/api/renew")) {
       if (this.renewStatus === 204) return new Response(null, { status: 204 });
       return Response.json({ error: "no" }, { status: this.renewStatus });
@@ -126,6 +130,13 @@ class FakeServer implements Network {
         protocolVersion: this.version,
         projectIdsLast: this.idsLast,
         permissions: ["view"],
+        user: this.user && {
+          id: this.user,
+          name: null,
+          address: null,
+          sessionEnds: 0,
+          groupsKnown: true,
+        },
       });
     }
     if (path.startsWith("/api/item")) {
@@ -201,6 +212,8 @@ interface Seen {
   drawings: [string, Scene | null][];
   connections: [boolean, string | null][];
   problems: string[];
+  /** Whether the server knew who it was before, each time that it did not. */
+  signedOut: boolean[];
   /** Why the server is no longer asked, each time that this was said. */
   ended: string[];
 }
@@ -214,6 +227,7 @@ function start(context: TestContext, server: FakeServer) {
     drawings: [],
     connections: [],
     problems: [],
+    signedOut: [],
     ended: [],
   };
   const events = {
@@ -227,6 +241,7 @@ function start(context: TestContext, server: FakeServer) {
       seen.unknown++;
       seen.idsLast = idsLast;
     },
+    signedOut: (hadSession: boolean) => void seen.signedOut.push(hadSession),
     ended: (problem: string) => void seen.ended.push(problem),
   };
   const client = new ProjectClient(PROJECT, events, "me", server);
@@ -896,14 +911,26 @@ test("a connection is renewed where it has to be, for as long as it is open", as
   assert.equal(server.changes.length, 5);
 });
 
-test("the server is not asked again once somebody has to sign in", async (context) => {
+test("the server is not asked until somebody has signed in, and what they did is kept", async (context) => {
   const server = new FakeServer();
+  server.user = "ada";
   const { client, seen } = start(context, server);
+  client.follow("a");
   await settle();
   server.socket.open();
   server.socket.tell({ type: "connection", id: "one", renewEvery: 300 });
-  let failure = "";
-  client.run({ type: "undo" }).catch((error: Error) => (failure = error.message));
+  const results: string[] = [];
+  const run = (name: string) =>
+    client.run({ type: "undo" }).then(
+      () => results.push(`${name} done`),
+      (error: Error) => results.push(`${name}: ${error.message}`),
+    );
+  void run("first");
+  // Every window hears that somebody signed in, also one that waits for nothing.
+  client.signedIn();
+  await settle();
+  assert.equal(server.sockets.length, 1);
+  assert.equal(server.socket.readyState, 1);
 
   // The connection ended, but not the session: what renews it may not have arrived.
   server.socket.tell({ type: "signInAgain" });
@@ -912,7 +939,7 @@ test("the server is not asked again once somebody has to sign in", async (contex
   await settle();
   assert.equal(server.sockets.length, 2);
   server.socket.open();
-  assert.deepEqual(seen.ended, []);
+  assert.deepEqual(seen.signedOut, []);
   assert.deepEqual(seen.connections.at(-1), [true, null]);
 
   // This time the session is over too.
@@ -921,17 +948,47 @@ test("the server is not asked again once somebody has to sign in", async (contex
   server.socket.tell({ type: "signInAgain" });
   context.mock.timers.tick(1_000);
   await settle();
-  assert.deepEqual(seen.ended, [SIGN_IN_AGAIN]);
-  assert.equal(failure, SIGN_IN_AGAIN);
+  assert.deepEqual(seen.signedOut, [true]);
+  void run("second");
   const asked = server.requests.length;
   context.mock.timers.tick(3_600_000);
   await settle();
   assert.equal(server.requests.length, asked);
   assert.equal(server.sockets.length, 2);
-  await assert.rejects(client.run({ type: "undo" }), { message: SIGN_IN_AGAIN });
+  // Signing in can fail, and then the server is not asked either.
+  client.signedIn();
+  await settle();
+  assert.deepEqual(seen.signedOut, [true, true]);
+  assert.deepEqual(results, []);
+
+  server.sessionStatus = 200;
+  client.signedIn();
+  await settle();
+  server.socket.open();
+  const commands = server.socket.sent.filter((message) => message.type === "command");
+  assert.equal(commands.length, 2);
+  for (const { id } of commands) server.socket.tell({ type: "done", id, revision: 2 });
+  await settle();
+  assert.deepEqual(results, ["first done", "second done"]);
+  assert.deepEqual(seen.ended, []);
+
+  // What somebody did must not be carried out in the name of whoever signs in after them.
+  void run("third");
+  server.sessionStatus = 401;
+  server.socket.close();
+  context.mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual(seen.signedOut, [true, true, true]);
+  server.sessionStatus = 200;
+  server.user = "grace";
+  client.signedIn();
+  await settle();
+  server.socket.open();
+  assert.deepEqual(results.slice(2), [`third: ${OTHER_USER}`]);
+  assert.deepEqual(server.socket.sent, [watch("a", 1)]);
 });
 
-test("a renewal that is refused for want of a session ends it all", async (context) => {
+test("a renewal that is refused for want of a session waits for somebody to sign in", async (context) => {
   const server = new FakeServer();
   const { seen } = start(context, server);
   await settle();
@@ -940,12 +997,34 @@ test("a renewal that is refused for want of a session ends it all", async (conte
   server.renewStatus = 401;
   context.mock.timers.tick(300_000);
   await settle();
-  assert.deepEqual(seen.ended, [SIGN_IN_AGAIN]);
+  assert.deepEqual(seen.signedOut, [true]);
   assert.equal(server.socket.readyState, 3);
   const asked = server.requests.length;
   context.mock.timers.tick(3_600_000);
   await settle();
   assert.equal(server.requests.length, asked);
+});
+
+test("somebody who opens a project without a session is not taken for one who had one", async (context) => {
+  const server = new FakeServer();
+  server.sessionStatus = 401;
+  const { client, seen } = start(context, server);
+  client.follow("a");
+  await settle();
+  assert.deepEqual(seen.signedOut, [false]);
+  context.mock.timers.tick(3_600_000);
+  await settle();
+  assert.deepEqual(server.requests.filter((path) => path === "/api/session").length, 1);
+  // The drawing waits for that too, and is no problem of its own.
+  assert.deepEqual(seen.problems, []);
+
+  server.sessionStatus = 200;
+  client.signedIn();
+  await settle();
+  server.socket.open();
+  await settle();
+  assert.deepEqual(seen.connections.at(-1), [true, null]);
+  assert.equal(seen.drawings.length, 1);
 });
 
 test("somebody who may no longer use the server does not go on asking", async (context) => {

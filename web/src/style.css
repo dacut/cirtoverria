@@ -170,7 +170,8 @@ input:read-only {
 }
 
 .notices .conflicts,
-.notices .set-aside {
+.notices .set-aside,
+.notices .sign-in {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -178,7 +179,8 @@ input:read-only {
 }
 
 .notices .conflicts p,
-.notices .set-aside p {
+.notices .set-aside p,
+.notices .sign-in p {
   margin: 0;
 }
 
