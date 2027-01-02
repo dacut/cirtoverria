@@ -1,0 +1,131 @@
+# A server for several users, who sign in at a login server (OpenID Connect) that you have.
+# README.md in this directory says how to start it. What is set here is in `.env`, as in
+# example.env.
+#
+#     Browser -> Nginx -> oauth2-proxy -> cva-server -> PostgreSQL
+#
+# Only Nginx can be reached from outside. The server believes what oauth2-proxy tells it about who
+# somebody is, so nothing else may reach it.
+
+name: cirtoverria
+
+services:
+  nginx:
+    image: nginx:1.30
+    restart: unless-stopped
+    depends_on: [oauth2-proxy]
+    ports:
+      - "${CVA_PORT:-443}:443"
+    environment:
+      CVA_HOST: ${CVA_HOST:?the name that browsers reach the server by}
+      CVA_PROXY_SECRET: ${CVA_PROXY_SECRET:?a secret that only the proxy and the server know}
+    volumes:
+      - ./nginx/cirtoverria.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # fullchain.pem and privkey.pem, for CVA_HOST.
+      - ${CVA_CERTIFICATES:?the directory with the certificate}:/etc/nginx/certificates:ro
+
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    restart: unless-stopped
+    depends_on: [server]
+    command: ["--config=/etc/oauth2-proxy.cfg"]
+    environment:
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${CVA_ISSUER:?the login server, as its tokens name it}
+      OAUTH2_PROXY_CLIENT_ID: ${CVA_CLIENT_ID:?the client ID that the login server gave}
+      OAUTH2_PROXY_CLIENT_SECRET: ${CVA_CLIENT_SECRET:?the client secret that the login server gave}
+      OAUTH2_PROXY_COOKIE_SECRET: ${CVA_COOKIE_SECRET:?a secret that sessions are kept with}
+      OAUTH2_PROXY_REDIRECT_URL: https://${CVA_HOST}${CVA_PUBLIC_PORT:-}/oauth2/callback
+      OAUTH2_PROXY_UPSTREAMS: ${CVA_UPSTREAMS:-http://server:8017/}
+      # The longest time for a session. The server gets the same below.
+      OAUTH2_PROXY_COOKIE_EXPIRE: ${CVA_SESSION_HOURS:-8}h
+    volumes:
+      - ./oauth2-proxy.cfg:/etc/oauth2-proxy.cfg:ro
+
+  server:
+    image: ${CVA_IMAGE:-cirtoverria}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      tables:
+        condition: service_completed_successfully
+    environment:
+      PGPASSWORD: ${CVA_DATABASE_PASSWORD:?a password for the database}
+    command:
+      - --listen
+      - 0.0.0.0:8017
+      - --host
+      - ${CVA_HOST}
+      - --https
+      - --web
+      - /web
+      - --edit
+      - /data/unsaved
+      - --catalog
+      - postgres://cirtoverria@postgres/cirtoverria
+      - --issuer
+      - ${CVA_ISSUER}
+      - --audience
+      - ${CVA_CLIENT_ID}
+      - --keys
+      - ${CVA_KEYS:?where the keys of the login server are (its jwks_uri)}
+      - --proxy-secret-file
+      - /run/secrets/proxy-secret
+      - --session-hours
+      - ${CVA_SESSION_HOURS:-8}
+      - /data/projects
+    secrets: [proxy-secret]
+    volumes:
+      - projects:/data/projects
+      - unsaved:/data/unsaved
+
+  # Makes the tables of the catalog, or brings them up to date, before the server starts.
+  tables:
+    image: ${CVA_IMAGE:-cirtoverria}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: &catalog
+      CVA_CATALOG: postgres://cirtoverria@postgres/cirtoverria
+      PGPASSWORD: ${CVA_DATABASE_PASSWORD}
+    entrypoint: [cva-admin]
+    command: [tables]
+
+  # Looks after the catalog: `docker compose run --rm admin list`, and so on.
+  admin:
+    image: ${CVA_IMAGE:-cirtoverria}
+    profiles: [tools]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *catalog
+    entrypoint: [cva-admin]
+    volumes:
+      - projects:/data/projects
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cirtoverria
+      POSTGRES_DB: cirtoverria
+      POSTGRES_PASSWORD: ${CVA_DATABASE_PASSWORD}
+    healthcheck:
+      test: [CMD, pg_isready, --username=cirtoverria, --dbname=cirtoverria]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - catalog:/var/lib/postgresql/data
+
+secrets:
+  proxy-secret:
+    environment: CVA_PROXY_SECRET
+
+volumes:
+  # In volumes, and not in directories of a Mac or of Windows: the server only runs where upper and
+  # lower case are different letters.
+  projects:
+  unsaved:
+  catalog:

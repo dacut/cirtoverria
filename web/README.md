@@ -52,15 +52,17 @@ Symbols come from the project's own libraries and from the directory that the se
 
 ```sh
 npm ci
-npm run check         # Types and formatting; `npm run format` formats
-npm test              # Without a browser
-npm run build         # Into dist
-npm run test:browser  # With a browser and the server; see test/browser/viewer.test.ts
-npm run test:desktop  # With the desktop application, on Linux; see test/desktop/desktop.test.ts
+npm run check            # Types and formatting; `npm run format` formats
+npm test                 # Without a browser
+npm run build            # Into dist
+npm run test:browser     # With a browser and the server; see test/browser/viewer.test.ts
+npm run test:desktop     # With the desktop application, on Linux; see test/desktop/desktop.test.ts
+npm run test:containers  # With the containers where users sign in; see ../deploy/README.md
 ```
 
 The browser tests need `cargo build -p cva-server`, `npm run build`, and
-`npx playwright install chromium-headless-shell`.
+`npx playwright install chromium-headless-shell`. The test of the containers needs Docker and the
+same browser, and builds the server itself.
 
 Tests of the formats read the same example files as the tests in Rust, so the two cannot drift apart.
 

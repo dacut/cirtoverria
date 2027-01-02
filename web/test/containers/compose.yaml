@@ -1,0 +1,23 @@
+# What the test adds to ../../../deploy/compose.yaml: a stand-in for the login server.
+#
+# The server only takes keys from an address with HTTPS, or from its own computer. So it shares
+# the network of the stand-in here, and the others reach both by the name `login`.
+
+services:
+  login:
+    image: node:24-bookworm-slim
+    restart: unless-stopped
+    environment:
+      ISSUER: ${CVA_ISSUER}
+      PORT: ${CVA_TEST_LOGIN_PORT}
+    command: [node, /login-server.ts]
+    ports:
+      # The browser of the test signs in here.
+      - "127.0.0.1:${CVA_TEST_LOGIN_PORT}:${CVA_TEST_LOGIN_PORT}"
+    volumes:
+      # Paths here are from the directory of the first file, so the test says where this one is.
+      - ${CVA_TEST_LOGIN_SERVER}:/login-server.ts:ro
+
+  server:
+    network_mode: service:login
+    depends_on: [login]
